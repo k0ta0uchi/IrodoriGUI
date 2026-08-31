@@ -3,6 +3,8 @@
    ========================================================================== */
 
 :root {
+  color-scheme: dark;
+
   /* Colors */
   --color-void: #08090a;
   --color-carbon: #0f1011;
@@ -66,6 +68,7 @@
 }
 
 html, body {
+  color-scheme: dark;
   background-color: var(--color-void);
   color: var(--color-mist);
   font-family: var(--font-inter);
@@ -315,21 +318,75 @@ html, body {
   background: rgba(255, 255, 255, 0.035);
 }
 
-.styled-select, .styled-input {
+.styled-input {
   width: 100%;
-  background: rgba(255, 255, 255, 0.02);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: var(--color-obsidian);
+  border: 1px solid var(--color-graphite);
   border-radius: var(--radius-inputs);
   padding: 8px 12px;
-  color: var(--color-mist);
+  color: var(--color-paper);
   font-family: var(--font-inter);
   font-size: 13px;
   outline: none;
-  transition: border-color var(--transition-fast);
+  transition: border-color var(--transition-fast), background-color var(--transition-fast);
 }
 
-.styled-select:focus, .styled-input:focus {
+.styled-input:focus {
   border-color: var(--color-mist);
+  background-color: #1a1b1d;
+}
+
+/* Styled Select with Dark Dropdown Menu & Custom Chevron */
+.styled-select {
+  width: 100%;
+  background-color: var(--color-obsidian);
+  color: var(--color-paper);
+  border: 1px solid var(--color-graphite);
+  border-radius: var(--radius-inputs);
+  padding: 8px 32px 8px 12px;
+  font-family: var(--font-inter);
+  font-size: 13px;
+  outline: none;
+  color-scheme: dark;
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+  -moz-appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%238a8f98' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  background-size: 14px 14px;
+  transition: border-color var(--transition-fast), background-color var(--transition-fast);
+}
+
+.styled-select:hover {
+  border-color: var(--color-smoke);
+  background-color: #1a1b1d;
+}
+
+.styled-select:focus {
+  border-color: var(--color-mist);
+  background-color: #1a1b1d;
+}
+
+/* Option & Optgroup styling inside dropdown popup (High Visibility Dark Theme) */
+.styled-select option,
+select option {
+  background-color: #0f1011 !important; /* Carbon */
+  color: #e5e5e6 !important; /* Bone / High Contrast White */
+  padding: 10px 14px;
+  font-family: var(--font-inter);
+  font-size: 13px;
+}
+
+.styled-select option:hover,
+.styled-select option:focus,
+.styled-select option:checked,
+select option:hover,
+select option:focus,
+select option:checked {
+  background-color: #23252a !important; /* Graphite */
+  color: #ffffff !important; /* Paper */
 }
 
 /* ==========================================================================
