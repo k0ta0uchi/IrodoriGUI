@@ -1,0 +1,475 @@
+import React, { useState, useEffect, useCallback } from 'react';
+import { invoke } from '@tauri-apps/api/core';
+import { Header } from './components/Header';
+import { Sidebar } from './components/Sidebar';
+import { TTSView } from './views/TTSView';
+import { VoiceDesignView } from './views/VoiceDesignView';
+import { CharactersView } from './views/CharactersView';
+import { SettingsView } from './views/SettingsView';
+import { HistoryView } from './views/HistoryView';
+import { LogsView } from './views/LogsView';
+import { AudioPlayer } from './components/AudioPlayer';
+import { CandidateAudio, Character, GenerationParams, GenerationRecord, LogMessage, ServerStatus } from './types';
+import { openFileDialog } from './utils/dialog';
+
+const CHARACTERS_STORAGE_KEY = 'irodori_gui_characters';
+const SETTINGS_STORAGE_KEY = 'irodori_gui_settings';
+
+const DEFAULT_PARAMS: GenerationParams = {
+  checkpoint: 'Irodori-TTS-v4-Small.safetensors',
+  model_device: 'cuda',
+  model_precision: 'bf16',
+  codec_device: 'cuda',
+  codec_precision: 'bf16',
+  text: '',
+  num_candidates: 1,
+  num_steps: 20,
+  cfg_scale_text: 3.0,
+  cfg_scale_caption: 3.0,
+  t_schedule_mode: 'linear',
+  sway_coeff: -1.0,
+  duration_scale: 1.0,
+  debug_logs: false,
+  preload_model_on_startup: true,
+  compile_model: false,
+  compile_dynamic: false,
+  tea_cache_strength: 0.7,
+  tea_cache_cosine_threshold: 0.0,
+  tea_cache_warmup_steps: 2,
+  tea_cache_max_skip_ratio: 0.5,
+};
+
+export const App: React.FC = () => {
+  const [activeTab, setActiveTab] = useState<string>('tts');
+  const [isGenerating, setIsGenerating] = useState<boolean>(false);
+  const [latestCandidates, setLatestCandidates] = useState<CandidateAudio[]>([]);
+  const [history, setHistory] = useState<GenerationRecord[]>([]);
+  const [logs, setLogs] = useState<LogMessage[]>([]);
+
+  // Initial setup modal state
+  const [showInitModal, setShowInitModal] = useState<boolean>(false);
+  const [initRootPath, setInitRootPath] = useState<string>('J:\\Irodori-TTS');
+  const [isSettingRoot, setIsSettingRoot] = useState<boolean>(false);
+
+  // Check initial configuration & dismiss splash screen smoothly
+  useEffect(() => {
+    // Dismiss splash screen smoothly once React mounts
+    const splash = document.getElementById('splash-screen');
+    if (splash) {
+      setTimeout(() => {
+        splash.classList.add('fade-out');
+        setTimeout(() => splash.remove(), 400);
+      }, 100);
+    }
+
+    const configured = localStorage.getItem('irodori_gui_root_configured');
+    invoke<string>('get_irodori_root')
+      .then((currentPath) => {
+        if (currentPath) {
+          setInitRootPath(currentPath);
+        }
+        if (!configured) {
+          setShowInitModal(true);
+        }
+      })
+      .catch((e) => {
+        console.error('Failed to get irodori_root:', e);
+        setShowInitModal(true);
+      });
+  }, []);
+
+  const handleConfirmInitRoot = async (pathToSet: string) => {
+    if (!pathToSet.trim()) return;
+    setIsSettingRoot(true);
+    try {
+      await invoke('set_irodori_root', { path: pathToSet.trim() });
+      localStorage.setItem('irodori_gui_root_configured', 'true');
+      setShowInitModal(false);
+      addLog(`Irodori-TTS 保存ディレクトリを初期設定しました: ${pathToSet}`, 'success');
+    } catch (err: any) {
+      alert('初期設定の保存に失敗しました: ' + err);
+    } finally {
+      setIsSettingRoot(false);
+    }
+  };
+
+  // Load characters from localStorage
+  const [characters, setCharacters] = useState<Character[]>(() => {
+    try {
+      const saved = localStorage.getItem(CHARACTERS_STORAGE_KEY);
+      if (saved) {
+        return JSON.parse(saved);
+      }
+    } catch (e) {
+      console.error('Failed to load characters:', e);
+    }
+    return [
+      {
+        id: 'default_char_1',
+        speaker_id: 0,
+        speaker_uuid: 'f47ac10b-58cc-4372-a567-0e02b2c3d479',
+        name: 'サンプルキャラクター (落ち着いた女性)',
+        ref_wavs: [],
+        speaker_embed: '',
+        lora_adapter: '',
+        caption: '落ち着いた明るい女性の声で、親しみやすく自然に読み上げてください。',
+      },
+    ];
+  });
+
+  // Load Settings params from localStorage
+  const [params, setParams] = useState<GenerationParams>(() => {
+    try {
+      const saved = localStorage.getItem(SETTINGS_STORAGE_KEY);
+      if (saved) {
+        return { ...DEFAULT_PARAMS, ...JSON.parse(saved) };
+      }
+    } catch (e) {
+      console.error('Failed to load settings from localStorage:', e);
+    }
+    return DEFAULT_PARAMS;
+  });
+
+  // Auto-save Settings params to localStorage whenever changed & sync settings/debug_logs to Python backend
+  useEffect(() => {
+    try {
+      localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(params));
+
+      fetch('http://127.0.0.1:50021/api/set_debug_logs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: !!params.debug_logs }),
+      }).catch((e) => console.warn('Debug log sync delayed:', e));
+
+      // Sync all generation settings to Python backend for VOICEVOX API / Background synthesis
+      fetch('http://127.0.0.1:50021/api/sync_settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          checkpoint: params.checkpoint,
+          model_device: params.model_device,
+          model_precision: params.model_precision,
+          codec_device: params.codec_device,
+          codec_precision: params.codec_precision,
+          num_steps: params.num_steps,
+          cfg_scale_text: params.cfg_scale_text,
+          cfg_scale_caption: params.cfg_scale_caption,
+          tea_cache_strength: params.tea_cache_strength ?? 0.7,
+          tea_cache_warmup_steps: params.tea_cache_warmup_steps ?? 2,
+          compile_model: params.compile_model,
+          compile_dynamic: params.compile_dynamic,
+        }),
+      }).catch((e) => console.warn('Settings sync to Python server delayed:', e));
+    } catch (e) {
+      console.error('Failed to auto-save settings to localStorage:', e);
+    }
+  }, [params]);
+
+  // Save characters to localStorage & sync to Python backend
+  useEffect(() => {
+    try {
+      localStorage.setItem(CHARACTERS_STORAGE_KEY, JSON.stringify(characters));
+      
+      // Sync to Python bridge server for VOICEVOX API compatibility
+      fetch('http://127.0.0.1:50021/api/sync_characters', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(characters),
+      }).catch((e) => console.warn('Character sync to Python server delayed:', e));
+    } catch (e) {
+      console.error('Failed to save characters:', e);
+    }
+  }, [characters]);
+
+  const [serverStatus, setServerStatus] = useState<ServerStatus>({
+    is_running: false,
+    port: 50021,
+  });
+
+  // Re-preload model in the Python server when precision/device/compile settings change
+  useEffect(() => {
+    if (!serverStatus.is_running || params.preload_model_on_startup === false) return;
+    const timer = setTimeout(() => {
+      invoke('preload_model', {
+        params: {
+          checkpoint: params.checkpoint,
+          model_device: params.model_device,
+          model_precision: params.model_precision,
+          codec_device: params.codec_device,
+          codec_precision: params.codec_precision,
+          compile_model: params.compile_model,
+          compile_dynamic: params.compile_dynamic,
+        },
+      }).catch((e) => console.warn('Preload sync failed:', e));
+    }, 800);
+    return () => clearTimeout(timer);
+  }, [
+    serverStatus.is_running,
+    params.preload_model_on_startup,
+    params.checkpoint,
+    params.model_device,
+    params.model_precision,
+    params.codec_device,
+    params.codec_precision,
+    params.compile_model,
+    params.compile_dynamic,
+  ]);
+
+  const addLog = (message: string, level: LogMessage['level'] = 'info') => {
+    const newLog: LogMessage = {
+      id: Math.random().toString(36).substring(2, 9),
+      timestamp: new Date().toLocaleTimeString(),
+      level,
+      message,
+    };
+    setLogs((prev) => [...prev, newLog]);
+  };
+
+  // Poll server status
+  useEffect(() => {
+    addLog('Tauri アプリを起動しました。Python エンジンを接続中...');
+    const checkStatus = async () => {
+      try {
+        const status = await invoke<ServerStatus>('check_python_status');
+        setServerStatus(status);
+        if (status.server_info?.default_device) {
+          setParams((prev) => {
+            // Only update device if not explicitly set/saved differently
+            if (!localStorage.getItem(SETTINGS_STORAGE_KEY)) {
+              return {
+                ...prev,
+                model_device: status.server_info!.default_device,
+                codec_device: status.server_info!.default_device,
+              };
+            }
+            return prev;
+          });
+        }
+      } catch (err) {
+        console.error('Status check error:', err);
+      }
+    };
+
+    checkStatus();
+    const interval = setInterval(checkStatus, 8000);
+    return () => clearInterval(interval);
+  }, []);
+
+  const handleGenerate = async (overrideParams: Partial<GenerationParams>): Promise<CandidateAudio[]> => {
+    setIsGenerating(true);
+    const fullParams = { ...params, ...overrideParams };
+    addLog(`音声合成処理を開始します: "${fullParams.text.substring(0, 20)}..."`, 'info');
+
+    try {
+      const response = await invoke<any>('generate_speech', { params: fullParams });
+      
+      if (response && response.status === 'success') {
+        const paths: string[] = response.output_paths || [];
+        addLog(`音声合成に成功しました (${paths.length} 件生成)`, 'success');
+
+        const newCandidates: CandidateAudio[] = paths.map((path, idx) => ({
+          id: Math.random().toString(36).substring(2, 9),
+          path,
+          timestamp: new Date().toLocaleTimeString(),
+          text: fullParams.text,
+          caption: fullParams.caption,
+          mode: fullParams.caption ? 'voicedesign' : 'tts',
+        }));
+
+        setLatestCandidates(newCandidates);
+
+        // Persist all executed generations to SQLite (survives tab switches & restarts)
+        const records: GenerationRecord[] = newCandidates.map((cand) => ({
+          id: cand.id,
+          timestamp: new Date().toISOString(),
+          text: cand.text,
+          caption: cand.caption ?? null,
+          mode: cand.mode,
+          path: cand.path,
+          params_json: JSON.stringify(fullParams),
+        }));
+        try {
+          await invoke('save_generations', { records });
+          setHistory((prev) => [...records, ...prev]);
+        } catch (e) {
+          addLog(`履歴の保存に失敗しました: ${e}`, 'error');
+        }
+        setIsGenerating(false);
+        return newCandidates;
+      } else {
+        const errorMsg = response?.error || '不明なエラーが発生しました';
+        addLog(`生成エラー: ${errorMsg}`, 'error');
+        alert('生成エラー: ' + errorMsg);
+      }
+    } catch (err: any) {
+      addLog(`通信/推論エラー: ${err}`, 'error');
+      alert('推論エラー: ' + err);
+    } finally {
+      setIsGenerating(false);
+    }
+    return [];
+  };
+
+  // Load persisted generation history from SQLite on startup
+  useEffect(() => {
+    invoke<GenerationRecord[]>('list_generations', { limit: 200 })
+      .then((records) => {
+        if (Array.isArray(records)) {
+          setHistory(records);
+        }
+      })
+      .catch((e) => console.error('Failed to load generation history:', e));
+  }, []);
+
+  const handleDeleteHistoryItem = useCallback(async (id: string) => {
+    setHistory((prev) => prev.filter((r) => r.id !== id));
+    try {
+      await invoke('delete_generation', { id });
+    } catch (e) {
+      console.error('Failed to delete generation:', e);
+    }
+  }, []);
+
+  const handleClearHistory = useCallback(async () => {
+    setHistory([]);
+    try {
+      await invoke('clear_generations');
+    } catch (e) {
+      console.error('Failed to clear history:', e);
+    }
+  }, []);
+
+  return (
+    <div className="app-container">
+      <Sidebar
+        activeTab={activeTab}
+        setActiveTab={setActiveTab}
+        serverRunning={serverStatus.is_running}
+      />
+
+      <div className="main-wrapper">
+        <Header activeTab={activeTab} status={serverStatus} />
+
+        <div className="content-area">
+          {/* All views stay mounted so their state survives tab switches;
+              inactive tabs are simply hidden via display:none. */}
+          <div style={{ display: activeTab === 'tts' ? 'block' : 'none' }}>
+            <TTSView onGenerate={handleGenerate} isGenerating={isGenerating} characters={characters} />
+          </div>
+
+          <div style={{ display: activeTab === 'voicedesign' ? 'block' : 'none' }}>
+            <VoiceDesignView onGenerate={handleGenerate} isGenerating={isGenerating} characters={characters} />
+          </div>
+
+          <div style={{ display: activeTab === 'characters' ? 'block' : 'none' }}>
+            <CharactersView characters={characters} setCharacters={setCharacters} />
+          </div>
+
+          <div style={{ display: activeTab === 'settings' ? 'block' : 'none' }}>
+            <SettingsView params={params} setParams={setParams} status={serverStatus} />
+          </div>
+
+          <div style={{ display: activeTab === 'history' ? 'block' : 'none' }}>
+            <HistoryView history={history} onDelete={handleDeleteHistoryItem} onClear={handleClearHistory} />
+          </div>
+
+          <div style={{ display: activeTab === 'logs' ? 'block' : 'none' }}>
+            <LogsView logs={logs} onClearLogs={() => setLogs([])} />
+          </div>
+
+          {/* 最新の生成結果プレビュー */}
+          {latestCandidates.length > 0 && activeTab !== 'history' && (
+            <div className="glass-panel" style={{ marginTop: '10px' }}>
+              <h4 style={{ fontSize: '14px', fontWeight: 600, color: 'var(--accent-purple)' }}>
+                最新の合成結果
+              </h4>
+              {latestCandidates.map((cand, i) => (
+                <AudioPlayer key={cand.id} candidate={cand} index={i} />
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* 初回起動時 Irodori-TTS ディレクトリ設定モーダル */}
+      {showInitModal && (
+        <div
+          style={{
+            position: 'fixed',
+            top: 0, left: 0, right: 0, bottom: 0,
+            background: 'rgba(5, 7, 12, 0.85)',
+            backdropFilter: 'blur(12px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 9999,
+          }}
+        >
+          <div
+            className="glass-panel"
+            style={{
+              width: '90%',
+              maxWidth: '520px',
+              padding: '28px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '18px',
+              border: '1px solid var(--accent-purple)',
+              boxShadow: '0 20px 40px rgba(0,0,0,0.6)',
+            }}
+          >
+            <div style={{ fontSize: '18px', fontWeight: 700, color: 'var(--accent-purple)' }}>
+              🌸 初回セットアップ: Irodori-TTS 保存ディレクトリの指定
+            </div>
+
+            <div style={{ fontSize: '13px', color: 'var(--text-secondary)', lineHeight: 1.6 }}>
+              Irodori-TTS のモデル・コードが保存されているフォルダを指定してください。
+              （設定画面 Settings からいつでも変更・再設定可能です）
+            </div>
+
+            <div>
+              <div className="input-label" style={{ marginBottom: '6px' }}>Irodori-TTS 保存フォルダ パス</div>
+              <div style={{ display: 'flex', gap: '8px' }}>
+                <input
+                  type="text"
+                  className="styled-input"
+                  value={initRootPath}
+                  onChange={(e) => setInitRootPath(e.target.value)}
+                  placeholder="例: J:\Irodori-TTS"
+                />
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={async () => {
+                    const paths = await openFileDialog({
+                      title: 'Irodori-TTS 保存フォルダを選択',
+                      directory: true,
+                      multiple: false,
+                    });
+                    if (paths.length > 0) {
+                      setInitRootPath(paths[0]);
+                    }
+                  }}
+                >
+                  フォルダ参照
+                </button>
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '10px' }}>
+              <button
+                type="button"
+                className="btn-primary"
+                style={{ width: '100%', padding: '12px' }}
+                disabled={isSettingRoot || !initRootPath.trim()}
+                onClick={() => handleConfirmInitRoot(initRootPath)}
+              >
+                <span>{isSettingRoot ? '設定・エンジン起動中...' : 'このフォルダで開始する'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

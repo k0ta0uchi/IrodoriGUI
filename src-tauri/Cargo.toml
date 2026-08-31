@@ -1,0 +1,31 @@
+[package]
+name = "irodori-gui"
+version = "0.1.0"
+description = "Irodori-TTS GUI Desktop App"
+authors = ["Aratako"]
+edition = "2021"
+
+[lib]
+name = "irodori_gui_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.0.5", features = [] }
+
+[dependencies]
+tauri = { version = "2.2.0", features = ["tray-icon"] }
+tauri-plugin-dialog = "2.2.0"
+tauri-plugin-shell = "2.2.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.12", features = ["json"] }
+parking_lot = "0.12"
+rusqlite = { version = "0.37", features = ["bundled"] }
+
+# デバッグ時のビルドキャッシュ・PDB容量肥大化を抑える設定
+[profile.dev]
+debug = 1
+
+[profile.dev.package."*"]
+debug = 0

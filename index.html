@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="/vite.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Irodori-TTS Studio</title>
+    <style>
+      /* Immediate Dark Background to Eliminate Any White Flash */
+      html, body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        background-color: #07090e;
+        color: #e2e8f0;
+        font-family: 'Inter', 'Noto Sans JP', -apple-system, BlinkMacSystemFont, sans-serif;
+        overflow: hidden;
+        user-select: none;
+      }
+
+      /* Ultra-fast Native CSS Splash Screen */
+      #splash-screen {
+        position: fixed;
+        inset: 0;
+        z-index: 99999;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        background: radial-gradient(circle at 50% 40%, #15102a 0%, #07090e 70%, #040508 100%);
+        transition: opacity 0.35s cubic-bezier(0.4, 0, 0.2, 1), visibility 0.35s;
+      }
+
+      #splash-screen.fade-out {
+        opacity: 0;
+        visibility: hidden;
+        pointer-events: none;
+      }
+
+      .splash-logo-container {
+        position: relative;
+        width: 72px;
+        height: 72px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        margin-bottom: 24px;
+      }
+
+      .splash-glow {
+        position: absolute;
+        inset: -12px;
+        background: radial-gradient(circle, rgba(168, 85, 247, 0.45) 0%, rgba(59, 130, 246, 0.25) 50%, transparent 70%);
+        filter: blur(16px);
+        animation: pulse-glow 2s infinite ease-in-out;
+      }
+
+      .splash-icon {
+        position: relative;
+        width: 60px;
+        height: 60px;
+        border-radius: 18px;
+        background: linear-gradient(135deg, #8b5cf6 0%, #ec4899 50%, #3b82f6 100%);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        box-shadow: 0 10px 25px -5px rgba(139, 92, 246, 0.5);
+      }
+
+      .splash-icon svg {
+        width: 32px;
+        height: 32px;
+        fill: none;
+        stroke: #ffffff;
+        stroke-width: 2.2;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+
+      .splash-title {
+        font-size: 20px;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+        background: linear-gradient(135deg, #ffffff 30%, #c084fc 100%);
+        -webkit-background-clip: text;
+        -webkit-text-fill-color: transparent;
+        margin-bottom: 6px;
+      }
+
+      .splash-subtitle {
+        font-size: 12px;
+        font-weight: 500;
+        color: #71717a;
+        margin-bottom: 28px;
+        letter-spacing: 0.05em;
+        text-transform: uppercase;
+      }
+
+      .splash-loader-bar {
+        width: 140px;
+        height: 3px;
+        background: rgba(255, 255, 255, 0.08);
+        border-radius: 9999px;
+        overflow: hidden;
+        position: relative;
+      }
+
+      .splash-loader-progress {
+        position: absolute;
+        top: 0;
+        left: 0;
+        bottom: 0;
+        width: 40%;
+        background: linear-gradient(90deg, #8b5cf6, #38bdf8);
+        border-radius: 9999px;
+        animation: progress-slide 1.2s infinite ease-in-out;
+      }
+
+      @keyframes pulse-glow {
+        0%, 100% { transform: scale(0.95); opacity: 0.5; }
+        50% { transform: scale(1.15); opacity: 0.9; }
+      }
+
+      @keyframes progress-slide {
+        0% { left: -40%; width: 30%; }
+        50% { left: 30%; width: 50%; }
+        100% { left: 100%; width: 30%; }
+      }
+    </style>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Noto+Sans+JP:wght@300;400;500;700&display=swap" rel="stylesheet">
+  </head>
+  <body>
+    <!-- Instant Native Splash Screen to prevent White Flash -->
+    <div id="splash-screen">
+      <div class="splash-logo-container">
+        <div class="splash-glow"></div>
+        <div class="splash-icon">
+          <svg viewBox="0 0 24 24">
+            <path d="M12 2v20M17 5v14M7 9v6M22 10v4M2 11v2"/>
+          </svg>
+        </div>
+      </div>
+      <div class="splash-title">Irodori-TTS Studio</div>
+      <div class="splash-subtitle">High-Speed Voice Engine</div>
+      <div class="splash-loader-bar">
+        <div class="splash-loader-progress"></div>
+      </div>
+    </div>
+
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

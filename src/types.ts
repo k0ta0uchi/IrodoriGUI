@@ -1,0 +1,106 @@
+export interface GenerationParams {
+  checkpoint: string;
+  model_device: string;
+  model_precision: string;
+  codec_device: string;
+  codec_precision: string;
+  text: string;
+  caption?: string;
+  ref_wavs?: string[];
+  ref_wav?: string;
+  speaker_embed?: string;
+  no_ref?: boolean;
+  num_candidates: number;
+  num_steps: number;
+  cfg_scale?: number;
+  cfg_scale_text: number;
+  cfg_scale_caption: number;
+  t_schedule_mode: string;
+  sway_coeff: number;
+  duration_scale?: number;
+  truncation_factor?: number;
+  seed?: number;
+  lora_adapter?: string;
+  debug_logs?: boolean;
+  preload_model_on_startup?: boolean;
+  compile_model?: boolean;
+  compile_dynamic?: boolean;
+  tea_cache_strength?: number;
+  tea_cache_cosine_threshold?: number;
+  tea_cache_warmup_steps?: number;
+  tea_cache_max_skip_ratio?: number;
+}
+
+export interface SystemStats {
+  ram: {
+    total_gb: number;
+    used_gb: number;
+    free_gb: number;
+    percent: number;
+  };
+  vram: {
+    has_gpu: boolean;
+    device_name?: string;
+    total_gb: number;
+    used_gb: number;
+    free_gb: number;
+    percent: number;
+  };
+}
+
+export interface CandidateAudio {
+  id: string;
+  path: string;
+  timestamp: string;
+  text: string;
+  caption?: string;
+  mode: 'tts' | 'voicedesign';
+  durationSec?: number;
+}
+
+export interface TextSegment {
+  id: string;
+  text: string;
+  status?: 'idle' | 'generating' | 'done' | 'error';
+  outputPath?: string;
+}
+
+export interface Character {
+  id: string;
+  speaker_id: number;
+  speaker_uuid: string;
+  name: string;
+  ref_wavs: string[];
+  speaker_embed?: string;
+  lora_adapter?: string;
+  caption?: string;
+}
+
+export interface ServerStatus {
+  is_running: boolean;
+  port: number;
+  server_info?: {
+    status: string;
+    irodori_root: string;
+    devices: string[];
+    default_device: string;
+    default_precisions: string[];
+  };
+}
+
+export interface LogMessage {
+  id: string;
+  timestamp: string;
+  level: 'info' | 'warn' | 'error' | 'success';
+  message: string;
+}
+
+export interface GenerationRecord {
+  id: string;
+  timestamp: string;
+  text: string;
+  caption?: string | null;
+  mode: 'tts' | 'voicedesign';
+  path: string;
+  params_json: string;
+}

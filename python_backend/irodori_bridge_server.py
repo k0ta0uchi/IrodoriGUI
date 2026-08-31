@@ -1,0 +1,1177 @@
+#!/usr/bin/env python3
+"""
+Irodori-TTS Bridge Server for Tauri Desktop GUI
+Acts as a Multi-threaded HTTP/JSON RPC server linking Tauri frontend/Rust to Irodori-TTS Python codebase.
+Includes VOICEVOX Engine API compatibility endpoints (/speakers, /speaker_info, /audio_query, /synthesis, /version, /presets, /is_initialized_speaker, /engine_manifest).
+Outputs strict 16-bit PCM Signed Integer RIFF WAV format for 100% compatibility with OneCome (わんコメ) & YMM4.
+Includes System Stats API (/api/system_stats) for RAM & VRAM real-time gauges.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import ctypes
+import json
+import os
+import shutil
+import sys
+import threading
+import time
+import traceback
+import uuid
+import wave
+
+try:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8")
+except Exception:
+    pass
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from socketserver import ThreadingMixIn
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, urlparse
+
+# Ensure J:\Irodori-TTS is in sys.path
+IRODORI_ROOT = os.environ.get("IRODORI_TTS_ROOT", r"J:\Irodori-TTS")
+if os.path.exists(IRODORI_ROOT) and IRODORI_ROOT not in sys.path:
+    sys.path.insert(0, IRODORI_ROOT)
+
+try:
+    import torch
+    import torchaudio
+    import numpy as np
+    from irodori_tts.inference_runtime import (
+        InferenceRuntime,
+        RuntimeKey,
+        SamplingRequest,
+        SamplingResult,
+        clear_cached_runtime,
+        default_runtime_device,
+        download_hf_checkpoint,
+        get_cached_runtime,
+        list_available_runtime_devices,
+        list_available_runtime_precisions,
+        save_wav,
+    )
+    from irodori_tts.speaker_inversion import is_speaker_inversion_safetensors_path
+except ImportError as exc:
+    print(f"[IrodoriBridge] Failed to import irodori_tts from {IRODORI_ROOT}: {exc}", file=sys.stderr)
+    list_available_runtime_devices = lambda: ["cpu"]
+    list_available_runtime_precisions = lambda dev: ["fp32"]
+    default_runtime_device = lambda: "cpu"
+
+# Import self-contained ConvRot engine from this app
+try:
+    from convrot import ConvRotInt8Linear, apply_convrot_int8_to_model
+    HAS_CONVROT = True
+except ImportError:
+    try:
+        from python_backend.convrot import ConvRotInt8Linear, apply_convrot_int8_to_model
+        HAS_CONVROT = True
+    except ImportError:
+        HAS_CONVROT = False
+        print("[IrodoriBridge] Warning: convrot engine not found.", file=sys.stderr)
+
+OUTPUT_DIR = Path(r"C:\Workspace\IrodoriGUI\generated_outputs").resolve()
+OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+
+USER_DESKTOP_DIR = Path(os.path.expanduser("~")) / "Desktop"
+LAST_API_WAV_PATH = USER_DESKTOP_DIR / "irodori_api_last_synth.wav"
+
+DEFAULT_CHECKPOINT = "Irodori-TTS-v4-Small.safetensors"
+
+# Global Debug Logging Flag controlled via GUI Settings
+DEBUG_LOGS_ENABLED: bool = False
+IS_MODEL_PRELOADED: bool = False
+
+# 1x1 Transparent PNG Base64 for VOICEVOX Icon/Portrait placeholders
+DUMMY_PNG_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="
+
+# Global Character presets cache synced from Tauri frontend
+CHARACTERS_CACHE: list[dict[str, Any]] = [
+    {
+        "id": "default_char_1",
+        "speaker_id": 0,
+        "speaker_uuid": "f47ac10b-58cc-4372-a567-0e02b2c3d479",
+        "name": "サンプルキャラクター (落ち着いた女性)",
+        "ref_wavs": [],
+        "speaker_embed": "",
+        "lora_adapter": "",
+        "caption": "落ち着いた明るい女性の声で、親しみやすく自然に読み上げてください。",
+    }
+]
+
+# Global Generation Settings synced from GUI Settings
+GLOBAL_SETTINGS: dict[str, Any] = {
+    "checkpoint": DEFAULT_CHECKPOINT,
+    "model_device": "cuda" if torch.cuda.is_available() else "cpu",
+    "model_precision": "bf16" if (torch.cuda.is_available() and torch.cuda.is_bf16_supported()) else "fp32",
+    "codec_device": "cuda" if torch.cuda.is_available() else "cpu",
+    "codec_precision": "bf16" if (torch.cuda.is_available() and torch.cuda.is_bf16_supported()) else "fp32",
+    "num_steps": 20,
+    "cfg_scale_text": 3.0,
+    "cfg_scale_caption": 3.0,
+    "tea_cache_strength": 0.7,
+    "tea_cache_warmup_steps": 2,
+    "compile_model": False,
+    "compile_dynamic": False,
+}
+
+def get_system_stats() -> dict[str, Any]:
+    """Retrieve system RAM and GPU VRAM usage and capacity."""
+    ram_total_gb = 0.0
+    ram_used_gb = 0.0
+    ram_free_gb = 0.0
+    ram_percent = 0.0
+
+    try:
+        import psutil
+        mem = psutil.virtual_memory()
+        ram_total_gb = round(mem.total / (1024**3), 2)
+        ram_used_gb = round(mem.used / (1024**3), 2)
+        ram_free_gb = round(mem.available / (1024**3), 2)
+        ram_percent = round(mem.percent, 1)
+    except ImportError:
+        try:
+            class MEMORYSTATUSEX(ctypes.Structure):
+                _fields_ = [
+                    ('dwLength', ctypes.c_ulong),
+                    ('dwMemoryLoad', ctypes.c_ulong),
+                    ('ullTotalPhys', ctypes.c_ulonglong),
+                    ('ullAvailPhys', ctypes.c_ulonglong),
+                    ('ullTotalPageFile', ctypes.c_ulonglong),
+                    ('ullAvailPageFile', ctypes.c_ulonglong),
+                    ('ullTotalVirtual', ctypes.c_ulonglong),
+                    ('ullAvailVirtual', ctypes.c_ulonglong),
+                    ('sAvailExtendedVirtual', ctypes.c_ulonglong),
+                ]
+            stat = MEMORYSTATUSEX()
+            stat.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
+            ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat))
+            ram_total_gb = round(stat.ullTotalPhys / (1024**3), 2)
+            ram_free_gb = round(stat.ullAvailPhys / (1024**3), 2)
+            ram_used_gb = round(ram_total_gb - ram_free_gb, 2)
+            ram_percent = round((ram_used_gb / max(0.1, ram_total_gb)) * 100, 1)
+        except Exception:
+            pass
+
+    vram_total_gb = 0.0
+    vram_used_gb = 0.0
+    vram_free_gb = 0.0
+    vram_percent = 0.0
+    has_gpu = False
+    device_name = "N/A"
+
+    try:
+        if 'torch' in sys.modules and torch.cuda.is_available():
+            has_gpu = True
+            device_name = torch.cuda.get_device_name(0)
+            free_bytes, total_bytes = torch.cuda.mem_get_info()
+            used_bytes = total_bytes - free_bytes
+            vram_total_gb = round(total_bytes / (1024**3), 2)
+            vram_free_gb = round(free_bytes / (1024**3), 2)
+            vram_used_gb = round(used_bytes / (1024**3), 2)
+            vram_percent = round((used_bytes / max(1, total_bytes)) * 100, 1)
+    except Exception:
+        pass
+
+    return {
+        "ram": {
+            "total_gb": ram_total_gb,
+            "used_gb": ram_used_gb,
+            "free_gb": ram_free_gb,
+            "percent": ram_percent,
+        },
+        "vram": {
+            "has_gpu": has_gpu,
+            "device_name": device_name,
+            "total_gb": vram_total_gb,
+            "used_gb": vram_used_gb,
+            "free_gb": vram_free_gb,
+            "percent": vram_percent,
+        }
+    }
+
+def save_pcm16_wav(filepath: Path, wav_tensor: Any, sample_rate: int) -> None:
+    """
+    Saves audio tensor as strict 16-bit Signed PCM RIFF WAV format
+    compatible with all audio players (OneCome, Electron, WebAudio, YMM4).
+    """
+    try:
+        if hasattr(wav_tensor, "detach"):
+            audio = wav_tensor.detach().cpu().numpy()
+        else:
+            audio = np.array(wav_tensor)
+
+        if audio.ndim > 1:
+            audio = audio.squeeze()
+            if audio.ndim > 1:
+                audio = audio[0]  # Take first channel for mono
+
+        # Normalize/clamp to [-1.0, 1.0]
+        audio = np.clip(audio, -1.0, 1.0)
+
+        # Convert to 16-bit signed integer PCM [-32768, 32767]
+        pcm16 = (audio * 32767.0).astype(np.int16)
+
+        with wave.open(str(filepath), 'wb') as wf:
+            wf.setnchannels(1)  # Mono
+            wf.setsampwidth(2)  # 16-bit (2 bytes per sample)
+            wf.setframerate(sample_rate)
+            wf.writeframes(pcm16.tobytes())
+    except Exception as e:
+        print(f"[IrodoriBridge] PCM16 Save Fallback Warning: {e}", file=sys.stderr)
+        save_wav(filepath, wav_tensor, sample_rate=sample_rate)
+
+def resolve_checkpoint(raw_path: str) -> str:
+    path_str = str(raw_path).strip()
+    if not path_str:
+        path_str = DEFAULT_CHECKPOINT
+    
+    target = Path(path_str)
+    if target.is_absolute() and target.exists():
+        return str(target.resolve())
+
+    # Check local models directory inside this app
+    local_models_target = Path(__file__).resolve().parent.parent / "models" / path_str
+    if local_models_target.exists():
+        return str(local_models_target.resolve())
+    
+    irodori_target = Path(IRODORI_ROOT) / path_str
+    if irodori_target.exists():
+        return str(irodori_target.resolve())
+
+    # Fallback to base Irodori-TTS-v4-Small.safetensors if exists
+    fallback_irodori = Path(IRODORI_ROOT) / DEFAULT_CHECKPOINT
+    if fallback_irodori.exists():
+        return str(fallback_irodori.resolve())
+
+    local_fallback = Path(__file__).resolve().parent.parent / "models" / DEFAULT_CHECKPOINT
+    if local_fallback.exists():
+        return str(local_fallback.resolve())
+
+    return path_str
+
+def preload_model_in_background(
+    checkpoint_raw: str = DEFAULT_CHECKPOINT,
+    model_device: str = "auto",
+    model_precision: str = "bf16",
+    codec_device: str = "auto",
+    codec_precision: str = "bf16",
+) -> None:
+    """Preloads the Irodori-TTS model in a background thread upon startup."""
+    def _loader():
+        global IS_MODEL_PRELOADED
+        try:
+            checkpoint_path = resolve_checkpoint(checkpoint_raw)
+            dev = default_runtime_device() if model_device == "auto" else model_device
+            c_dev = default_runtime_device() if codec_device == "auto" else codec_device
+            m_prec = "bf16" if (model_precision == "auto" and torch.cuda.is_available() and torch.cuda.is_bf16_supported()) else model_precision
+            c_prec = "bf16" if (codec_precision == "auto" and torch.cuda.is_available() and torch.cuda.is_bf16_supported()) else codec_precision
+
+            print(f"[IrodoriBridge] Preloading model on startup: '{checkpoint_path}' (dev={dev}, prec={m_prec})...", flush=True)
+
+            runtime_key = RuntimeKey(
+                checkpoint=checkpoint_path,
+                model_device=dev,
+                codec_repo="Aratako/Semantic-DACVAE-Japanese-32dim",
+                model_precision=m_prec,
+                codec_device=c_dev,
+                codec_precision=c_prec,
+                compile_model=False,
+                compile_dynamic=False,
+            )
+
+            start_t = time.time()
+            runtime, _ = get_app_runtime(runtime_key)
+            IS_MODEL_PRELOADED = True
+            print(f"[IrodoriBridge] Preload complete in {time.time() - start_t:.2f}s! Model is ready for zero-latency inference.", flush=True)
+        except Exception as e:
+            print(f"[IrodoriBridge] Preload failed: {e}", file=sys.stderr, flush=True)
+
+    t = threading.Thread(target=_loader, daemon=True)
+    t.start()
+
+def build_safe_sampling_request(**kwargs) -> Any:
+    """Build a SamplingRequest instance containing only the fields supported by the imported irodori_tts."""
+    try:
+        import dataclasses
+        valid_fields = {f.name for f in dataclasses.fields(SamplingRequest)}
+        filtered_kwargs = {k: v for k, v in kwargs.items() if k in valid_fields and v is not None}
+        return SamplingRequest(**filtered_kwargs)
+    except Exception:
+        return SamplingRequest(
+            text=kwargs.get("text", ""),
+            caption=kwargs.get("caption"),
+            ref_wavs=kwargs.get("ref_wavs"),
+            ref_embed=kwargs.get("ref_embed"),
+            no_ref=kwargs.get("no_ref", False),
+            num_candidates=kwargs.get("num_candidates", 1),
+            num_steps=kwargs.get("num_steps", 20),
+            cfg_scale_text=kwargs.get("cfg_scale_text", 3.0),
+            cfg_scale_caption=kwargs.get("cfg_scale_caption", 3.0),
+            duration_scale=kwargs.get("duration_scale", 1.0),
+        )
+
+import gc
+
+def purge_gpu_memory() -> None:
+    """Force complete garbage collection and release all cached PyTorch VRAM memory."""
+    try:
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+            torch.cuda.ipc_collect()
+    except Exception:
+        pass
+
+_ACTIVE_RUNTIME_KEY: Any = None
+_ACTIVE_APP_RUNTIME: Any = None
+
+def get_app_runtime(runtime_key: Any) -> tuple[Any, bool]:
+    """Retrieve or build cached runtime, purging old models to maintain strict single-instance VRAM."""
+    global _ACTIVE_RUNTIME_KEY, _ACTIVE_APP_RUNTIME
+
+    # Normalize checkpoint path to absolute path
+    norm_ckpt = resolve_checkpoint(getattr(runtime_key, "checkpoint", ""))
+    
+    # Check if active model matches normalized request
+    if _ACTIVE_APP_RUNTIME is not None and _ACTIVE_RUNTIME_KEY is not None:
+        active_ckpt = resolve_checkpoint(getattr(_ACTIVE_RUNTIME_KEY, "checkpoint", ""))
+        active_prec = str(getattr(_ACTIVE_RUNTIME_KEY, "model_precision", "")).lower()
+        req_prec = str(getattr(runtime_key, "model_precision", "")).lower()
+        active_dev = str(getattr(_ACTIVE_RUNTIME_KEY, "model_device", ""))
+        req_dev = str(getattr(runtime_key, "model_device", ""))
+
+        if (active_ckpt == norm_ckpt or Path(active_ckpt).stem == Path(norm_ckpt).stem) and active_prec == req_prec and active_dev == req_dev:
+            return _ACTIVE_APP_RUNTIME, False
+
+    # Purge old runtime and free VRAM before loading new model/precision
+    if _ACTIVE_APP_RUNTIME is not None:
+        try:
+            print("[IrodoriBridge] Purging previous model from VRAM...", flush=True)
+            clear_cached_runtime()
+            _ACTIVE_APP_RUNTIME = None
+            _ACTIVE_RUNTIME_KEY = None
+            purge_gpu_memory()
+        except Exception as e:
+            print(f"[IrodoriBridge] Runtime clear warning: {e}", file=sys.stderr)
+
+    is_convrot = (
+        str(getattr(runtime_key, "model_precision", "")).lower() in ("int8-convrot", "convrot")
+        or "convrot" in str(getattr(runtime_key, "checkpoint", "")).lower()
+    )
+
+    if is_convrot and HAS_CONVROT:
+        base_ckpt = norm_ckpt
+        if "convrot" in Path(norm_ckpt).stem.lower():
+            clean_stem = Path(norm_ckpt).stem.replace("-int8-convrot", "").replace("_int8_convrot", "").replace("-convrot", "")
+            candidate_base = Path(norm_ckpt).parent / f"{clean_stem}.safetensors"
+            candidate_irodori = Path(IRODORI_ROOT) / f"{clean_stem}.safetensors"
+            if candidate_base.exists():
+                base_ckpt = str(candidate_base.resolve())
+            elif candidate_irodori.exists():
+                base_ckpt = str(candidate_irodori.resolve())
+            else:
+                base_ckpt = resolve_checkpoint(DEFAULT_CHECKPOINT)
+
+        base_prec = "bf16" if (torch.cuda.is_available() and torch.cuda.is_bf16_supported()) else "fp32"
+        
+        # Build modified key
+        key_dict = {f.name: getattr(runtime_key, f.name) for f in runtime_key.__dataclass_fields__.values()}
+        key_dict["checkpoint"] = resolve_checkpoint(base_ckpt)
+        key_dict["model_precision"] = base_prec
+        adapted_key = type(runtime_key)(**key_dict)
+
+        with torch.inference_mode():
+            runtime, reloaded = get_cached_runtime(adapted_key)
+            if getattr(runtime, "_convrot_applied", False) is not True:
+                try:
+                    n_quant = apply_convrot_int8_to_model(runtime.model)
+                    runtime._convrot_applied = True
+                    print(f"[IrodoriBridge] Successfully applied zero-fragmentation ConvRot W8A8 INT8 to {n_quant} Linear layers!", flush=True)
+                except Exception as e:
+                    print(f"[IrodoriBridge] ConvRot application fallback warning: {e}", file=sys.stderr)
+        
+        purge_gpu_memory()
+        _ACTIVE_RUNTIME_KEY = runtime_key
+        _ACTIVE_APP_RUNTIME = runtime
+        return runtime, reloaded
+
+    key_dict = {f.name: getattr(runtime_key, f.name) for f in runtime_key.__dataclass_fields__.values()}
+    key_dict["checkpoint"] = norm_ckpt
+    normalized_key = type(runtime_key)(**key_dict)
+
+    with torch.inference_mode():
+        runtime, reloaded = get_cached_runtime(normalized_key)
+    
+    purge_gpu_memory()
+    _ACTIVE_RUNTIME_KEY = runtime_key
+    _ACTIVE_APP_RUNTIME = runtime
+    return runtime, reloaded
+
+def get_app_precisions(device: str = "cuda") -> list[str]:
+    """Return available precisions including self-contained ConvRot W8A8."""
+    precisions = ["int8-convrot"]
+    if torch.cuda.is_available() and torch.cuda.is_bf16_supported():
+        precisions.append("bf16")
+    precisions.extend(["fp32", "int8"])
+    return precisions
+
+class ThreadedHTTPServer(ThreadingMixIn, HTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+class IrodoriBridgeHandler(BaseHTTPRequestHandler):
+    def log_message(self, format: str, *args: Any) -> None:
+        if DEBUG_LOGS_ENABLED:
+            print(f"[IrodoriBridge HTTP] {self.client_address[0]} - {format % args}", flush=True)
+
+    def _send_json(self, status_code: int, data: Any) -> None:
+        try:
+            body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+            self.send_response(status_code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Headers", "*")
+            self.send_header("Access-Control-Allow-Methods", "*")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+            pass
+        except Exception as e:
+            print(f"[IrodoriBridge] Error sending response: {e}", file=sys.stderr)
+
+    def do_OPTIONS(self) -> None:
+        if DEBUG_LOGS_ENABLED:
+            print(f"[DEBUG REQUEST] OPTIONS {self.path}", flush=True)
+        try:
+            self.send_response(200)
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Headers", "*")
+            self.send_header("Access-Control-Allow-Methods", "*")
+            self.end_headers()
+        except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+            pass
+
+    def do_GET(self) -> None:
+        if DEBUG_LOGS_ENABLED:
+            print(f"[DEBUG REQUEST] GET {self.path} | User-Agent={self.headers.get('User-Agent')}", flush=True)
+        parsed = urlparse(self.path)
+        path = parsed.path
+        query = parse_qs(parsed.query)
+
+        # Standard IrodoriGUI endpoints
+        if path == "/api/status":
+            devices = list_available_runtime_devices()
+            dev = devices[0] if devices else "cpu"
+            precisions = get_app_precisions(dev)
+            self._send_json(200, {
+                "status": "ok",
+                "irodori_root": IRODORI_ROOT,
+                "devices": devices,
+                "default_device": dev,
+                "default_precisions": precisions,
+                "characters_count": len(CHARACTERS_CACHE),
+                "debug_logs_enabled": DEBUG_LOGS_ENABLED,
+                "is_model_preloaded": IS_MODEL_PRELOADED,
+                "last_api_wav_path": str(LAST_API_WAV_PATH) if LAST_API_WAV_PATH.exists() else None,
+            })
+        elif path == "/api/system_stats":
+            self._send_json(200, get_system_stats())
+        elif path == "/api/devices":
+            devices = list_available_runtime_devices()
+            device_precisions = {}
+            for d in devices:
+                device_precisions[d] = get_app_precisions(d)
+            self._send_json(200, {
+                "devices": devices,
+                "precisions": device_precisions
+            })
+        elif path == "/api/file":
+            file_paths = query.get("path", [])
+            if not file_paths:
+                self._send_json(400, {"error": "Missing path parameter"})
+                return
+            target = Path(file_paths[0])
+            if not target.exists() or not target.is_file():
+                self._send_json(404, {"error": "File not found"})
+                return
+            
+            try:
+                data = target.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "audio/wav")
+                self.send_header("Content-Disposition", "inline; filename=\"audio.wav\"")
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+            except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+                pass
+            except Exception as e:
+                self._send_json(500, {"error": str(e)})
+
+        # VOICEVOX Engine API Compatibility Endpoints (OneCome & YMM4 & Aivis support)
+        elif path in ("/version", "/api/version"):
+            self._send_json(200, "0.14.0")
+        elif path in ("/core_versions", "/api/core_versions"):
+            self._send_json(200, ["0.14.0"])
+        elif path in ("/is_initialized_speaker", "/api/is_initialized_speaker"):
+            self._send_json(200, True)
+        elif path in ("/engine_manifest", "/api/engine_manifest"):
+            manifest = {
+                "manifest_version": "0.1.0",
+                "name": "Irodori-TTS",
+                "brand_name": "Irodori-TTS",
+                "version": "0.14.0",
+                "uuid": "f47ac10b-58cc-4372-a567-0e02b2c3d479",
+                "url": "https://github.com/",
+                "icon": DUMMY_PNG_BASE64,
+                "default_sampling_rate": 24000,
+                "terms_of_service": "",
+                "update_infos": [],
+                "dependency_licenses": []
+            }
+            self._send_json(200, manifest)
+
+        elif path in ("/speakers", "/api/speakers", "/singers", "/api/singers"):
+            speakers_response = []
+            for c in CHARACTERS_CACHE:
+                spk_id = int(c.get("speaker_id", 0))
+                name = c.get("name", f"Speaker #{spk_id}")
+                
+                spk_uuid = c.get("speaker_uuid")
+                if not spk_uuid or not str(spk_uuid).strip():
+                    spk_uuid = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"irodori-spk-{spk_id}"))
+
+                speakers_response.append({
+                    "name": name,
+                    "speaker_uuid": spk_uuid,
+                    "styles": [
+                        {
+                            "name": "ノーマル",
+                            "id": spk_id,
+                            "type": "talk"
+                        }
+                    ],
+                    "version": "0.14.0",
+                    "supported_features": {
+                        "permitted_synthesis_morphing": "ALL"
+                    }
+                })
+            if DEBUG_LOGS_ENABLED:
+                print(f"[DEBUG RESPONSE] GET {path} returning {len(speakers_response)} speakers", flush=True)
+            self._send_json(200, speakers_response)
+
+        elif path in ("/presets", "/api/presets"):
+            presets_response = []
+            for c in CHARACTERS_CACHE:
+                spk_id = int(c.get("speaker_id", 0))
+                name = c.get("name", f"Speaker #{spk_id}")
+                spk_uuid = c.get("speaker_uuid") or str(uuid.uuid5(uuid.NAMESPACE_DNS, f"irodori-spk-{spk_id}"))
+                presets_response.append({
+                    "id": spk_id,
+                    "name": name,
+                    "speaker_uuid": spk_uuid,
+                    "style_id": spk_id,
+                    "speedScale": 1.0,
+                    "pitchScale": 0.0,
+                    "intonationScale": 1.0,
+                    "volumeScale": 1.0,
+                    "prePhonemeLength": 0.1,
+                    "postPhonemeLength": 0.1
+                })
+            self._send_json(200, presets_response)
+
+        elif path in ("/speaker_info", "/api/speaker_info"):
+            spk_uuid_query = query.get("speaker_uuid", [""])[0]
+            resource_format = query.get("resource_format", ["base64"])[0]
+
+            target_char = None
+            for c in CHARACTERS_CACHE:
+                c_uuid = c.get("speaker_uuid") or str(uuid.uuid5(uuid.NAMESPACE_DNS, f"irodori-spk-{c.get('speaker_id', 0)}"))
+                if c_uuid.lower() == spk_uuid_query.lower():
+                    target_char = c
+                    break
+            
+            if target_char is None and CHARACTERS_CACHE:
+                target_char = CHARACTERS_CACHE[0]
+
+            spk_id = int(target_char.get("speaker_id", 0)) if target_char else 0
+
+            voice_samples_b64: list[str] = []
+            if target_char and target_char.get("ref_wavs"):
+                for wav_path in target_char.get("ref_wavs", []):
+                    p = Path(wav_path)
+                    if p.exists() and p.is_file():
+                        try:
+                            b_data = p.read_bytes()
+                            if resource_format == "url":
+                                voice_samples_b64.append(f"http://127.0.0.1:50021/api/file?path={encodeURIComponent(str(p))}")
+                            else:
+                                voice_samples_b64.append(base64.b64encode(b_data).decode("utf-8"))
+                        except Exception:
+                            pass
+
+            if resource_format == "url":
+                portrait_res = "http://127.0.0.1:50021/api/file?path=dummy_portrait.png"
+                icon_res = "http://127.0.0.1:50021/api/file?path=dummy_icon.png"
+            else:
+                portrait_res = DUMMY_PNG_BASE64
+                icon_res = DUMMY_PNG_BASE64
+
+            speaker_info = {
+                "policy": "Irodori-TTS Open License. Free to use for personal & commercial voice synthesis.",
+                "portrait": portrait_res,
+                "style_infos": [
+                    {
+                        "id": spk_id,
+                        "icon": icon_res,
+                        "portrait": portrait_res,
+                        "voice_samples": voice_samples_b64
+                    }
+                ]
+            }
+            self._send_json(200, speaker_info)
+        else:
+            if DEBUG_LOGS_ENABLED:
+                print(f"[DEBUG UNHANDLED GET] 404 Not Found for path: {self.path}", flush=True)
+            self._send_json(404, {"error": f"Path not found: {self.path}"})
+
+    def do_POST(self) -> None:
+        global DEBUG_LOGS_ENABLED
+        if DEBUG_LOGS_ENABLED:
+            print(f"[DEBUG REQUEST] POST {self.path} | User-Agent={self.headers.get('User-Agent')}", flush=True)
+        parsed = urlparse(self.path)
+        path = parsed.path
+        query = parse_qs(parsed.query)
+
+        content_length = int(self.headers.get("Content-Length", 0))
+        raw_data = self.rfile.read(content_length) if content_length > 0 else b"{}"
+
+        # Toggle debug logs setting dynamically
+        if path == "/api/set_debug_logs":
+            try:
+                data = json.loads(raw_data.decode("utf-8"))
+                DEBUG_LOGS_ENABLED = bool(data.get("enabled", False))
+                print(f"[IrodoriBridge] Debug logging set to: {DEBUG_LOGS_ENABLED}", flush=True)
+                self._send_json(200, {"status": "ok", "debug_logs_enabled": DEBUG_LOGS_ENABLED})
+                return
+            except Exception as e:
+                self._send_json(400, {"error": f"Invalid payload: {e}"})
+                return
+
+        # Preload model API trigger
+        if path == "/api/preload_model":
+            try:
+                data = json.loads(raw_data.decode("utf-8")) if raw_data else {}
+                ckpt = data.get("checkpoint", DEFAULT_CHECKPOINT)
+                preload_model_in_background(ckpt)
+                self._send_json(200, {"status": "started", "checkpoint": ckpt})
+                return
+            except Exception as e:
+                self._send_json(400, {"error": str(e)})
+                return
+
+        # Sync characters from Tauri UI
+        if path == "/api/sync_characters":
+            try:
+                data = json.loads(raw_data.decode("utf-8"))
+                if isinstance(data, list):
+                    global CHARACTERS_CACHE
+                    CHARACTERS_CACHE = data
+                    if DEBUG_LOGS_ENABLED:
+                        print(f"[IrodoriBridge] Synced {len(CHARACTERS_CACHE)} characters from UI.", flush=True)
+                    self._send_json(200, {"status": "ok", "count": len(CHARACTERS_CACHE)})
+                    return
+            except Exception as e:
+                self._send_json(400, {"error": f"Invalid sync data: {e}"})
+                return
+
+        # Sync generation settings from Tauri UI
+        if path == "/api/sync_settings":
+            try:
+                data = json.loads(raw_data.decode("utf-8"))
+                if isinstance(data, dict):
+                    global GLOBAL_SETTINGS
+                    GLOBAL_SETTINGS.update(data)
+                    if DEBUG_LOGS_ENABLED:
+                        print(f"[IrodoriBridge] Synced settings from UI: {GLOBAL_SETTINGS}", flush=True)
+                    self._send_json(200, {"status": "ok", "settings": GLOBAL_SETTINGS})
+                    return
+            except Exception as e:
+                self._send_json(400, {"error": f"Invalid settings sync data: {e}"})
+                return
+
+        # VOICEVOX API: /audio_query
+        if path in ("/audio_query", "/api/audio_query"):
+            text = query.get("text", [""])[0] or query.get("kana", [""])[0]
+            speaker_str = query.get("speaker", ["0"])[0]
+            try:
+                speaker_id = int(speaker_str)
+            except ValueError:
+                speaker_id = 0
+
+            audio_query = {
+                "accent_phrases": [],
+                "speedScale": 1.0,
+                "pitchScale": 0.0,
+                "intonationScale": 1.0,
+                "volumeScale": 1.0,
+                "prePhonemeLength": 0.1,
+                "postPhonemeLength": 0.1,
+                "outputSamplingRate": 24000,
+                "outputStereo": False,
+                "kana": text if text else "こんにちは",
+                "text": text if text else "こんにちは",
+                "speaker": speaker_id
+            }
+            self._send_json(200, audio_query)
+            return
+
+        # VOICEVOX API: /synthesis
+        if path in ("/synthesis", "/api/synthesis"):
+            speaker_str = query.get("speaker", ["0"])[0]
+            try:
+                speaker_id = int(speaker_str)
+            except ValueError:
+                speaker_id = 0
+
+            text = ""
+            query_json = {}
+            if raw_data:
+                try:
+                    query_json = json.loads(raw_data.decode("utf-8"))
+                    text = query_json.get("text") or query_json.get("kana") or ""
+                except Exception:
+                    pass
+
+            if not text:
+                text = query.get("text", [""])[0] or query.get("kana", [""])[0]
+
+            self.handle_voicevox_synthesis(speaker_id=speaker_id, text=text, query_json=query_json)
+            return
+
+        if path == "/api/generate":
+            try:
+                req_json = json.loads(raw_data.decode("utf-8"))
+            except Exception as e:
+                self._send_json(400, {"error": f"Invalid JSON: {e}"})
+                return
+
+            if "debug_logs" in req_json:
+                DEBUG_LOGS_ENABLED = bool(req_json["debug_logs"])
+
+            self.handle_generate(req_json)
+        elif path in ("/api/purge_vram", "/api/clean_memory"):
+            purge_gpu_memory()
+            stats = get_system_stats()
+            self._send_json(200, {"status": "success", "message": "VRAM and system memory purged", "stats": stats})
+        elif path == "/api/precisions":
+            try:
+                req_json = json.loads(raw_data.decode("utf-8"))
+            except Exception:
+                req_json = {}
+            device = req_json.get("device", "cpu")
+            precisions = list_available_runtime_precisions(device)
+            self._send_json(200, {"device": device, "precisions": precisions})
+        else:
+            if DEBUG_LOGS_ENABLED:
+                print(f"[DEBUG UNHANDLED POST] 404 Not Found for path: {self.path}", flush=True)
+            self._send_json(404, {"error": f"Path not found: {self.path}"})
+
+    def handle_voicevox_synthesis(self, speaker_id: int, text: str, query_json: dict[str, Any]) -> None:
+        try:
+            target_char = None
+            for c in CHARACTERS_CACHE:
+                if int(c.get("speaker_id", -1)) == speaker_id:
+                    target_char = c
+                    break
+            if target_char is None and CHARACTERS_CACHE:
+                target_char = CHARACTERS_CACHE[0]
+
+            ref_wavs = target_char.get("ref_wavs") if target_char else None
+            speaker_embed = target_char.get("speaker_embed") if target_char else None
+            lora_adapter = target_char.get("lora_adapter") if target_char else None
+            caption = target_char.get("caption") if target_char else None
+
+            if ref_wavs and isinstance(ref_wavs, list):
+                ref_wavs = [w for w in ref_wavs if w]
+                if not ref_wavs:
+                    ref_wavs = None
+
+            if speaker_embed and not str(speaker_embed).strip():
+                speaker_embed = None
+
+            if lora_adapter and not str(lora_adapter).strip():
+                lora_adapter = None
+
+            # Enforce strict speaker conditioning exclusivity: exactly one of (ref_wavs, ref_embed, no_ref)
+            if ref_wavs:
+                speaker_embed = None
+                no_ref = False
+            elif speaker_embed:
+                ref_wavs = None
+                no_ref = False
+            else:
+                ref_wavs = None
+                speaker_embed = None
+                no_ref = True
+
+            if not text and query_json:
+                text = query_json.get("text") or query_json.get("kana") or ""
+
+            if not text:
+                text = "こんにちは"
+
+            if not caption or not caption.strip():
+                caption = "親しみやすく自然なトーンの日本語音声で話してください。"
+
+            speed_scale = float(query_json.get("speedScale", 1.0)) if query_json else 1.0
+            volume_scale = float(query_json.get("volumeScale", 1.0)) if query_json else 1.0
+            target_sr = int(query_json.get("outputSamplingRate", 24000)) if query_json else 24000
+
+            duration_scale = 1.0 / max(0.2, speed_scale)
+
+            checkpoint_raw = GLOBAL_SETTINGS.get("checkpoint", DEFAULT_CHECKPOINT)
+            checkpoint_path = resolve_checkpoint(checkpoint_raw)
+            dev = default_runtime_device()
+
+            model_device = GLOBAL_SETTINGS.get("model_device", dev)
+            model_precision = GLOBAL_SETTINGS.get("model_precision", "bf16" if (torch.cuda.is_available() and torch.cuda.is_bf16_supported()) else "fp32")
+            codec_device = GLOBAL_SETTINGS.get("codec_device", dev)
+            codec_precision = GLOBAL_SETTINGS.get("codec_precision", "bf16" if (torch.cuda.is_available() and torch.cuda.is_bf16_supported()) else "fp32")
+            compile_model = bool(GLOBAL_SETTINGS.get("compile_model", False))
+            compile_dynamic = bool(GLOBAL_SETTINGS.get("compile_dynamic", False))
+
+            num_steps = int(GLOBAL_SETTINGS.get("num_steps", 20))
+            tea_cache_strength = float(GLOBAL_SETTINGS.get("tea_cache_strength", 0.7))
+            tea_cache_warmup_steps = int(GLOBAL_SETTINGS.get("tea_cache_warmup_steps", 2))
+
+            runtime_key = RuntimeKey(
+                checkpoint=checkpoint_path,
+                model_device=model_device,
+                codec_repo="Aratako/Semantic-DACVAE-Japanese-32dim",
+                model_precision=model_precision,
+                codec_device=codec_device,
+                codec_precision=codec_precision,
+                compile_model=compile_model,
+                compile_dynamic=compile_dynamic,
+            )
+
+            runtime, _ = get_app_runtime(runtime_key)
+
+            sample_req = build_safe_sampling_request(
+                text=text,
+                caption=caption,
+                ref_wavs=ref_wavs,
+                ref_embed=speaker_embed,
+                no_ref=no_ref,
+                num_candidates=1,
+                num_steps=num_steps,
+                cfg_scale_text=float(GLOBAL_SETTINGS.get("cfg_scale_text", 3.0)),
+                cfg_scale_caption=float(GLOBAL_SETTINGS.get("cfg_scale_caption", 3.0)),
+                duration_scale=duration_scale,
+                lora_adapter=lora_adapter,
+                tea_cache_strength=tea_cache_strength,
+                tea_cache_warmup_steps=tea_cache_warmup_steps,
+            )
+
+            print(f"[VOICEVOX API] Synthesizing speaker_id={speaker_id} (steps={num_steps}, prec={model_precision}, tea_cache={tea_cache_strength}) text='{text}'", flush=True)
+            with torch.inference_mode():
+                result: SamplingResult = runtime.synthesize(sample_req)
+
+            audios_list = getattr(result, "audios", None)
+            if audios_list is None:
+                single_audio = getattr(result, "audio", None)
+                audios_list = [single_audio] if single_audio is not None else []
+
+            sample_rate = getattr(result, "sample_rate", 48000)
+
+            if not audios_list:
+                self._send_json(500, {"error": "No audio generated"})
+                return
+
+            wav_tensor = audios_list[0]
+
+            if volume_scale != 1.0:
+                wav_tensor = wav_tensor * volume_scale
+
+            if target_sr > 0 and target_sr != sample_rate and 'torchaudio' in sys.modules:
+                try:
+                    resampler = torchaudio.transforms.Resample(orig_freq=sample_rate, new_freq=target_sr)
+                    wav_tensor = resampler(wav_tensor)
+                    sample_rate = target_sr
+                except Exception as resample_err:
+                    print(f"[IrodoriBridge] Resample warning: {resample_err}", file=sys.stderr)
+
+            out_file = OUTPUT_DIR / f"voicevox_synth_{int(time.time())}.wav"
+            
+            # Save strict 16-bit Signed PCM RIFF WAV format for 100% player/Electron/OneCome compatibility
+            save_pcm16_wav(out_file, wav_tensor, sample_rate=sample_rate)
+
+            # Purge temporary GPU tensors immediately after saving
+            del result, sample_req, wav_tensor, audios_list
+            purge_gpu_memory()
+
+            # Copy to Desktop for easy user inspection
+            try:
+                shutil.copyfile(out_file, LAST_API_WAV_PATH)
+            except Exception:
+                pass
+
+            wav_bytes = out_file.read_bytes()
+            print(f"[VOICEVOX API AUDIO CHECK] Voicevox WAV saved to: {out_file} ({len(wav_bytes)} bytes, sr={sample_rate}Hz)", flush=True)
+            print(f"[VOICEVOX API AUDIO CHECK] Copy saved to Desktop: {LAST_API_WAV_PATH}", flush=True)
+
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", "audio/wav")
+                self.send_header("Content-Disposition", "inline; filename=\"synthesis.wav\"")
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Access-Control-Allow-Headers", "*")
+                self.send_header("Access-Control-Allow-Methods", "*")
+                self.send_header("Content-Length", str(len(wav_bytes)))
+                self.end_headers()
+                self.wfile.write(wav_bytes)
+            except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+                pass
+
+        except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+            pass
+        except Exception as err:
+            print(f"[VOICEVOX API] Synthesis Exception: {err}", file=sys.stderr, flush=True)
+            traceback.print_exc()
+            self._send_json(500, {"error": str(err)})
+
+    def handle_generate(self, params: dict[str, Any]) -> None:
+        try:
+            checkpoint_raw = params.get("checkpoint", DEFAULT_CHECKPOINT)
+            checkpoint_path = resolve_checkpoint(checkpoint_raw)
+
+            dev = default_runtime_device()
+            model_device = params.get("model_device", GLOBAL_SETTINGS.get("model_device", dev))
+            default_prec = "bf16" if (torch.cuda.is_available() and torch.cuda.is_bf16_supported()) else "fp32"
+            model_precision = params.get("model_precision", GLOBAL_SETTINGS.get("model_precision", default_prec))
+            codec_device = params.get("codec_device", GLOBAL_SETTINGS.get("codec_device", dev))
+            codec_precision = params.get("codec_precision", GLOBAL_SETTINGS.get("codec_precision", default_prec))
+
+            compile_model = bool(params.get("compile_model", GLOBAL_SETTINGS.get("compile_model", False)))
+            compile_dynamic = bool(params.get("compile_dynamic", GLOBAL_SETTINGS.get("compile_dynamic", False)))
+
+            runtime_key = RuntimeKey(
+                checkpoint=checkpoint_path,
+                model_device=model_device,
+                codec_repo="Aratako/Semantic-DACVAE-Japanese-32dim",
+                model_precision=model_precision,
+                codec_device=codec_device,
+                codec_precision=codec_precision,
+                compile_model=compile_model,
+                compile_dynamic=compile_dynamic,
+            )
+
+            print(f"[IrodoriBridge] Loading runtime for checkpoint: {checkpoint_path} (prec={model_precision})", flush=True)
+            runtime, reloaded = get_app_runtime(runtime_key)
+
+            text = params.get("text", "")
+            if not text or not str(text).strip():
+                text = "こんにちは！音声合成のテストです。"
+
+            caption = params.get("caption") if params.get("caption") else None
+            
+            ref_wavs = params.get("ref_wavs")
+            ref_wav = params.get("ref_wav")
+            no_ref = bool(params.get("no_ref", False))
+
+            if ref_wavs and isinstance(ref_wavs, list):
+                ref_wavs = [w for w in ref_wavs if w]
+            elif ref_wav:
+                ref_wavs = [ref_wav]
+            else:
+                ref_wavs = None
+
+            speaker_embed = params.get("speaker_embed")
+            if speaker_embed and not str(speaker_embed).strip():
+                speaker_embed = None
+
+            lora_adapter = params.get("lora_adapter")
+            if lora_adapter and not str(lora_adapter).strip():
+                lora_adapter = None
+
+            # Enforce strict speaker conditioning exclusivity: exactly one of (ref_wavs, ref_embed, no_ref)
+            if ref_wavs:
+                speaker_embed = None
+                no_ref = False
+            elif speaker_embed:
+                ref_wavs = None
+                no_ref = False
+            else:
+                ref_wavs = None
+                speaker_embed = None
+                no_ref = True
+
+            num_candidates = int(params.get("num_candidates", 1))
+            num_steps = int(params.get("num_steps", 20))
+            cfg_scale = params.get("cfg_scale")
+            cfg_scale = float(cfg_scale) if cfg_scale is not None else None
+            
+            cfg_scale_text = float(params.get("cfg_scale_text", 3.0))
+            cfg_scale_caption = float(params.get("cfg_scale_caption", 3.0))
+            t_schedule_mode = str(params.get("t_schedule_mode", "linear"))
+            sway_coeff = float(params.get("sway_coeff", -1.0))
+            duration_scale = float(params.get("duration_scale", 1.0))
+            truncation_factor = params.get("truncation_factor")
+            truncation_factor = float(truncation_factor) if truncation_factor is not None else None
+            seed = params.get("seed")
+            seed = int(seed) if seed is not None and seed != "" else None
+
+            tea_cache_strength = float(params.get("tea_cache_strength", 0.0))
+            tea_cache_cosine_threshold = float(params.get("tea_cache_cosine_threshold", 0.0))
+            tea_cache_warmup_steps = int(params.get("tea_cache_warmup_steps", 3))
+            tea_cache_max_skip_ratio = float(params.get("tea_cache_max_skip_ratio", 0.5))
+
+            sample_req = build_safe_sampling_request(
+                text=text,
+                caption=caption,
+                ref_wavs=ref_wavs,
+                ref_embed=speaker_embed,
+                no_ref=no_ref,
+                num_candidates=num_candidates,
+                num_steps=num_steps,
+                cfg_scale=cfg_scale,
+                cfg_scale_text=cfg_scale_text,
+                cfg_scale_caption=cfg_scale_caption,
+                t_schedule_mode=t_schedule_mode,
+                sway_coeff=sway_coeff,
+                duration_scale=duration_scale,
+                truncation_factor=truncation_factor,
+                seed=seed,
+                lora_adapter=lora_adapter,
+                tea_cache_strength=tea_cache_strength,
+                tea_cache_cosine_threshold=tea_cache_cosine_threshold,
+                tea_cache_warmup_steps=tea_cache_warmup_steps,
+                tea_cache_max_skip_ratio=tea_cache_max_skip_ratio,
+            )
+
+            print(f"[IrodoriBridge] Starting inference (steps={num_steps}, prec={model_precision}, tea_cache={tea_cache_strength}) text='{text[:30]}...'", flush=True)
+            t_gen_start = time.time()
+            with torch.inference_mode():
+                result: SamplingResult = runtime.synthesize(sample_req)
+            gen_duration = time.time() - t_gen_start
+            print(f"[IrodoriBridge] Synthesis calculation complete in {gen_duration:.2f}s!", flush=True)
+
+            audios_list = getattr(result, "audios", None)
+            if audios_list is None:
+                single_audio = getattr(result, "audio", None)
+                audios_list = [single_audio] if single_audio is not None else []
+
+            sample_rate = getattr(result, "sample_rate", 48000)
+
+            output_paths: list[str] = []
+            timestamp_str = time.strftime("%Y%m%d_%H%M%S")
+
+            for idx, wav_tensor in enumerate(audios_list):
+                fn = f"irodori_{timestamp_str}_cand{idx+1}.wav"
+                out_path = OUTPUT_DIR / fn
+                save_pcm16_wav(out_path, wav_tensor, sample_rate=sample_rate)
+                output_paths.append(str(out_path))
+
+            used_seed = getattr(result, "used_seed", seed)
+            stage_timings = getattr(result, "stage_timings", [])
+            total_to_decode_sec = getattr(result, "total_to_decode", 0.0)
+
+            # Purge temporary GPU tensors immediately
+            del result, sample_req, audios_list
+            purge_gpu_memory()
+
+            print(f"[IrodoriBridge] Generation complete: {output_paths}", flush=True)
+
+            self._send_json(200, {
+                "status": "success",
+                "output_paths": output_paths,
+                "num_candidates": len(output_paths),
+                "total_to_decode_sec": total_to_decode_sec,
+                "used_seed": used_seed,
+                "stage_timings": stage_timings,
+            })
+
+        except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+            pass
+        except Exception as err:
+            print(f"[IrodoriBridge] Generation Exception: {err}", file=sys.stderr, flush=True)
+            traceback.print_exc()
+            self._send_json(500, {
+                "status": "error",
+                "error": str(err),
+                "traceback": traceback.format_exc()
+            })
+
+def run_server(
+    port: int = 50021,
+    preload: bool = False,
+    checkpoint: str = DEFAULT_CHECKPOINT,
+    device: str = "auto",
+    precision: str = "fp32",
+    codec_device: str = "auto",
+    codec_precision: str = "fp32",
+):
+    if preload:
+        preload_model_in_background(
+            checkpoint_raw=checkpoint,
+            model_device=device,
+            model_precision=precision,
+            codec_device=codec_device,
+            codec_precision=codec_precision,
+        )
+
+    server_address = ("127.0.0.1", port)
+    
+    # Robust socket binding with retry
+    httpd = None
+    for attempt in range(5):
+        try:
+            httpd = ThreadedHTTPServer(server_address, IrodoriBridgeHandler)
+            break
+        except (PermissionError, OSError) as bind_err:
+            if attempt < 4:
+                print(f"[IrodoriBridge] Port {port} busy ({bind_err}), retrying in 1s... (attempt {attempt+1}/5)", flush=True)
+                time.sleep(1.0)
+            else:
+                print(f"[IrodoriBridge] Port {port} is occupied by another process. Please close previous instances.", file=sys.stderr, flush=True)
+                raise
+
+    print(f"[IrodoriBridge] Multi-threaded VOICEVOX Compatible Server running on http://127.0.0.1:{port}", flush=True)
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        print("[IrodoriBridge] Shutting down server...", flush=True)
+        httpd.server_close()
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Irodori-TTS Bridge Server with VOICEVOX API")
+    parser.add_argument("--port", type=int, default=50021, help="Port to run server on")
+    parser.add_argument("--preload", action="store_true", help="Preload model in background on startup")
+    parser.add_argument("--checkpoint", type=str, default=DEFAULT_CHECKPOINT, help="Checkpoint for preloading")
+    parser.add_argument("--device", type=str, default="auto", help="Device for model (cuda, cpu, auto)")
+    parser.add_argument("--precision", type=str, default="fp32", help="Model precision (fp32, bf16, int8)")
+    parser.add_argument("--codec-device", type=str, default="auto", help="Device for codec (cuda, cpu, auto)")
+    parser.add_argument("--codec-precision", type=str, default="fp32", help="Codec precision (fp32, bf16, int8)")
+    args, unknown = parser.parse_known_args()
+    if unknown:
+        print(f"[IrodoriBridge] Ignoring unknown arguments: {unknown}", flush=True)
+    run_server(
+        port=args.port,
+        preload=args.preload,
+        checkpoint=args.checkpoint,
+        device=args.device,
+        precision=args.precision,
+        codec_device=args.codec_device,
+        codec_precision=args.codec_precision,
+    )

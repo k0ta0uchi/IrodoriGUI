@@ -1,0 +1,451 @@
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::fs;
+use std::path::Path;
+use tauri::State;
+use tauri_plugin_dialog::DialogExt;
+use crate::history_db::{GenerationRecord, HistoryDb};
+use crate::python_manager::PythonServerState;
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct StatusResponse {
+    pub is_running: bool,
+    pub port: u16,
+    pub server_info: Option<Value>,
+}
+
+
+
+#[tauri::command]
+pub async fn restart_python_server(
+    state: State<'_, PythonServerState>,
+) -> Result<bool, String> {
+    state.start_server()?;
+    Ok(true)
+}
+
+#[tauri::command]
+pub async fn get_irodori_root(
+    state: State<'_, PythonServerState>,
+) -> Result<String, String> {
+    let cfg = state.config.lock().map_err(|e| e.to_string())?;
+    Ok(cfg.irodori_tts_root.clone())
+}
+
+#[tauri::command]
+pub async fn set_irodori_root(
+    state: State<'_, PythonServerState>,
+    path: String,
+) -> Result<bool, String> {
+    let new_cfg = crate::python_manager::AppConfig {
+        irodori_tts_root: path,
+    };
+    state.save_config(new_cfg)?;
+    let _ = state.start_server();
+    Ok(true)
+}
+
+#[tauri::command]
+pub async fn check_python_status(
+    state: State<'_, PythonServerState>,
+) -> Result<StatusResponse, String> {
+    let port = state.port;
+    let client = reqwest::Client::new();
+    let url = format!("http://127.0.0.1:{}/api/status", port);
+
+    match client.get(&url).timeout(std::time::Duration::from_secs(2)).send().await {
+        Ok(res) => {
+            if let Ok(info) = res.json::<Value>().await {
+                Ok(StatusResponse {
+                    is_running: true,
+                    port,
+                    server_info: Some(info),
+                })
+            } else {
+                Ok(StatusResponse {
+                    is_running: true,
+                    port,
+                    server_info: None,
+                })
+            }
+        }
+        Err(_) => Ok(StatusResponse {
+            is_running: false,
+            port,
+            server_info: None,
+        }),
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn get_windows_ram() -> Option<(f64, f64, f64, f64)> {
+    use std::mem;
+    #[repr(C)]
+    struct MEMORYSTATUSEX {
+        dw_length: u32,
+        dw_memory_load: u32,
+        ull_total_phys: u64,
+        ull_avail_phys: u64,
+        ull_total_page_file: u64,
+        ull_avail_page_file: u64,
+        ull_total_virtual: u64,
+        ull_avail_virtual: u64,
+        ull_avail_extended_virtual: u64,
+    }
+    extern "system" {
+        fn GlobalMemoryStatusEx(lpBuffer: *mut MEMORYSTATUSEX) -> i32;
+    }
+    unsafe {
+        let mut stat: MEMORYSTATUSEX = mem::zeroed();
+        stat.dw_length = mem::size_of::<MEMORYSTATUSEX>() as u32;
+        if GlobalMemoryStatusEx(&mut stat) != 0 {
+            let total_gb = (stat.ull_total_phys as f64) / (1024.0 * 1024.0 * 1024.0);
+            let free_gb = (stat.ull_avail_phys as f64) / (1024.0 * 1024.0 * 1024.0);
+            let used_gb = total_gb - free_gb;
+            let percent = (used_gb / total_gb.max(0.1)) * 100.0;
+            return Some((
+                (total_gb * 100.0).round() / 100.0,
+                (used_gb * 100.0).round() / 100.0,
+                (free_gb * 100.0).round() / 100.0,
+                (percent * 10.0).round() / 10.0,
+            ));
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn get_windows_vram() -> Option<(f64, f64, f64, f64, String)> {
+    use std::ffi::CString;
+    use std::mem;
+    use std::os::raw::{c_char, c_uint};
+
+    #[repr(C)]
+    struct NvmlMemory {
+        total: u64,
+        free: u64,
+        used: u64,
+    }
+
+    type NvmlReturn = c_uint;
+    type NvmlDevice = *mut std::ffi::c_void;
+
+    extern "system" {
+        fn LoadLibraryA(lpLibFileName: *const c_char) -> *mut std::ffi::c_void;
+        fn GetProcAddress(hModule: *mut std::ffi::c_void, lpProcName: *const c_char) -> *mut std::ffi::c_void;
+        fn FreeLibrary(hLibModule: *mut std::ffi::c_void) -> i32;
+    }
+
+    unsafe {
+        let nvml_name = CString::new("nvml.dll").ok()?;
+        let mut handle = LoadLibraryA(nvml_name.as_ptr());
+        if handle.is_null() {
+            let alt_path = CString::new(r"C:\Windows\System32\nvml.dll").ok()?;
+            handle = LoadLibraryA(alt_path.as_ptr());
+        }
+        if handle.is_null() {
+            return None;
+        }
+
+        let init_sym = GetProcAddress(handle, CString::new("nvmlInit_v2").ok()?.as_ptr());
+        let get_handle_sym = GetProcAddress(handle, CString::new("nvmlDeviceGetHandleByIndex_v2").ok()?.as_ptr());
+        let get_mem_sym = GetProcAddress(handle, CString::new("nvmlDeviceGetMemoryInfo").ok()?.as_ptr());
+        let get_name_sym = GetProcAddress(handle, CString::new("nvmlDeviceGetName").ok()?.as_ptr());
+        let shutdown_sym = GetProcAddress(handle, CString::new("nvmlShutdown").ok()?.as_ptr());
+
+        if init_sym.is_null() || get_handle_sym.is_null() || get_mem_sym.is_null() {
+            FreeLibrary(handle);
+            return None;
+        }
+
+        let nvml_init: extern "C" fn() -> NvmlReturn = mem::transmute(init_sym);
+        let nvml_get_handle: extern "C" fn(c_uint, *mut NvmlDevice) -> NvmlReturn = mem::transmute(get_handle_sym);
+        let nvml_get_mem: extern "C" fn(NvmlDevice, *mut NvmlMemory) -> NvmlReturn = mem::transmute(get_mem_sym);
+
+        if nvml_init() != 0 {
+            FreeLibrary(handle);
+            return None;
+        }
+
+        let mut device: NvmlDevice = std::ptr::null_mut();
+        if nvml_get_handle(0, &mut device) != 0 {
+            if !shutdown_sym.is_null() {
+                let nvml_shutdown: extern "C" fn() -> NvmlReturn = mem::transmute(shutdown_sym);
+                nvml_shutdown();
+            }
+            FreeLibrary(handle);
+            return None;
+        }
+
+        let mut mem_info: NvmlMemory = mem::zeroed();
+        if nvml_get_mem(device, &mut mem_info) != 0 {
+            if !shutdown_sym.is_null() {
+                let nvml_shutdown: extern "C" fn() -> NvmlReturn = mem::transmute(shutdown_sym);
+                nvml_shutdown();
+            }
+            FreeLibrary(handle);
+            return None;
+        }
+
+        let mut name_buf = [0i8; 64];
+        let name_str = if !get_name_sym.is_null() {
+            let nvml_get_name: extern "C" fn(NvmlDevice, *mut c_char, c_uint) -> NvmlReturn = mem::transmute(get_name_sym);
+            if nvml_get_name(device, name_buf.as_mut_ptr(), 64) == 0 {
+                std::ffi::CStr::from_ptr(name_buf.as_ptr())
+                    .to_string_lossy()
+                    .into_owned()
+            } else {
+                "NVIDIA GPU".to_string()
+            }
+        } else {
+            "NVIDIA GPU".to_string()
+        };
+
+        if !shutdown_sym.is_null() {
+            let nvml_shutdown: extern "C" fn() -> NvmlReturn = mem::transmute(shutdown_sym);
+            nvml_shutdown();
+        }
+        FreeLibrary(handle);
+
+        let total_gb = (mem_info.total as f64) / (1024.0 * 1024.0 * 1024.0);
+        let free_gb = (mem_info.free as f64) / (1024.0 * 1024.0 * 1024.0);
+        let used_gb = (mem_info.used as f64) / (1024.0 * 1024.0 * 1024.0);
+        let percent = (used_gb / total_gb.max(0.1)) * 100.0;
+
+        Some((
+            (total_gb * 100.0).round() / 100.0,
+            (used_gb * 100.0).round() / 100.0,
+            (free_gb * 100.0).round() / 100.0,
+            (percent * 10.0).round() / 10.0,
+            name_str,
+        ))
+    }
+}
+
+#[tauri::command]
+pub async fn fetch_system_stats(
+    state: State<'_, PythonServerState>,
+) -> Result<Value, String> {
+    let port = state.port;
+    let client = reqwest::Client::new();
+    let url = format!("http://127.0.0.1:{}/api/system_stats", port);
+
+    // 1. Try fetching full RAM + VRAM from Python first if available
+    if let Ok(res) = client.get(&url).timeout(std::time::Duration::from_millis(800)).send().await {
+        if let Ok(data) = res.json::<Value>().await {
+            if data.get("ram").is_some() {
+                return Ok(data);
+            }
+        }
+    }
+
+    // 2. Fallback: Instant Windows native RAM + NVIDIA VRAM
+    #[cfg(target_os = "windows")]
+    {
+        let (ram_total, ram_used, ram_free, ram_percent) = get_windows_ram().unwrap_or((0.0, 0.0, 0.0, 0.0));
+        let (has_gpu, vram_total, vram_used, vram_free, vram_percent, dev_name) = if let Some((tot, usd, fre, pct, nm)) = get_windows_vram() {
+            (true, tot, usd, fre, pct, nm)
+        } else {
+            (false, 0.0, 0.0, 0.0, 0.0, "N/A".to_string())
+        };
+
+        return Ok(serde_json::json!({
+            "ram": {
+                "total_gb": ram_total,
+                "used_gb": ram_used,
+                "free_gb": ram_free,
+                "percent": ram_percent,
+            },
+            "vram": {
+                "has_gpu": has_gpu,
+                "device_name": dev_name,
+                "total_gb": vram_total,
+                "used_gb": vram_used,
+                "free_gb": vram_free,
+                "percent": vram_percent,
+            }
+        }));
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    Err("Failed to fetch system stats".to_string())
+}
+
+#[tauri::command]
+pub async fn fetch_devices(
+    state: State<'_, PythonServerState>,
+) -> Result<Value, String> {
+    let port = state.port;
+    let client = reqwest::Client::new();
+    let url = format!("http://127.0.0.1:{}/api/devices", port);
+
+    let res = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| format!("Failed to connect to Python server: {}", e))?;
+
+    let data = res
+        .json::<Value>()
+        .await
+        .map_err(|e| format!("Failed to parse response JSON: {}", e))?;
+
+    Ok(data)
+}
+
+#[tauri::command]
+pub async fn preload_model(
+    state: State<'_, PythonServerState>,
+    params: Value,
+) -> Result<Value, String> {
+    let port = state.port;
+    let client = reqwest::Client::new();
+    let url = format!("http://127.0.0.1:{}/api/preload_model", port);
+    let res = client
+        .post(&url)
+        .json(&params)
+        .send()
+        .await
+        .map_err(|e| format!("Preload request failed: {}", e))?;
+    let data = res
+        .json::<Value>()
+        .await
+        .map_err(|e| format!("Failed to parse response JSON: {}", e))?;
+    Ok(data)
+}
+
+#[tauri::command]
+pub async fn generate_speech(
+    state: State<'_, PythonServerState>,
+    params: Value,
+) -> Result<Value, String> {
+    let port = state.port;
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(600))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let url = format!("http://127.0.0.1:{}/api/generate", port);
+
+    let res = client
+        .post(&url)
+        .json(&params)
+        .send()
+        .await
+        .map_err(|e| format!("Generation request failed: {}", e))?;
+
+    let status = res.status();
+    let data = res
+        .json::<Value>()
+        .await
+        .map_err(|e| format!("Failed to parse response JSON: {}", e))?;
+
+    if status.is_success() {
+        Ok(data)
+    } else {
+        let err_msg = data
+            .get("error")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Unknown server error");
+        Err(err_msg.to_string())
+    }
+}
+
+#[tauri::command]
+pub async fn save_generations(
+    db: State<'_, HistoryDb>,
+    records: Vec<GenerationRecord>,
+) -> Result<bool, String> {
+    db.insert(&records)?;
+    Ok(true)
+}
+
+#[tauri::command]
+pub async fn list_generations(
+    db: State<'_, HistoryDb>,
+    limit: Option<i64>,
+) -> Result<Vec<GenerationRecord>, String> {
+    db.list(limit)
+}
+
+#[tauri::command]
+pub async fn delete_generation(db: State<'_, HistoryDb>, id: String) -> Result<bool, String> {
+    db.delete(&id)?;
+    Ok(true)
+}
+
+#[tauri::command]
+pub async fn clear_generations(db: State<'_, HistoryDb>) -> Result<bool, String> {
+    db.clear()?;
+    Ok(true)
+}
+
+#[tauri::command]
+pub async fn copy_audio_file(source: String, destination: String) -> Result<String, String> {
+    let src_path = Path::new(&source);
+    let dest_path = Path::new(&destination);
+
+    if !src_path.exists() {
+        return Err("Source file does not exist".to_string());
+    }
+
+    if let Some(parent) = dest_path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+
+    fs::copy(src_path, dest_path).map_err(|e| format!("Failed to copy file: {}", e))?;
+    Ok("File saved successfully".to_string())
+}
+
+#[tauri::command]
+pub async fn pick_file_dialog(
+    app: tauri::AppHandle,
+    title: String,
+    filter_name: String,
+    extensions: Vec<String>,
+    multiple: bool,
+    directory: bool,
+) -> Result<Vec<String>, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+
+    let ext_refs: Vec<&str> = extensions.iter().map(|s| s.as_str()).collect();
+
+    if directory {
+        app.dialog()
+            .file()
+            .set_title(&title)
+            .pick_folder(move |folder_path| {
+                let res = match folder_path {
+                    Some(p) => vec![p.to_string()],
+                    None => vec![],
+                };
+                let _ = tx.send(res);
+            });
+    } else if multiple {
+        let mut builder = app.dialog().file().set_title(&title);
+        if !extensions.is_empty() {
+            builder = builder.add_filter(&filter_name, &ext_refs);
+        }
+        builder.pick_files(move |files| {
+            let res = match files {
+                Some(paths) => paths.into_iter().map(|p| p.to_string()).collect(),
+                None => vec![],
+            };
+            let _ = tx.send(res);
+        });
+    } else {
+        let mut builder = app.dialog().file().set_title(&title);
+        if !extensions.is_empty() {
+            builder = builder.add_filter(&filter_name, &ext_refs);
+        }
+        builder.pick_file(move |file| {
+            let res = match file {
+                Some(p) => vec![p.to_string()],
+                None => vec![],
+            };
+            let _ = tx.send(res);
+        });
+    }
+
+    rx.await.map_err(|e| format!("Dialog cancelled or failed: {}", e))
+}
