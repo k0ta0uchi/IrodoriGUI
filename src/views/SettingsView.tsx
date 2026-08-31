@@ -80,22 +80,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   return (
-    <div className="glass-panel" style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+    <div className="glass-panel" style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <h3 style={{ fontSize: '16px', fontWeight: 600, color: 'var(--text-primary)' }}>モデル & デバイス設定</h3>
-        <span style={{ fontSize: '12px', color: 'var(--accent-emerald)', background: 'rgba(16, 185, 129, 0.15)', padding: '4px 10px', borderRadius: '12px', display: 'flex', alignItems: 'center', gap: '4px' }}>
-          ✓ 設定はリアルタイムで自動保存されます
+        <h3 style={{ fontSize: '15px', fontWeight: 510, letterSpacing: '-0.012em', color: 'var(--color-paper)' }}>モデル & デバイス設定</h3>
+        <span className="badge badge-green">
+          ✓ 設定は自動保存されます
         </span>
       </div>
-      <div style={{ background: 'rgba(139, 92, 246, 0.1)', padding: '16px', borderRadius: 'var(--radius-md)', border: '1px solid rgba(139, 92, 246, 0.3)' }}>
-        <div className="input-label" style={{ color: 'var(--accent-purple)', fontSize: '14px', marginBottom: '4px' }}>
+      <div style={{ background: 'var(--color-obsidian)', padding: '14px', borderRadius: 'var(--radius-inputs)', border: '1px solid var(--color-graphite)' }}>
+        <div className="input-label" style={{ color: 'var(--color-paper)', fontSize: '12px', marginBottom: '4px' }}>
           Irodori-TTS 保存/インストール ディレクトリ
         </div>
-        <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginBottom: '10px' }}>
+        <div style={{ fontSize: '11px', color: 'var(--color-fog)', marginBottom: '8px' }}>
           Python 推論モデル・コードが保存されているフォルダを選択してください (例: J:\Irodori-TTS)。
         </div>
 
-        <div style={{ display: 'flex', gap: '8px' }}>
+        <div style={{ display: 'flex', gap: '6px' }}>
           <input
             type="text"
             className="styled-input"
@@ -109,7 +109,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <button
             type="button"
             className="btn-primary"
-            style={{ whiteSpace: 'nowrap' }}
+            style={{ whiteSpace: 'nowrap', padding: '8px 14px', fontSize: '12px' }}
             disabled={isSavingRoot}
             onClick={() => handleSaveRootFolder(irodoriRoot)}
           >
@@ -120,8 +120,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
       <div className="grid-2">
         <div>
-          <div className="input-label">モデル Checkpoint</div>
-          <div style={{ display: 'flex', gap: '8px' }}>
+          <div className="input-label" style={{ fontSize: '11px' }}>モデル Checkpoint</div>
+          <div style={{ display: 'flex', gap: '6px' }}>
             <input
               type="text"
               className="styled-input"
@@ -136,8 +136,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
 
         <div>
-          <div className="input-label">LoRA アダプター パス (オプション)</div>
-          <div style={{ display: 'flex', gap: '8px' }}>
+          <div className="input-label" style={{ fontSize: '11px' }}>LoRA アダプター パス (オプション)</div>
+          <div style={{ display: 'flex', gap: '6px' }}>
             <input
               type="text"
               className="styled-input"
@@ -154,7 +154,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
       <div className="grid-2">
         <div>
-          <div className="input-label">Model 実行デバイス</div>
+          <div className="input-label" style={{ fontSize: '11px' }}>Model 実行デバイス</div>
           <select
             className="styled-select"
             value={params.model_device}
@@ -169,7 +169,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
 
         <div>
-          <div className="input-label">Model 精度 (Precision)</div>
+          <div className="input-label" style={{ fontSize: '11px' }}>Model 精度 (Precision)</div>
           <select
             className="styled-select"
             value={params.model_precision}
@@ -192,15 +192,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       </div>
 
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '14px', borderTop: '1px solid var(--border-color)', paddingTop: '16px', flexWrap: 'wrap', gap: '8px' }}>
-        <h3 style={{ fontSize: '16px', fontWeight: 600, color: 'var(--text-primary)', margin: 0 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '6px', borderTop: '1px solid var(--color-graphite)', paddingTop: '14px', flexWrap: 'wrap', gap: '8px' }}>
+        <h3 style={{ fontSize: '13px', fontWeight: 510, color: 'var(--color-paper)', margin: 0 }}>
           推論パフォーマンス プリセット
         </h3>
-        <div style={{ display: 'flex', gap: '8px' }}>
+        <div style={{ display: 'flex', gap: '6px' }}>
           <button
             type="button"
             className="btn-secondary"
-            style={{ fontSize: '12px', padding: '6px 12px', borderColor: 'var(--accent-cyan)', color: 'var(--accent-cyan)' }}
+            style={{ fontSize: '11.5px', padding: '5px 10px' }}
             onClick={() => {
               setParams((prev) => ({
                 ...prev,
@@ -219,7 +219,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <button
             type="button"
             className="btn-secondary"
-            style={{ fontSize: '12px', padding: '6px 12px', borderColor: 'var(--accent-purple)', color: 'var(--accent-purple)' }}
+            style={{ fontSize: '11.5px', padding: '5px 10px' }}
             onClick={() => {
               setParams((prev) => ({
                 ...prev,
@@ -238,7 +238,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <button
             type="button"
             className="btn-secondary"
-            style={{ fontSize: '12px', padding: '6px 12px', borderColor: 'var(--border-color)', color: 'var(--text-secondary)' }}
+            style={{ fontSize: '11.5px', padding: '5px 10px' }}
             onClick={() => {
               setParams((prev) => ({
                 ...prev,
@@ -257,7 +257,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       </div>
 
       {/* torch.compile toggle */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: 'rgba(10, 12, 18, 0.5)', padding: '14px 18px', borderRadius: 'var(--radius-md)', border: '1px solid var(--border-color)' }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: 'var(--color-obsidian)', padding: '10px 14px', borderRadius: 'var(--radius-inputs)', border: '1px solid var(--color-graphite)' }}>
         <div>
           <div style={{ fontWeight: 600, fontSize: '14px', color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: '8px' }}>
             <Cpu size={16} color="var(--accent-purple)" />

@@ -19,30 +19,36 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeTab, setActiveTab, serve
   ];
 
   return (
-    <div className="sidebar" style={{ display: 'flex', flexDirection: 'column', height: '100%', padding: '16px 10px 12px 10px' }}>
+    <aside className="sidebar">
       <div className="brand">
-        <div className="brand-icon">彩</div>
-        <div className="brand-title">Irodori-TTS</div>
+        <div className="brand-icon">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M12 2v20M17 5v14M7 9v6M22 10v4M2 11v2"/>
+          </svg>
+        </div>
+        <div className="brand-title">Irodori Studio</div>
+        <div className="brand-version">v4.0</div>
       </div>
 
-      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '6px', overflowY: 'auto' }}>
+      <nav style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '2px', overflowY: 'auto' }}>
         {navItems.map((item) => {
           const Icon = item.icon;
           return (
-            <div
+            <button
+              type="button"
               key={item.id}
               className={`nav-item ${activeTab === item.id ? 'active' : ''}`}
               onClick={() => setActiveTab(item.id)}
             >
               <Icon className="nav-icon" />
               <span>{item.label}</span>
-            </div>
+            </button>
           );
         })}
-      </div>
+      </nav>
 
-      {/* Real-time Colorful RAM & VRAM Gauge Monitor */}
+      {/* Real-time Precision RAM & VRAM Monitor */}
       <SystemMonitor serverRunning={serverRunning} />
-    </div>
+    </aside>
   );
 };

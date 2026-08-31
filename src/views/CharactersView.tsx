@@ -99,36 +99,38 @@ export const CharactersView: React.FC<CharactersViewProps> = ({
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
         <div>
-          <h3 style={{ fontSize: '18px', fontWeight: 600 }}>キャラクター プリセット & VOICEVOX ID 管理</h3>
-          <div style={{ fontSize: '13px', color: 'var(--text-secondary)' }}>
-            登録された各キャラクターには VOICEVOX 互換 Speaker ID が割り当てられ、YMM4 や VOICEVOX 連携アプリから即座に利用できます。
+          <h3 style={{ fontSize: '15px', fontWeight: 510, letterSpacing: '-0.012em', color: 'var(--color-paper)' }}>
+            キャラクター プリセット & VOICEVOX ID 管理
+          </h3>
+          <div style={{ fontSize: '12px', color: 'var(--color-fog)' }}>
+            登録された各キャラクターには VOICEVOX 互換 Speaker ID が割り当てられ、YMM4 やわんコメから即座に利用できます。
           </div>
         </div>
         <button type="button" className="btn-primary" onClick={handleAddCharacter}>
-          <Plus size={18} />
-          <span>新規キャラクターを追加</span>
+          <Plus size={15} />
+          <span>新規キャラクター追加</span>
         </button>
       </div>
 
       {characters.length === 0 ? (
-        <div className="glass-panel" style={{ textAlign: 'center', padding: '40px', color: 'var(--text-muted)' }}>
-          キャラクターがまだ登録されていません。「＋ 新規キャラクターを追加」ボタンから追加してください。
+        <div className="glass-panel" style={{ textAlign: 'center', padding: '36px', color: 'var(--color-ash)', fontSize: '13px' }}>
+          キャラクターが登録されていません。「＋ 新規キャラクター追加」ボタンから追加してください。
         </div>
       ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
           {characters.map((char, index) => (
-            <div key={char.id} className="glass-panel" style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--border-color)', paddingBottom: '12px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flex: 1 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '4px', background: 'rgba(139, 92, 246, 0.2)', padding: '4px 10px', borderRadius: '6px', fontSize: '13px', fontWeight: 700, color: '#a78bfa' }}>
-                    <Hash size={14} />
-                    <span>VOICEVOX ID:</span>
+            <div key={char.id} className="glass-panel" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--color-graphite)', paddingBottom: '10px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flex: 1 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '4px', background: 'var(--color-obsidian)', border: '1px solid var(--color-graphite)', padding: '3px 8px', borderRadius: 'var(--radius-badges)', fontSize: '12px', fontFamily: 'var(--font-mono)', color: 'var(--color-mist)' }}>
+                    <Hash size={12} style={{ color: 'var(--color-ash)' }} />
+                    <span style={{ color: 'var(--color-fog)' }}>ID:</span>
                     <input
                       type="number"
-                      style={{ width: '50px', background: 'transparent', border: 'none', color: '#fff', fontWeight: 700, fontSize: '14px', outline: 'none' }}
+                      style={{ width: '45px', background: 'transparent', border: 'none', color: 'var(--color-paper)', fontWeight: 510, fontSize: '12px', outline: 'none', fontFamily: 'var(--font-mono)' }}
                       value={char.speaker_id ?? index}
                       onChange={(e) => handleUpdateCharacter(char.id, { speaker_id: parseInt(e.target.value) || 0 })}
                     />
@@ -137,7 +139,7 @@ export const CharactersView: React.FC<CharactersViewProps> = ({
                   <input
                     type="text"
                     className="styled-input"
-                    style={{ fontWeight: 600, fontSize: '15px', maxWidth: '300px' }}
+                    style={{ fontWeight: 510, fontSize: '13px', maxWidth: '280px' }}
                     value={char.name}
                     onChange={(e) => handleUpdateCharacter(char.id, { name: e.target.value })}
                     placeholder="キャラクター名を入力"
@@ -147,10 +149,10 @@ export const CharactersView: React.FC<CharactersViewProps> = ({
                 <button
                   type="button"
                   className="btn-secondary"
-                  style={{ color: '#ef4444', borderColor: 'rgba(239, 68, 68, 0.3)' }}
+                  style={{ color: 'var(--color-coral-red)', borderColor: 'rgba(235, 87, 87, 0.3)', padding: '4px 10px', fontSize: '12px' }}
                   onClick={() => handleRemoveCharacter(char.id)}
                 >
-                  <Trash2 size={16} />
+                  <Trash2 size={13} />
                   <span>削除</span>
                 </button>
               </div>
@@ -158,7 +160,7 @@ export const CharactersView: React.FC<CharactersViewProps> = ({
               <div className="grid-2">
                 {/* 参照音声 (WAV) */}
                 <div>
-                  <div className="input-label">① 参照音声ファイル (.wav, .mp3) - 上から順に結合</div>
+                  <div className="input-label" style={{ fontSize: '11px' }}>① 参照音声ファイル (.wav, .mp3) - 順次結合</div>
                   <DropZone
                     onFilesDropped={(files) =>
                       handleUpdateCharacter(char.id, { ref_wavs: [...char.ref_wavs, ...files] })
@@ -168,19 +170,19 @@ export const CharactersView: React.FC<CharactersViewProps> = ({
                     multiple={true}
                   >
                     <button type="button" className="btn-secondary" onClick={() => handleAddRefWavs(char.id)}>
-                      <Plus size={14} />
-                      <span>選択</span>
+                      <Plus size={13} />
+                      <span>追加</span>
                     </button>
                   </DropZone>
 
                   {char.ref_wavs.length > 0 && (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', marginTop: '8px' }}>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '3px', marginTop: '6px' }}>
                       {char.ref_wavs.map((w, wi) => (
-                        <div key={wi} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'rgba(10, 12, 18, 0.5)', padding: '6px 10px', borderRadius: '4px', fontSize: '12px' }}>
+                        <div key={wi} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'var(--color-obsidian)', padding: '5px 8px', borderRadius: 'var(--radius-badges)', fontSize: '11px', border: '1px solid var(--color-graphite)' }}>
                           <span style={{ display: 'flex', alignItems: 'center', gap: '6px', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                            <span style={{ fontWeight: 700, color: 'var(--accent-purple)' }}>#{wi + 1}</span>
-                            <FileAudio size={13} color="#a78bfa" />
-                            <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{w}</span>
+                            <span style={{ fontWeight: 510, color: 'var(--color-fog)', fontFamily: 'var(--font-mono)' }}>#{wi + 1}</span>
+                            <FileAudio size={12} style={{ color: 'var(--color-mist)' }} />
+                            <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', color: 'var(--color-mist)' }}>{w}</span>
                           </span>
                           <div style={{ display: 'flex', alignItems: 'center', gap: '2px' }}>
                             <button
@@ -190,7 +192,7 @@ export const CharactersView: React.FC<CharactersViewProps> = ({
                               disabled={wi === 0}
                               onClick={() => handleMoveWavUp(char.id, wi)}
                             >
-                              <ChevronUp size={13} />
+                              <ChevronUp size={11} />
                             </button>
                             <button
                               type="button"
@@ -199,18 +201,18 @@ export const CharactersView: React.FC<CharactersViewProps> = ({
                               disabled={wi === char.ref_wavs.length - 1}
                               onClick={() => handleMoveWavDown(char.id, wi)}
                             >
-                              <ChevronDown size={13} />
+                              <ChevronDown size={11} />
                             </button>
                             <button
                               type="button"
-                              style={{ background: 'none', border: 'none', color: '#ef4444', cursor: 'pointer', marginLeft: '4px' }}
+                              style={{ background: 'none', border: 'none', color: 'var(--color-coral-red)', cursor: 'pointer', marginLeft: '3px' }}
                               onClick={() =>
                                 handleUpdateCharacter(char.id, {
                                   ref_wavs: char.ref_wavs.filter((_, idx) => idx !== wi),
                                 })
                               }
                             >
-                              <Trash2 size={13} />
+                              <Trash2 size={12} />
                             </button>
                           </div>
                         </div>
@@ -220,35 +222,35 @@ export const CharactersView: React.FC<CharactersViewProps> = ({
                 </div>
 
                 {/* Speaker Embedding & LoRA */}
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
                   <div>
-                    <div className="input-label">② Speaker Embedding (.safetensors, .pt)</div>
-                    <div style={{ display: 'flex', gap: '8px' }}>
+                    <div className="input-label" style={{ fontSize: '11px' }}>② Speaker Embedding (.safetensors, .pt)</div>
+                    <div style={{ display: 'flex', gap: '6px' }}>
                       <input
                         type="text"
                         className="styled-input"
                         value={char.speaker_embed || ''}
                         onChange={(e) => handleUpdateCharacter(char.id, { speaker_embed: e.target.value })}
-                        placeholder="パス未設定"
+                        placeholder="未設定"
                       />
                       <button type="button" className="btn-secondary" onClick={() => handleSelectSpeakerEmbed(char.id)}>
-                        <UserCheck size={15} />
+                        <UserCheck size={13} />
                       </button>
                     </div>
                   </div>
 
                   <div>
-                    <div className="input-label">③ LoRA アダプター ディレクトリ</div>
-                    <div style={{ display: 'flex', gap: '8px' }}>
+                    <div className="input-label" style={{ fontSize: '11px' }}>③ LoRA アダプター ディレクトリ</div>
+                    <div style={{ display: 'flex', gap: '6px' }}>
                       <input
                         type="text"
                         className="styled-input"
                         value={char.lora_adapter || ''}
                         onChange={(e) => handleUpdateCharacter(char.id, { lora_adapter: e.target.value })}
-                        placeholder="パス未設定"
+                        placeholder="未設定"
                       />
                       <button type="button" className="btn-secondary" onClick={() => handleSelectLora(char.id)}>
-                        <Folder size={15} />
+                        <Folder size={13} />
                       </button>
                     </div>
                   </div>
@@ -257,10 +259,10 @@ export const CharactersView: React.FC<CharactersViewProps> = ({
 
               {/* キャプション指示文書 */}
               <div>
-                <div className="input-label">④ デフォルト/推奨キャプション (VoiceDesign用)</div>
+                <div className="input-label" style={{ fontSize: '11px' }}>④ 推奨キャプション (VoiceDesign用)</div>
                 <textarea
                   className="text-textarea"
-                  style={{ minHeight: '60px' }}
+                  style={{ minHeight: '50px', fontSize: '12px' }}
                   value={char.caption || ''}
                   onChange={(e) => handleUpdateCharacter(char.id, { caption: e.target.value })}
                   placeholder="キャラクターの声質・話し方・トーンの指示文書"

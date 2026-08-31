@@ -6,20 +6,21 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Irodori-TTS Studio</title>
     <style>
-      /* Immediate Dark Background to Eliminate Any White Flash */
+      /* Immediate Dark Background to Eliminate Any White Flash (DESIGN.md: Void #08090a) */
       html, body {
         margin: 0;
         padding: 0;
         width: 100%;
         height: 100%;
-        background-color: #07090e;
-        color: #e2e8f0;
+        background-color: #08090a;
+        color: #d0d6e0;
         font-family: 'Inter', 'Noto Sans JP', -apple-system, BlinkMacSystemFont, sans-serif;
+        font-feature-settings: "cv01" on, "ss03" on, "zero" on;
         overflow: hidden;
         user-select: none;
       }
 
-      /* Ultra-fast Native CSS Splash Screen */
+      /* Ultra-fast Native CSS Splash Screen (Midnight Precision Instrument) */
       #splash-screen {
         position: fixed;
         inset: 0;
@@ -28,8 +29,8 @@
         flex-direction: column;
         align-items: center;
         justify-content: center;
-        background: radial-gradient(circle at 50% 40%, #15102a 0%, #07090e 70%, #040508 100%);
-        transition: opacity 0.35s cubic-bezier(0.4, 0, 0.2, 1), visibility 0.35s;
+        background: #08090a;
+        transition: opacity 0.25s cubic-bezier(0.4, 0, 0.2, 1), visibility 0.25s;
       }
 
       #splash-screen.fade-out {
@@ -40,37 +41,30 @@
 
       .splash-logo-container {
         position: relative;
-        width: 72px;
-        height: 72px;
+        width: 56px;
+        height: 56px;
         display: flex;
         align-items: center;
         justify-content: center;
-        margin-bottom: 24px;
-      }
-
-      .splash-glow {
-        position: absolute;
-        inset: -12px;
-        background: radial-gradient(circle, rgba(168, 85, 247, 0.45) 0%, rgba(59, 130, 246, 0.25) 50%, transparent 70%);
-        filter: blur(16px);
-        animation: pulse-glow 2s infinite ease-in-out;
+        margin-bottom: 20px;
       }
 
       .splash-icon {
         position: relative;
-        width: 60px;
-        height: 60px;
-        border-radius: 18px;
-        background: linear-gradient(135deg, #8b5cf6 0%, #ec4899 50%, #3b82f6 100%);
+        width: 48px;
+        height: 48px;
+        border-radius: 12px;
+        background: #0f1011;
+        border: 1px solid #23252a;
+        box-shadow: rgba(0, 0, 0, 0.4) 0px 2px 8px 0px;
         display: flex;
         align-items: center;
         justify-content: center;
-        box-shadow: 0 10px 25px -5px rgba(139, 92, 246, 0.5);
       }
 
       .splash-icon svg {
-        width: 32px;
-        height: 32px;
+        width: 24px;
+        height: 24px;
         fill: none;
         stroke: #ffffff;
         stroke-width: 2.2;
@@ -79,28 +73,26 @@
       }
 
       .splash-title {
-        font-size: 20px;
-        font-weight: 700;
-        letter-spacing: -0.02em;
-        background: linear-gradient(135deg, #ffffff 30%, #c084fc 100%);
-        -webkit-background-clip: text;
-        -webkit-text-fill-color: transparent;
-        margin-bottom: 6px;
+        font-size: 16px;
+        font-weight: 590;
+        letter-spacing: -0.015em;
+        color: #ffffff;
+        margin-bottom: 4px;
       }
 
       .splash-subtitle {
-        font-size: 12px;
-        font-weight: 500;
-        color: #71717a;
-        margin-bottom: 28px;
-        letter-spacing: 0.05em;
-        text-transform: uppercase;
+        font-size: 11px;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-weight: 400;
+        color: #62666d;
+        margin-bottom: 24px;
+        letter-spacing: 0.02em;
       }
 
       .splash-loader-bar {
-        width: 140px;
-        height: 3px;
-        background: rgba(255, 255, 255, 0.08);
+        width: 120px;
+        height: 2px;
+        background: #161718;
         border-radius: 9999px;
         overflow: hidden;
         position: relative;
@@ -111,21 +103,16 @@
         top: 0;
         left: 0;
         bottom: 0;
-        width: 40%;
-        background: linear-gradient(90deg, #8b5cf6, #38bdf8);
+        width: 35%;
+        background: #e4f222;
         border-radius: 9999px;
-        animation: progress-slide 1.2s infinite ease-in-out;
-      }
-
-      @keyframes pulse-glow {
-        0%, 100% { transform: scale(0.95); opacity: 0.5; }
-        50% { transform: scale(1.15); opacity: 0.9; }
+        animation: progress-slide 1.2s infinite cubic-bezier(0.4, 0, 0.2, 1);
       }
 
       @keyframes progress-slide {
-        0% { left: -40%; width: 30%; }
-        50% { left: 30%; width: 50%; }
-        100% { left: 100%; width: 30%; }
+        0% { left: -35%; width: 25%; }
+        50% { left: 35%; width: 45%; }
+        100% { left: 100%; width: 25%; }
       }
     </style>
     <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -133,18 +120,17 @@
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Noto+Sans+JP:wght@300;400;500;700&display=swap" rel="stylesheet">
   </head>
   <body>
-    <!-- Instant Native Splash Screen to prevent White Flash -->
+    <!-- Instant Native Splash Screen (Linear Midnight Precision) -->
     <div id="splash-screen">
       <div class="splash-logo-container">
-        <div class="splash-glow"></div>
         <div class="splash-icon">
           <svg viewBox="0 0 24 24">
             <path d="M12 2v20M17 5v14M7 9v6M22 10v4M2 11v2"/>
           </svg>
         </div>
       </div>
-      <div class="splash-title">Irodori-TTS Studio</div>
-      <div class="splash-subtitle">High-Speed Voice Engine</div>
+      <div class="splash-title">Irodori Studio</div>
+      <div class="splash-subtitle">Midnight Precision Engine</div>
       <div class="splash-loader-bar">
         <div class="splash-loader-progress"></div>
       </div>

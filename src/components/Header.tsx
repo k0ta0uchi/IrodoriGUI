@@ -10,31 +10,35 @@ export const Header: React.FC<HeaderProps> = ({ activeTab, status }) => {
   const getTabTitle = (tab: string) => {
     switch (tab) {
       case 'tts':
-        return 'TTS & Voice Cloning';
+        return 'TTS / Voice Cloning';
       case 'voicedesign':
         return 'Multi-modal VoiceDesign';
       case 'characters':
-        return 'Character Preset Manager';
+        return 'Character Presets';
       case 'settings':
-        return 'Model & Inference Settings';
+        return 'Model & Engine Settings';
       case 'history':
-        return 'Generated Audio History';
+        return 'Audio History';
       case 'logs':
-        return 'System & Python Logs';
+        return 'System Logs';
       default:
         return 'Irodori-TTS Studio';
     }
   };
 
   return (
-    <div className="header-bar">
-      <div className="page-title">{getTabTitle(activeTab)}</div>
+    <header className="header-bar">
+      <h1 className="page-title">{getTabTitle(activeTab)}</h1>
       <div className="server-badge">
         <span className={`status-dot ${status.is_running ? 'online' : ''}`} />
         <span>
-          {status.is_running ? `Python Engine Connected (Port ${status.port})` : 'Connecting Engine...'}
+          {status.is_running ? (
+            <>VOICEVOX Engine <span style={{ color: 'var(--color-pulse-green)' }}>:50021</span></>
+          ) : (
+            <span style={{ color: 'var(--color-ash)' }}>Engine Connecting...</span>
+          )}
         </span>
       </div>
-    </div>
+    </header>
   );
 };
