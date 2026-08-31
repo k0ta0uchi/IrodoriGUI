@@ -3,15 +3,25 @@ mod commands;
 mod history_db;
 
 use history_db::HistoryDb;
-use python_manager::PythonServerState;
+use python_manager::{cleanup_all_python_backends, PythonServerState};
+use tauri::{Manager, RunEvent, WindowEvent};
 
 pub fn run() {
+    // 1. Set global panic hook to ensure Python server is terminated even on fatal crash
+    let default_panic_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic_info| {
+        eprintln!("[Rust Panic Hook] Fatal crash detected! Force terminating Python backend...");
+        cleanup_all_python_backends(50021);
+        default_panic_hook(panic_info);
+    }));
+
     let python_state = PythonServerState::new(50021);
     let history_db = HistoryDb::new();
-    // Start Python server on app startup
+    
+    // Start Python server on app startup (with lingering process detection & kill)
     let _ = python_state.start_server();
 
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_shell::init())
         .manage(python_state)
@@ -36,6 +46,22 @@ pub fn run() {
             println!("[Tauri App] Setup complete.");
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed = event {
+                println!("[Tauri WindowEvent] Window closing, terminating Python backend...");
+                let state = window.state::<PythonServerState>();
+                state.stop_server();
+            }
+        })
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+
+    // Run the app with clean exit handling
+    app.run(|_app_handle, event| match event {
+        RunEvent::Exit | RunEvent::ExitRequested { .. } => {
+            println!("[Tauri RunEvent] Application exiting, cleaning up all Python processes...");
+            cleanup_all_python_backends(50021);
+        }
+        _ => {}
+    });
 }

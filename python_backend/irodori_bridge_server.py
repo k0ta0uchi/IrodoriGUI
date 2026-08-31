@@ -1108,10 +1108,43 @@ class IrodoriBridgeHandler(BaseHTTPRequestHandler):
             print(f"[IrodoriBridge] Generation Exception: {err}", file=sys.stderr, flush=True)
             traceback.print_exc()
             self._send_json(500, {
-                "status": "error",
+            "status": "error",
                 "error": str(err),
                 "traceback": traceback.format_exc()
             })
+
+def start_parent_watchdog() -> None:
+    """Monitors the parent process (Tauri application) and immediately self-terminates if parent exits or crashes."""
+    parent_pid = os.getppid()
+    if parent_pid <= 1:
+        return
+
+    def _watch():
+        try:
+            import ctypes
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            SYNCHRONIZE = 0x00100000
+            handle = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, False, parent_pid)
+            if not handle:
+                return
+            while True:
+                res = ctypes.windll.kernel32.WaitForSingleObject(handle, 1000)
+                if res != 0x00000102:  # 0x102 is WAIT_TIMEOUT
+                    print(f"[IrodoriBridge Watchdog] Parent process (PID {parent_pid}) terminated. Self-terminating immediately...", flush=True)
+                    try:
+                        ctypes.windll.kernel32.CloseHandle(handle)
+                    except Exception:
+                        pass
+                    os._exit(0)
+        except Exception:
+            while True:
+                time.sleep(1.0)
+                if os.getppid() != parent_pid:
+                    print(f"[IrodoriBridge Watchdog] Parent PID changed from {parent_pid}. Self-terminating...", flush=True)
+                    os._exit(0)
+
+    t = threading.Thread(target=_watch, daemon=True)
+    t.start()
 
 def run_server(
     port: int = 50021,
@@ -1122,6 +1155,9 @@ def run_server(
     codec_device: str = "auto",
     codec_precision: str = "fp32",
 ):
+    # Start parent liveness watchdog immediately
+    start_parent_watchdog()
+
     if preload:
         preload_model_in_background(
             checkpoint_raw=checkpoint,
