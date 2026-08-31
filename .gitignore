@@ -1,6 +1,7 @@
 # Workflow & Internal Agent Logs
 .gemini_workflow/
 .gemini/
+DESIGN.md
 
 # Node.js & Frontend Build
 node_modules/
