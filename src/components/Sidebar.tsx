@@ -27,7 +27,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeTab, setActiveTab, serve
           </svg>
         </div>
         <div className="brand-title">Irodori Studio</div>
-        <div className="brand-version">v4.0</div>
+        <div className="brand-version">v4.1</div>
       </div>
 
       <nav style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '2px', overflowY: 'auto' }}>
