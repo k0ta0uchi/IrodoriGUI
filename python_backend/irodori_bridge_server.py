@@ -81,7 +81,7 @@ OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 USER_DESKTOP_DIR = Path(os.path.expanduser("~")) / "Desktop"
 LAST_API_WAV_PATH = USER_DESKTOP_DIR / "irodori_api_last_synth.wav"
 
-DEFAULT_CHECKPOINT = "Irodori-TTS-v4-Small.safetensors"
+DEFAULT_CHECKPOINT = "Irodori-TTS-v4.1-Small-int8-convrot.safetensors"
 
 # Global Debug Logging Flag controlled via GUI Settings
 DEBUG_LOGS_ENABLED: bool = False
@@ -226,32 +226,86 @@ def save_pcm16_wav(filepath: Path, wav_tensor: Any, sample_rate: int) -> None:
         print(f"[IrodoriBridge] PCM16 Save Fallback Warning: {e}", file=sys.stderr)
         save_wav(filepath, wav_tensor, sample_rate=sample_rate)
 
-def resolve_checkpoint(raw_path: str) -> str:
+def resolve_checkpoint(raw_path: str, for_base_model: bool = False) -> str:
     path_str = str(raw_path).strip()
     if not path_str:
         path_str = DEFAULT_CHECKPOINT
     
     target = Path(path_str)
     if target.is_absolute() and target.exists():
+        if for_base_model and "convrot" in target.stem.lower():
+            # If base model is requested, try finding non-convrot version
+            clean_stem = target.stem.replace("-int8-convrot", "").replace("_int8_convrot", "").replace("-convrot", "")
+            cand = target.parent / f"{clean_stem}.safetensors"
+            if cand.exists():
+                return str(cand.resolve())
+            repo_id = "phasefield-audio/Irodori-TTS-v4.1-Anime" if "anime" in clean_stem.lower() else "Aratako/Irodori-TTS-v4.1-Small"
+            try:
+                return str(download_hf_checkpoint(repo_id))
+            except Exception:
+                return repo_id
         return str(target.resolve())
 
     # Check local models directory inside this app
-    local_models_target = Path(__file__).resolve().parent.parent / "models" / path_str
-    if local_models_target.exists():
-        return str(local_models_target.resolve())
-    
+    models_dir = Path(__file__).resolve().parent.parent / "models"
+
+    if not for_base_model:
+        local_models_target = models_dir / path_str
+        if local_models_target.exists():
+            return str(local_models_target.resolve())
+
+        # Check if .safetensors was omitted in models directory
+        local_models_safetensors = models_dir / f"{path_str}.safetensors"
+        if local_models_safetensors.exists():
+            return str(local_models_safetensors.resolve())
+
+    # Check aliases for v4.1-Small and v4.1-Anime
+    lower_path = path_str.lower()
+    if "anime" in lower_path:
+        if not for_base_model:
+            anime_local = models_dir / "Irodori-TTS-v4.1-Anime-int8-convrot.safetensors"
+            if anime_local.exists():
+                return str(anime_local.resolve())
+        try:
+            return str(download_hf_checkpoint("phasefield-audio/Irodori-TTS-v4.1-Anime"))
+        except Exception:
+            return "phasefield-audio/Irodori-TTS-v4.1-Anime"
+    elif "v4.1" in lower_path or "4.1" in lower_path:
+        if not for_base_model:
+            v41_local = models_dir / "Irodori-TTS-v4.1-Small-int8-convrot.safetensors"
+            if v41_local.exists():
+                return str(v41_local.resolve())
+        try:
+            return str(download_hf_checkpoint("Aratako/Irodori-TTS-v4.1-Small"))
+        except Exception:
+            return "Aratako/Irodori-TTS-v4.1-Small"
+
     irodori_target = Path(IRODORI_ROOT) / path_str
     if irodori_target.exists():
         return str(irodori_target.resolve())
 
-    # Fallback to base Irodori-TTS-v4-Small.safetensors if exists
-    fallback_irodori = Path(IRODORI_ROOT) / DEFAULT_CHECKPOINT
-    if fallback_irodori.exists():
-        return str(fallback_irodori.resolve())
+    if not for_base_model:
+        for cand in [
+            DEFAULT_CHECKPOINT,
+            "Irodori-TTS-v4.1-Small-int8-convrot.safetensors",
+            "Irodori-TTS-v4.1-Anime-int8-convrot.safetensors",
+            "Irodori-TTS-v4-Small-int8-convrot.safetensors",
+        ]:
+            local_cand = models_dir / cand
+            if local_cand.exists():
+                return str(local_cand.resolve())
+            irodori_cand = Path(IRODORI_ROOT) / cand
+            if irodori_cand.exists():
+                return str(irodori_cand.resolve())
 
-    local_fallback = Path(__file__).resolve().parent.parent / "models" / DEFAULT_CHECKPOINT
-    if local_fallback.exists():
-        return str(local_fallback.resolve())
+    # Check if path_str is a Hugging Face repo ID (e.g. Aratako/Irodori-TTS-v4.1-Small)
+    if "/" in path_str:
+        try:
+            downloaded = download_hf_checkpoint(path_str)
+            if downloaded and Path(downloaded).exists():
+                return str(downloaded)
+        except Exception as e:
+            print(f"[IrodoriBridge] download_hf_checkpoint lookup error for '{path_str}': {e}", file=sys.stderr)
 
     return path_str
 
@@ -376,13 +430,18 @@ def get_app_runtime(runtime_key: Any) -> tuple[Any, bool]:
             elif candidate_irodori.exists():
                 base_ckpt = str(candidate_irodori.resolve())
             else:
-                base_ckpt = resolve_checkpoint(DEFAULT_CHECKPOINT)
+                if "anime" in clean_stem.lower():
+                    base_ckpt = "phasefield-audio/Irodori-TTS-v4.1-Anime"
+                elif "v4.1" in clean_stem.lower() or "4.1" in clean_stem.lower():
+                    base_ckpt = "Aratako/Irodori-TTS-v4.1-Small"
+                else:
+                    base_ckpt = resolve_checkpoint(DEFAULT_CHECKPOINT)
 
         base_prec = "bf16" if (torch.cuda.is_available() and torch.cuda.is_bf16_supported()) else "fp32"
         
         # Build modified key
         key_dict = {f.name: getattr(runtime_key, f.name) for f in runtime_key.__dataclass_fields__.values()}
-        key_dict["checkpoint"] = resolve_checkpoint(base_ckpt)
+        key_dict["checkpoint"] = resolve_checkpoint(base_ckpt, for_base_model=True)
         key_dict["model_precision"] = base_prec
         adapted_key = type(runtime_key)(**key_dict)
 

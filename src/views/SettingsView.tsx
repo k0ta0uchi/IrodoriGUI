@@ -120,8 +120,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
       <div className="grid-2">
         <div>
-          <div className="input-label" style={{ fontSize: '11px' }}>モデル Checkpoint</div>
-          <div style={{ display: 'flex', gap: '6px' }}>
+          <div className="input-label" style={{ fontSize: '11px' }}>
+            <span>モデル Checkpoint</span>
+            <span style={{ fontSize: '10px', color: 'var(--color-ash)' }}>v4.1-Small / v4.1-Anime 対応</span>
+          </div>
+          <div style={{ display: 'flex', gap: '6px', marginBottom: '8px' }}>
             <input
               type="text"
               className="styled-input"
@@ -131,6 +134,60 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             />
             <button type="button" className="btn-secondary" onClick={handleBrowseCheckpoint}>
               参照
+            </button>
+          </div>
+          {/* Quick Model Selector Buttons */}
+          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn-secondary"
+              style={{
+                fontSize: '11px',
+                padding: '3px 8px',
+                borderColor: params.checkpoint.includes('v4.1-Small') ? 'var(--color-acid-lime)' : 'var(--color-graphite)',
+                color: params.checkpoint.includes('v4.1-Small') ? 'var(--color-acid-lime)' : 'var(--color-mist)',
+              }}
+              onClick={() => {
+                handleChange('checkpoint', 'Irodori-TTS-v4.1-Small-int8-convrot.safetensors');
+                handleChange('model_precision', 'int8-convrot');
+              }}
+              title="公式最新モデル: Irodori-TTS-v4.1-Small (ConvRot W8A8 INT8)"
+            >
+              ⚡ v4.1-Small (ConvRot)
+            </button>
+            <button
+              type="button"
+              className="btn-secondary"
+              style={{
+                fontSize: '11px',
+                padding: '3px 8px',
+                borderColor: params.checkpoint.includes('Anime') ? 'var(--color-signal-teal)' : 'var(--color-graphite)',
+                color: params.checkpoint.includes('Anime') ? 'var(--color-signal-teal)' : 'var(--color-mist)',
+              }}
+              onClick={() => {
+                handleChange('checkpoint', 'Irodori-TTS-v4.1-Anime-int8-convrot.safetensors');
+                handleChange('model_precision', 'int8-convrot');
+              }}
+              title="アニメ特化モデル: Irodori-TTS-v4.1-Anime (ConvRot W8A8 INT8)"
+            >
+              ✨ v4.1-Anime (ConvRot)
+            </button>
+            <button
+              type="button"
+              className="btn-secondary"
+              style={{
+                fontSize: '11px',
+                padding: '3px 8px',
+                borderColor: (params.checkpoint.includes('v4-Small') && !params.checkpoint.includes('4.1')) ? 'var(--color-lavender)' : 'var(--color-graphite)',
+                color: (params.checkpoint.includes('v4-Small') && !params.checkpoint.includes('4.1')) ? 'var(--color-lavender)' : 'var(--color-mist)',
+              }}
+              onClick={() => {
+                handleChange('checkpoint', 'Irodori-TTS-v4-Small-int8-convrot.safetensors');
+                handleChange('model_precision', 'int8-convrot');
+              }}
+              title="旧バージョン: Irodori-TTS-v4-Small (ConvRot W8A8 INT8)"
+            >
+              v4-Small (旧)
             </button>
           </div>
         </div>

@@ -16,9 +16,9 @@ const CHARACTERS_STORAGE_KEY = 'irodori_gui_characters';
 const SETTINGS_STORAGE_KEY = 'irodori_gui_settings';
 
 const DEFAULT_PARAMS: GenerationParams = {
-  checkpoint: 'Irodori-TTS-v4-Small.safetensors',
+  checkpoint: 'Irodori-TTS-v4.1-Small-int8-convrot.safetensors',
   model_device: 'cuda',
-  model_precision: 'bf16',
+  model_precision: 'int8-convrot',
   codec_device: 'cuda',
   codec_precision: 'bf16',
   text: '',
