@@ -254,7 +254,7 @@ export const TTSView: React.FC<TTSViewProps> = ({ onGenerate, isGenerating, char
           <div className="input-label" style={{ color: 'var(--color-mist)', marginBottom: '6px' }}>
             <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
               <Users size={14} style={{ color: 'var(--color-fog)' }} />
-              登録キャラクターから適用
+              話者キャラクターを選択
             </span>
           </div>
           <select
@@ -265,7 +265,7 @@ export const TTSView: React.FC<TTSViewProps> = ({ onGenerate, isGenerating, char
             <option value="">-- 手動指定 または キャラクターを選択 --</option>
             {characters.map((c) => (
               <option key={c.id} value={c.id}>
-                [ID: {c.speaker_id ?? 0}] {c.name} {c.ref_wavs.length > 0 ? `(${c.ref_wavs.length} WAV)` : ''} {c.speaker_embed ? '[Embed]' : ''} {c.lora_adapter ? '[LoRA]' : ''}
+                [ID: {c.speaker_id ?? 0}] {c.name} {c.ref_wavs.length > 0 ? `(${c.ref_wavs.length} 音声)` : ''} {c.speaker_embed ? '[Embed]' : ''} {c.lora_adapter ? '[LoRA]' : ''}
               </option>
             ))}
           </select>
@@ -277,7 +277,7 @@ export const TTSView: React.FC<TTSViewProps> = ({ onGenerate, isGenerating, char
         <div className="input-label" style={{ marginBottom: '10px' }}>
           <span style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px', color: 'var(--color-paper)', fontWeight: 510 }}>
             <Layers size={15} style={{ color: 'var(--color-fog)' }} />
-            テキスト セグメントリスト ({segments.length} 件)
+            読み上げテキスト ({segments.length} 行)
           </span>
           <div style={{ display: 'flex', gap: '6px' }}>
             <button
@@ -322,7 +322,7 @@ export const TTSView: React.FC<TTSViewProps> = ({ onGenerate, isGenerating, char
             >
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <span style={{ fontWeight: 510, fontSize: '12px', color: activeSegmentId === seg.id ? 'var(--color-paper)' : 'var(--color-fog)', fontFamily: 'var(--font-mono)' }}>
-                  SEG #{idx + 1}
+                  行 #{idx + 1}
                 </span>
 
                 <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
@@ -331,10 +331,10 @@ export const TTSView: React.FC<TTSViewProps> = ({ onGenerate, isGenerating, char
                     className="btn-secondary"
                     style={{ padding: '2px 8px', fontSize: '11px' }}
                     onClick={() => handleAutoSplitSegment(seg.id)}
-                    title="句点や改行でこのセグメントを分割"
+                    title="句点や改行でこの行を分割"
                   >
                     <Scissors size={13} />
-                    <span>自動分割</span>
+                    <span>文末で区切る</span>
                   </button>
 
                   <button
@@ -362,7 +362,7 @@ export const TTSView: React.FC<TTSViewProps> = ({ onGenerate, isGenerating, char
                       type="button"
                       style={{ background: 'none', border: 'none', color: '#ef4444', cursor: 'pointer', padding: '2px' }}
                       onClick={() => handleRemoveSegment(seg.id)}
-                      title="セグメント削除"
+                      title="この行を削除"
                     >
                       <Trash2 size={14} />
                     </button>
@@ -376,7 +376,7 @@ export const TTSView: React.FC<TTSViewProps> = ({ onGenerate, isGenerating, char
                 value={seg.text}
                 onChange={(e) => handleUpdateSegment(seg.id, e.target.value)}
                 onPaste={(e) => handlePasteOnSegment(seg.id, e)}
-                placeholder="文章を入力 (句点や改行で自動分割されます)..."
+                placeholder="読み上げさせたい文章を入力（句点や改行で自動で区切られます）..."
               />
 
               {/* Segment Result / Single Synthesize Action */}
@@ -389,7 +389,7 @@ export const TTSView: React.FC<TTSViewProps> = ({ onGenerate, isGenerating, char
                   </div>
                 ) : (
                   <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
-                    {seg.status === 'generating' ? '合成処理中...' : '未生成'}
+                    {seg.status === 'generating' ? '音声を生成中...' : '未生成'}
                   </span>
                 )}
 
@@ -401,7 +401,7 @@ export const TTSView: React.FC<TTSViewProps> = ({ onGenerate, isGenerating, char
                   onClick={() => handleSynthesizeSingle(seg.id)}
                 >
                   <Play size={13} />
-                  <span>このセグメントを合成</span>
+                  <span>この行を生成</span>
                 </button>
               </div>
             </div>
@@ -412,14 +412,14 @@ export const TTSView: React.FC<TTSViewProps> = ({ onGenerate, isGenerating, char
       {/* 参照音声 (Voice Cloning) 設定 */}
       <div style={{ borderTop: '1px solid var(--color-graphite)', paddingTop: '16px' }}>
         <div className="input-label">
-          <span style={{ color: 'var(--color-paper)', fontWeight: 510 }}>参照音声 (Voice Cloning / Speaker Embedding)</span>
+          <span style={{ color: 'var(--color-paper)', fontWeight: 510 }}>真似したい声（参照音声 / 声クローン）</span>
           <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer', fontSize: '12px', color: 'var(--color-fog)' }}>
             <input
               type="checkbox"
               checked={noRef}
               onChange={(e) => setNoRef(e.target.checked)}
             />
-            参照音声なし (ベースモデル声)
+            参照音声なし（モデル標準の声）
           </label>
         </div>
 
@@ -428,17 +428,17 @@ export const TTSView: React.FC<TTSViewProps> = ({ onGenerate, isGenerating, char
             {/* DropZone for Reference Audio */}
             <div>
               <div style={{ fontSize: '12px', fontWeight: 510, color: 'var(--color-fog)', marginBottom: '4px' }}>
-                ① 参照音声ファイル (.wav, .mp3, .flac) - 順次結合 (Concat) されます
+                ① 参照音声ファイル（WAV / MP3）- 複数指定で自然にブレンド
               </div>
               <DropZone
                 onFilesDropped={handleRefWavsDropped}
-                acceptLabel="参照音声ファイルをドラッグ＆ドロップ"
+                acceptLabel="真似したい音声ファイルをドラッグ＆ドロップ"
                 acceptExtensions={['wav', 'mp3', 'flac', 'm4a', 'ogg']}
                 multiple={true}
               >
                 <button type="button" className="btn-secondary" onClick={handleAddRefWav}>
                   <Plus size={14} />
-                  <span>参照ファイルを選択</span>
+                  <span>音声ファイルを選択</span>
                 </button>
               </DropZone>
 
@@ -448,22 +448,28 @@ export const TTSView: React.FC<TTSViewProps> = ({ onGenerate, isGenerating, char
                     <div
                       key={i}
                       style={{
-                        display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-                        background: 'var(--color-obsidian)', padding: '6px 10px', borderRadius: 'var(--radius-buttons)', fontSize: '12px',
-                        border: '1px solid var(--color-graphite)'
+                        fontSize: '12px',
+                        background: 'var(--color-obsidian)',
+                        border: '1px solid var(--color-graphite)',
+                        padding: '6px 12px',
+                        borderRadius: 'var(--radius-buttons)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
                       }}
                     >
-                      <span style={{ display: 'flex', alignItems: 'center', gap: '8px', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                        <span style={{ fontWeight: 510, color: 'var(--color-fog)', minWidth: '20px', fontFamily: 'var(--font-mono)' }}>#{i + 1}</span>
-                        <FileAudio size={13} style={{ color: 'var(--color-mist)' }} />
-                        <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', color: 'var(--color-mist)' }}>{wav}</span>
-                      </span>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', overflow: 'hidden' }}>
+                        <FileAudio size={14} style={{ color: 'var(--color-acid-lime)', flexShrink: 0 }} />
+                        <span style={{ color: 'var(--color-mist)', fontFamily: 'var(--font-mono)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {wav}
+                        </span>
+                      </div>
                       
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '3px' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
                         <button
                           type="button"
                           className="btn-secondary"
-                          style={{ padding: '2px 5px' }}
+                          style={{ padding: '2px 6px' }}
                           disabled={i === 0}
                           onClick={() => handleMoveWavUp(i)}
                         >
@@ -472,7 +478,7 @@ export const TTSView: React.FC<TTSViewProps> = ({ onGenerate, isGenerating, char
                         <button
                           type="button"
                           className="btn-secondary"
-                          style={{ padding: '2px 5px' }}
+                          style={{ padding: '2px 6px' }}
                           disabled={i === refWavs.length - 1}
                           onClick={() => handleMoveWavDown(i)}
                         >
@@ -480,8 +486,8 @@ export const TTSView: React.FC<TTSViewProps> = ({ onGenerate, isGenerating, char
                         </button>
                         <button
                           type="button"
+                          style={{ background: 'none', border: 'none', color: '#ef4444', cursor: 'pointer', padding: '2px' }}
                           onClick={() => handleRemoveWav(i)}
-                          style={{ background: 'none', border: 'none', color: 'var(--color-coral-red)', cursor: 'pointer', marginLeft: '4px' }}
                         >
                           <Trash2 size={13} />
                         </button>
@@ -495,17 +501,17 @@ export const TTSView: React.FC<TTSViewProps> = ({ onGenerate, isGenerating, char
             {/* DropZone for Speaker Embedding */}
             <div>
               <div style={{ fontSize: '12px', fontWeight: 510, color: 'var(--color-fog)', marginBottom: '4px' }}>
-                ② Speaker Embedding (.safetensors, .pt)
+                ② 学習済み話者ファイル（.safetensors / 任意）
               </div>
               <DropZone
                 onFilesDropped={handleSpeakerEmbedDropped}
-                acceptLabel="Speaker Embedding ファイルをドラッグ＆ドロップ"
+                acceptLabel="学習済み話者ファイルをドラッグ＆ドロップ"
                 acceptExtensions={['safetensors', 'pt']}
                 multiple={false}
               >
                 <button type="button" className="btn-secondary" onClick={handleSelectSpeakerEmbed}>
                   <UserCheck size={14} />
-                  <span>Embedding ファイルを選択</span>
+                  <span>話者ファイルを選択 (.safetensors)</span>
                 </button>
               </DropZone>
 
@@ -536,7 +542,7 @@ export const TTSView: React.FC<TTSViewProps> = ({ onGenerate, isGenerating, char
           onClick={handleSynthesizeAll}
         >
           <Play size={16} />
-          <span>{isGenerating ? '全セグメント順次合成中...' : '全セグメントを一括合成'}</span>
+          <span>{isGenerating ? '全行を順次生成中...' : '⚡ すべての行を一括生成'}</span>
         </button>
       </div>
     </div>

@@ -10,12 +10,12 @@ interface SidebarProps {
 
 export const Sidebar: React.FC<SidebarProps> = ({ activeTab, setActiveTab, serverRunning }) => {
   const navItems = [
-    { id: 'tts', label: 'TTS / Voice Clone', icon: Mic },
-    { id: 'voicedesign', label: 'VoiceDesign', icon: Sparkles },
-    { id: 'characters', label: 'Characters', icon: Users },
-    { id: 'settings', label: 'Settings', icon: Settings },
-    { id: 'history', label: 'Audio History', icon: History },
-    { id: 'logs', label: 'Console Logs', icon: Terminal },
+    { id: 'tts', label: '音声合成', icon: Mic },
+    { id: 'voicedesign', label: '演技・声質デザイン', icon: Sparkles },
+    { id: 'characters', label: 'キャラクター管理', icon: Users },
+    { id: 'history', label: '生成履歴', icon: History },
+    { id: 'settings', label: '環境設定', icon: Settings },
+    { id: 'logs', label: 'システムログ', icon: Terminal },
   ];
 
   return (

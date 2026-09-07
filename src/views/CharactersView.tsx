@@ -103,21 +103,21 @@ export const CharactersView: React.FC<CharactersViewProps> = ({
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
         <div>
           <h3 style={{ fontSize: '15px', fontWeight: 510, letterSpacing: '-0.012em', color: 'var(--color-paper)' }}>
-            キャラクター プリセット & VOICEVOX ID 管理
+            キャラクター管理 (VOICEVOX 話者設定)
           </h3>
           <div style={{ fontSize: '12px', color: 'var(--color-fog)' }}>
-            登録された各キャラクターには VOICEVOX 互換 Speaker ID が割り当てられ、YMM4 やわんコメから即座に利用できます。
+            登録したキャラクターは VOICEVOX 話者として YMM4 や わんコメ から直接呼び出せます。
           </div>
         </div>
         <button type="button" className="btn-primary" onClick={handleAddCharacter}>
           <Plus size={15} />
-          <span>新規キャラクター追加</span>
+          <span>新しいキャラクターを追加</span>
         </button>
       </div>
 
       {characters.length === 0 ? (
         <div className="glass-panel" style={{ textAlign: 'center', padding: '36px', color: 'var(--color-ash)', fontSize: '13px' }}>
-          キャラクターが登録されていません。「＋ 新規キャラクター追加」ボタンから追加してください。
+          キャラクターが登録されていません。「＋ 新しいキャラクターを追加」ボタンから追加してください。
         </div>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
@@ -127,7 +127,7 @@ export const CharactersView: React.FC<CharactersViewProps> = ({
                 <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flex: 1 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '4px', background: 'var(--color-obsidian)', border: '1px solid var(--color-graphite)', padding: '3px 8px', borderRadius: 'var(--radius-badges)', fontSize: '12px', fontFamily: 'var(--font-mono)', color: 'var(--color-mist)' }}>
                     <Hash size={12} style={{ color: 'var(--color-ash)' }} />
-                    <span style={{ color: 'var(--color-fog)' }}>ID:</span>
+                    <span style={{ color: 'var(--color-fog)' }}>話者ID:</span>
                     <input
                       type="number"
                       style={{ width: '45px', background: 'transparent', border: 'none', color: 'var(--color-paper)', fontWeight: 510, fontSize: '12px', outline: 'none', fontFamily: 'var(--font-mono)' }}
@@ -160,18 +160,18 @@ export const CharactersView: React.FC<CharactersViewProps> = ({
               <div className="grid-2">
                 {/* 参照音声 (WAV) */}
                 <div>
-                  <div className="input-label" style={{ fontSize: '11px' }}>① 参照音声ファイル (.wav, .mp3) - 順次結合</div>
+                  <div className="input-label" style={{ fontSize: '11px' }}>① 真似したい声（参照音声ファイル / WAV・MP3）</div>
                   <DropZone
                     onFilesDropped={(files) =>
                       handleUpdateCharacter(char.id, { ref_wavs: [...char.ref_wavs, ...files] })
                     }
-                    acceptLabel="参照音声をドロップ"
+                    acceptLabel="音声ファイルをドロップ"
                     acceptExtensions={['wav', 'mp3', 'flac']}
                     multiple={true}
                   >
                     <button type="button" className="btn-secondary" onClick={() => handleAddRefWavs(char.id)}>
                       <Plus size={13} />
-                      <span>追加</span>
+                      <span>音声ファイルを追加</span>
                     </button>
                   </DropZone>
 
@@ -205,12 +205,12 @@ export const CharactersView: React.FC<CharactersViewProps> = ({
                             </button>
                             <button
                               type="button"
-                              style={{ background: 'none', border: 'none', color: 'var(--color-coral-red)', cursor: 'pointer', marginLeft: '3px' }}
                               onClick={() =>
                                 handleUpdateCharacter(char.id, {
                                   ref_wavs: char.ref_wavs.filter((_, idx) => idx !== wi),
                                 })
                               }
+                              style={{ background: 'none', border: 'none', color: 'var(--color-coral-red)', cursor: 'pointer', marginLeft: '4px' }}
                             >
                               <Trash2 size={12} />
                             </button>
@@ -224,7 +224,7 @@ export const CharactersView: React.FC<CharactersViewProps> = ({
                 {/* Speaker Embedding & LoRA */}
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
                   <div>
-                    <div className="input-label" style={{ fontSize: '11px' }}>② Speaker Embedding (.safetensors, .pt)</div>
+                    <div className="input-label" style={{ fontSize: '11px' }}>② 学習済み話者ファイル (.safetensors / 任意)</div>
                     <div style={{ display: 'flex', gap: '6px' }}>
                       <input
                         type="text"
@@ -240,7 +240,7 @@ export const CharactersView: React.FC<CharactersViewProps> = ({
                   </div>
 
                   <div>
-                    <div className="input-label" style={{ fontSize: '11px' }}>③ LoRA アダプター ディレクトリ</div>
+                    <div className="input-label" style={{ fontSize: '11px' }}>③ 追加学習モデル (LoRA ディレクトリ / 任意)</div>
                     <div style={{ display: 'flex', gap: '6px' }}>
                       <input
                         type="text"
@@ -259,13 +259,13 @@ export const CharactersView: React.FC<CharactersViewProps> = ({
 
               {/* キャプション指示文書 */}
               <div>
-                <div className="input-label" style={{ fontSize: '11px' }}>④ 推奨キャプション (VoiceDesign用)</div>
+                <div className="input-label" style={{ fontSize: '11px' }}>④ 演技・話し方の指示プロンプト (任意)</div>
                 <textarea
                   className="text-textarea"
                   style={{ minHeight: '50px', fontSize: '12px' }}
                   value={char.caption || ''}
                   onChange={(e) => handleUpdateCharacter(char.id, { caption: e.target.value })}
-                  placeholder="キャラクターの声質・話し方・トーンの指示文書"
+                  placeholder="キャラクターの声質・話し方・トーンの指示文書 (例: 落ち着いた大人の女性。優しく微笑むように話す)"
                 />
               </div>
             </div>

@@ -34,8 +34,25 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-# Ensure J:\Irodori-TTS is in sys.path
-IRODORI_ROOT = os.environ.get("IRODORI_TTS_ROOT", r"J:\Irodori-TTS")
+# Resolve App directory dynamically
+APP_DIR = Path(__file__).resolve().parent.parent
+
+def detect_irodori_root() -> str:
+    env_val = os.environ.get("IRODORI_TTS_ROOT")
+    if env_val and os.path.exists(env_val):
+        return str(Path(env_val).resolve())
+    for cand in [
+        APP_DIR / "Irodori-TTS",
+        APP_DIR / "python_backend" / "Irodori-TTS",
+        APP_DIR.parent / "Irodori-TTS",
+        Path("Irodori-TTS").resolve(),
+        Path(r"J:\Irodori-TTS"),
+    ]:
+        if cand.exists():
+            return str(cand.resolve())
+    return str(APP_DIR)
+
+IRODORI_ROOT = detect_irodori_root()
 if os.path.exists(IRODORI_ROOT) and IRODORI_ROOT not in sys.path:
     sys.path.insert(0, IRODORI_ROOT)
 
@@ -75,7 +92,14 @@ except ImportError:
         HAS_CONVROT = False
         print("[IrodoriBridge] Warning: convrot engine not found.", file=sys.stderr)
 
-OUTPUT_DIR = Path(r"C:\Workspace\IrodoriGUI\generated_outputs").resolve()
+# Output directory resolution
+env_output = os.environ.get("IRODORI_OUTPUT_DIR")
+if env_output:
+    OUTPUT_DIR = Path(env_output).resolve()
+elif (APP_DIR / "generated_outputs").exists():
+    OUTPUT_DIR = (APP_DIR / "generated_outputs").resolve()
+else:
+    OUTPUT_DIR = (APP_DIR / "outputs").resolve()
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 USER_DESKTOP_DIR = Path(os.path.expanduser("~")) / "Desktop"

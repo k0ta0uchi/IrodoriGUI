@@ -12,10 +12,44 @@ pub struct AppConfig {
     pub irodori_tts_root: String,
 }
 
+impl AppConfig {
+    pub fn detect_default_irodori_root() -> String {
+        // 1. Environment variable
+        if let Ok(env_path) = std::env::var("IRODORI_TTS_ROOT") {
+            if !env_path.trim().is_empty() && Path::new(&env_path).exists() {
+                return env_path;
+            }
+        }
+
+        // 2. Relative to current exe or cwd
+        let cands = [
+            PathBuf::from("Irodori-TTS"),
+            PathBuf::from("../Irodori-TTS"),
+            PathBuf::from("../../Irodori-TTS"),
+            PathBuf::from("python_backend/Irodori-TTS"),
+        ];
+        for cand in &cands {
+            if cand.exists() {
+                if let Ok(canon) = cand.canonicalize() {
+                    return canon.to_string_lossy().to_string();
+                }
+            }
+        }
+
+        // 3. Fallback to developer default if exists
+        let dev_fallback = Path::new(r"J:\Irodori-TTS");
+        if dev_fallback.exists() {
+            return dev_fallback.to_string_lossy().to_string();
+        }
+
+        "".to_string()
+    }
+}
+
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
-            irodori_tts_root: r"J:\Irodori-TTS".to_string(),
+            irodori_tts_root: Self::detect_default_irodori_root(),
         }
     }
 }
@@ -143,14 +177,58 @@ impl PythonServerState {
             return venv_python_unix;
         }
 
-        // 2. Check J:\Irodori-TTS default venv
+        // 2. Check current working directory or relative .venv
+        let local_venv = Path::new(".venv").join("Scripts").join("python.exe");
+        if local_venv.exists() {
+            return local_venv;
+        }
+
+        // 3. Embedded python directory (portable bundle)
+        let embedded_python = Path::new("python").join("python.exe");
+        if embedded_python.exists() {
+            return embedded_python;
+        }
+
+        // 4. Check J:\Irodori-TTS default venv (developer fallback)
         let default_venv = Path::new(r"J:\Irodori-TTS\.venv\Scripts\python.exe");
         if default_venv.exists() {
             return default_venv.to_path_buf();
         }
 
-        // 3. System python fallback
+        // 5. System python fallback
         PathBuf::from("python")
+    }
+
+    pub fn detect_app_root() -> PathBuf {
+        // Check current directory first
+        if let Ok(cwd) = std::env::current_dir() {
+            if cwd.join("python_backend").join("irodori_bridge_server.py").exists() {
+                return cwd;
+            }
+        }
+
+        // Check relative to executable
+        if let Ok(exe_path) = std::env::current_exe() {
+            if let Some(parent) = exe_path.parent() {
+                if parent.join("python_backend").join("irodori_bridge_server.py").exists() {
+                    return parent.to_path_buf();
+                }
+                // When running via cargo dev
+                if let Some(grandparent) = parent.parent() {
+                    if grandparent.join("python_backend").join("irodori_bridge_server.py").exists() {
+                        return grandparent.to_path_buf();
+                    }
+                }
+            }
+        }
+
+        // Fallback to dev workspace if exists
+        let dev_ws = Path::new(r"C:\Workspace\IrodoriGUI");
+        if dev_ws.exists() {
+            return dev_ws.to_path_buf();
+        }
+
+        PathBuf::from(".")
     }
 
     pub fn start_server(&self) -> Result<(), String> {
@@ -161,7 +239,7 @@ impl PythonServerState {
         let current_config = self.config.lock().unwrap().clone();
         let python_exe = self.find_python_executable(&current_config.irodori_tts_root);
 
-        let app_root = PathBuf::from(r"C:\Workspace\IrodoriGUI");
+        let app_root = Self::detect_app_root();
         let script_to_use = app_root.join("python_backend").join("irodori_bridge_server.py");
 
         let port_str = self.port.to_string();

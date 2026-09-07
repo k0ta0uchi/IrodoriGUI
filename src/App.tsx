@@ -9,6 +9,8 @@ import { SettingsView } from './views/SettingsView';
 import { HistoryView } from './views/HistoryView';
 import { LogsView } from './views/LogsView';
 import { AudioPlayer } from './components/AudioPlayer';
+import { TutorialModal } from './components/TutorialModal';
+import { IntegrationGuideModal } from './components/IntegrationGuideModal';
 import { CandidateAudio, Character, GenerationParams, GenerationRecord, LogMessage, ServerStatus } from './types';
 import { openFileDialog } from './utils/dialog';
 
@@ -46,10 +48,12 @@ export const App: React.FC = () => {
   const [history, setHistory] = useState<GenerationRecord[]>([]);
   const [logs, setLogs] = useState<LogMessage[]>([]);
 
-  // Initial setup modal state
+  // Modal states
   const [showInitModal, setShowInitModal] = useState<boolean>(false);
   const [initRootPath, setInitRootPath] = useState<string>('J:\\Irodori-TTS');
   const [isSettingRoot, setIsSettingRoot] = useState<boolean>(false);
+  const [showTutorialModal, setShowTutorialModal] = useState<boolean>(false);
+  const [showIntegrationGuideModal, setShowIntegrationGuideModal] = useState<boolean>(false);
 
   // Check initial configuration & dismiss splash screen smoothly
   useEffect(() => {
@@ -63,6 +67,7 @@ export const App: React.FC = () => {
     }
 
     const configured = localStorage.getItem('irodori_gui_root_configured');
+    const tutorialCompleted = localStorage.getItem('irodori_tutorial_completed');
     invoke<string>('get_irodori_root')
       .then((currentPath) => {
         if (currentPath) {
@@ -70,6 +75,8 @@ export const App: React.FC = () => {
         }
         if (!configured) {
           setShowInitModal(true);
+        } else if (tutorialCompleted !== 'true') {
+          setShowTutorialModal(true);
         }
       })
       .catch((e) => {
@@ -86,6 +93,10 @@ export const App: React.FC = () => {
       localStorage.setItem('irodori_gui_root_configured', 'true');
       setShowInitModal(false);
       addLog(`Irodori-TTS 保存ディレクトリを初期設定しました: ${pathToSet}`, 'success');
+      const tutorialCompleted = localStorage.getItem('irodori_tutorial_completed');
+      if (tutorialCompleted !== 'true') {
+        setShowTutorialModal(true);
+      }
     } catch (err: any) {
       alert('初期設定の保存に失敗しました: ' + err);
     } finally {
@@ -348,7 +359,12 @@ export const App: React.FC = () => {
       />
 
       <div className="main-wrapper">
-        <Header activeTab={activeTab} status={serverStatus} />
+        <Header
+          activeTab={activeTab}
+          status={serverStatus}
+          onOpenTutorial={() => setShowTutorialModal(true)}
+          onOpenIntegrationGuide={() => setShowIntegrationGuideModal(true)}
+        />
 
         <div className="content-area">
           {/* All views stay mounted so their state survives tab switches;
@@ -366,7 +382,13 @@ export const App: React.FC = () => {
           </div>
 
           <div style={{ display: activeTab === 'settings' ? 'block' : 'none' }}>
-            <SettingsView params={params} setParams={setParams} status={serverStatus} />
+            <SettingsView
+              params={params}
+              setParams={setParams}
+              status={serverStatus}
+              onOpenTutorial={() => setShowTutorialModal(true)}
+              onOpenIntegrationGuide={() => setShowIntegrationGuideModal(true)}
+            />
           </div>
 
           <div style={{ display: activeTab === 'history' ? 'block' : 'none' }}>
@@ -397,38 +419,41 @@ export const App: React.FC = () => {
           style={{
             position: 'fixed',
             top: 0, left: 0, right: 0, bottom: 0,
-            background: 'rgba(5, 7, 12, 0.85)',
-            backdropFilter: 'blur(12px)',
+            background: 'rgba(8, 9, 10, 0.85)',
+            backdropFilter: 'blur(10px)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            zIndex: 9999,
+            zIndex: 99998,
+            padding: '20px',
           }}
         >
           <div
             className="glass-panel"
             style={{
-              width: '90%',
-              maxWidth: '520px',
+              width: '100%',
+              maxWidth: '540px',
               padding: '28px',
               display: 'flex',
               flexDirection: 'column',
               gap: '18px',
-              border: '1px solid var(--accent-purple)',
-              boxShadow: '0 20px 40px rgba(0,0,0,0.6)',
+              background: 'var(--color-obsidian)',
+              border: '1px solid var(--color-graphite)',
+              borderRadius: 'var(--radius-cards)',
+              boxShadow: '0 24px 60px rgba(0,0,0,0.7)',
             }}
           >
-            <div style={{ fontSize: '18px', fontWeight: 700, color: 'var(--accent-purple)' }}>
-              🌸 初回セットアップ: Irodori-TTS 保存ディレクトリの指定
+            <div style={{ fontSize: '18px', fontWeight: 600, color: 'var(--color-paper)' }}>
+              🌸 初回セットアップ: Irodori-TTS フォルダの確認
             </div>
 
-            <div style={{ fontSize: '13px', color: 'var(--text-secondary)', lineHeight: 1.6 }}>
-              Irodori-TTS のモデル・コードが保存されているフォルダを指定してください。
-              （設定画面 Settings からいつでも変更・再設定可能です）
+            <div style={{ fontSize: '13px', color: 'var(--color-mist)', lineHeight: 1.6 }}>
+              Irodori-TTS のモデルや Python 仮想環境が保存されているフォルダを指定してください。
+              （環境設定タブからいつでも変更・再設定可能です）
             </div>
 
             <div>
-              <div className="input-label" style={{ marginBottom: '6px' }}>Irodori-TTS 保存フォルダ パス</div>
+              <div className="input-label" style={{ marginBottom: '6px' }}>Irodori-TTS フォルダ パス</div>
               <div style={{ display: 'flex', gap: '8px' }}>
                 <input
                   type="text"
@@ -436,6 +461,7 @@ export const App: React.FC = () => {
                   value={initRootPath}
                   onChange={(e) => setInitRootPath(e.target.value)}
                   placeholder="例: J:\Irodori-TTS"
+                  style={{ flex: 1 }}
                 />
                 <button
                   type="button"
@@ -451,7 +477,7 @@ export const App: React.FC = () => {
                     }
                   }}
                 >
-                  フォルダ参照
+                  参照...
                 </button>
               </div>
             </div>
@@ -464,12 +490,25 @@ export const App: React.FC = () => {
                 disabled={isSettingRoot || !initRootPath.trim()}
                 onClick={() => handleConfirmInitRoot(initRootPath)}
               >
-                <span>{isSettingRoot ? '設定・エンジン起動中...' : 'このフォルダで開始する'}</span>
+                <span>{isSettingRoot ? '設定中・エンジン起動中...' : 'このフォルダで開始する'}</span>
               </button>
             </div>
           </div>
         </div>
       )}
+
+      {/* 初回チュートリアルモーダル */}
+      <TutorialModal
+        isOpen={showTutorialModal}
+        onClose={() => setShowTutorialModal(false)}
+      />
+
+      {/* 外部ソフト連携ガイドモーダル */}
+      <IntegrationGuideModal
+        isOpen={showIntegrationGuideModal}
+        onClose={() => setShowIntegrationGuideModal(false)}
+        isRunning={serverStatus.is_running}
+      />
     </div>
   );
 };

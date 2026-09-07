@@ -1,26 +1,34 @@
 import React from 'react';
+import { HelpCircle, Sparkles } from 'lucide-react';
 import { ServerStatus } from '../types';
 
 interface HeaderProps {
   activeTab: string;
   status: ServerStatus;
+  onOpenTutorial?: () => void;
+  onOpenIntegrationGuide?: () => void;
 }
 
-export const Header: React.FC<HeaderProps> = ({ activeTab, status }) => {
+export const Header: React.FC<HeaderProps> = ({
+  activeTab,
+  status,
+  onOpenTutorial,
+  onOpenIntegrationGuide,
+}) => {
   const getTabTitle = (tab: string) => {
     switch (tab) {
       case 'tts':
-        return 'TTS / Voice Cloning';
+        return '音声合成 (TTS / Voice Clone)';
       case 'voicedesign':
-        return 'Multi-modal VoiceDesign';
+        return '演技・声質デザイン (VoiceDesign)';
       case 'characters':
-        return 'Character Presets';
+        return 'キャラクター管理 (VOICEVOX 話者)';
       case 'settings':
-        return 'Model & Engine Settings';
+        return '環境設定 (Settings)';
       case 'history':
-        return 'Audio History';
+        return '生成履歴 (Audio History)';
       case 'logs':
-        return 'System Logs';
+        return 'システムログ (System Logs)';
       default:
         return 'Irodori-TTS Studio';
     }
@@ -28,16 +36,56 @@ export const Header: React.FC<HeaderProps> = ({ activeTab, status }) => {
 
   return (
     <header className="header-bar">
-      <h1 className="page-title">{getTabTitle(activeTab)}</h1>
-      <div className="server-badge">
-        <span className={`status-dot ${status.is_running ? 'online' : ''}`} />
-        <span>
-          {status.is_running ? (
-            <>VOICEVOX Engine <span style={{ color: 'var(--color-pulse-green)' }}>:50021</span></>
-          ) : (
-            <span style={{ color: 'var(--color-ash)' }}>Engine Connecting...</span>
-          )}
+      <div style={{ display: 'flex', alignItems: 'baseline', gap: '10px' }}>
+        <h1 className="page-title">{getTabTitle(activeTab)}</h1>
+        <span style={{ fontSize: '11px', color: 'var(--color-ash)', fontWeight: 400 }}>
+          Ultra High-Speed Desktop Engine
         </span>
+      </div>
+
+      <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+        {/* ガイドツアー呼び出しボタン */}
+        {onOpenTutorial && (
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={onOpenTutorial}
+            style={{
+              fontSize: '11.5px',
+              padding: '4px 10px',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '5px',
+            }}
+            title="初回チュートリアルツアーを表示"
+          >
+            <HelpCircle size={13} style={{ color: 'var(--color-acid-lime)' }} />
+            <span>ガイド</span>
+          </button>
+        )}
+
+        {/* VOICEVOX 連携ステータスバッジ（クリックで外部連携ガイドモーダルを開く） */}
+        <div
+          className="server-badge"
+          onClick={onOpenIntegrationGuide}
+          style={{
+            cursor: onOpenIntegrationGuide ? 'pointer' : 'default',
+            userSelect: 'none',
+            transition: 'border-color var(--transition-fast), background-color var(--transition-fast)',
+          }}
+          title={status.is_running ? 'クリックして YMM4・わんコメ連携ガイドを表示' : 'エンジン起動中...'}
+        >
+          <span className={`status-dot ${status.is_running ? 'online' : ''}`} />
+          <span>
+            {status.is_running ? (
+              <>
+                VOICEVOX Engine <span style={{ color: 'var(--color-pulse-green)', fontWeight: 600 }}>:50021</span>
+              </>
+            ) : (
+              <span style={{ color: 'var(--color-ash)' }}>Engine Connecting...</span>
+            )}
+          </span>
+        </div>
       </div>
     </header>
   );

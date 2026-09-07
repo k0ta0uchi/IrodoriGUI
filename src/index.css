@@ -259,6 +259,12 @@ html, body {
   background: var(--color-obsidian);
   border: 1px solid var(--color-graphite);
   color: var(--color-mist);
+  transition: all var(--transition-fast);
+}
+
+.server-badge:hover {
+  border-color: var(--color-smoke);
+  background: var(--color-carbon);
 }
 
 .status-dot {
@@ -628,4 +634,15 @@ audio {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 12px;
+}
+
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }

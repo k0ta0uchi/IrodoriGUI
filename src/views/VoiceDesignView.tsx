@@ -211,7 +211,7 @@ export const VoiceDesignView: React.FC<VoiceDesignViewProps> = ({ onGenerate, is
           <div className="input-label" style={{ color: 'var(--color-mist)', marginBottom: '6px' }}>
             <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
               <Users size={14} style={{ color: 'var(--color-fog)' }} />
-              登録キャラクターから適用
+              話者キャラクターを選択
             </span>
           </div>
           <select
@@ -222,7 +222,7 @@ export const VoiceDesignView: React.FC<VoiceDesignViewProps> = ({ onGenerate, is
             <option value="">-- 手動指定 または キャラクターを選択 --</option>
             {characters.map((c) => (
               <option key={c.id} value={c.id}>
-                [ID: {c.speaker_id ?? 0}] {c.name} {c.caption ? '[Caption]' : ''} {c.ref_wavs.length > 0 ? `(${c.ref_wavs.length} WAV)` : ''}
+                [ID: {c.speaker_id ?? 0}] {c.name} {c.caption ? '[プロンプト]' : ''} {c.ref_wavs.length > 0 ? `(${c.ref_wavs.length} 音声)` : ''}
               </option>
             ))}
           </select>
@@ -234,7 +234,7 @@ export const VoiceDesignView: React.FC<VoiceDesignViewProps> = ({ onGenerate, is
         <div className="input-label" style={{ marginBottom: '10px' }}>
           <span style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px', color: 'var(--color-paper)', fontWeight: 510 }}>
             <Layers size={15} style={{ color: 'var(--color-fog)' }} />
-            VoiceDesign セグメントリスト ({segments.length} 件)
+            読み上げテキスト ({segments.length} 行)
           </span>
           <button
             type="button"
@@ -243,7 +243,7 @@ export const VoiceDesignView: React.FC<VoiceDesignViewProps> = ({ onGenerate, is
             onClick={() => handleAddSegment('')}
           >
             <Plus size={13} />
-            <span>追加</span>
+            <span>行を追加</span>
           </button>
         </div>
 
@@ -342,7 +342,7 @@ export const VoiceDesignView: React.FC<VoiceDesignViewProps> = ({ onGenerate, is
                   onClick={() => handleSynthesizeSingle(seg.id)}
                 >
                   <Sparkles size={12} />
-                  <span>このセグメントを合成</span>
+                  <span>この行を生成</span>
                 </button>
               </div>
             </div>
@@ -351,27 +351,67 @@ export const VoiceDesignView: React.FC<VoiceDesignViewProps> = ({ onGenerate, is
       </div>
 
       <div>
-        <div className="input-label" style={{ color: 'var(--color-paper)', fontWeight: 510 }}>VoiceDesign キャプション (声質・話し方・トーンの指示文書)</div>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px', flexWrap: 'wrap', gap: '6px' }}>
+          <div className="input-label" style={{ color: 'var(--color-paper)', fontWeight: 510, margin: 0 }}>
+            声質・演技の指示プロンプト（どう話してほしいかを言葉で指定）
+          </div>
+          <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn-secondary"
+              style={{ fontSize: '11px', padding: '2px 8px' }}
+              onClick={() => setCaption('落ち着いた大人の女性。少し微笑みながら、親しい友人に優しく語りかけるように話す。')}
+            >
+              落ち着いた女性
+            </button>
+            <button
+              type="button"
+              className="btn-secondary"
+              style={{ fontSize: '11px', padding: '2px 8px' }}
+              onClick={() => setCaption('元気で明るい少女の声。弾むような高めのトーンで、楽しそうに話す。')}
+            >
+              元気な少女
+            </button>
+            <button
+              type="button"
+              className="btn-secondary"
+              style={{ fontSize: '11px', padding: '2px 8px' }}
+              onClick={() => setCaption('クールで知的な若い男性の声。低めの落ち着いたトーンで、淡々と語りかける。')}
+            >
+              クールな青年
+            </button>
+            <button
+              type="button"
+              className="btn-secondary"
+              style={{ fontSize: '11px', padding: '2px 8px' }}
+              onClick={() => setCaption('アナウンサーのように明瞭で聞き取りやすい、中立的で信頼感のあるナレーションのトーン。')}
+            >
+              ナレーション
+            </button>
+          </div>
+        </div>
         <textarea
           className="text-textarea"
           style={{ minHeight: '70px' }}
           value={caption}
           onChange={(e) => setCaption(e.target.value)}
-          placeholder="例: 落ち着いた明るい女性の声で、親しみやすくゆっくり読み上げてください。"
+          placeholder="例: 落ち着いた大人の女性。少し微笑みながら、親しい友人に優しく語りかけるように話す。"
         />
       </div>
 
       <div style={{ borderTop: '1px solid var(--color-graphite)', paddingTop: '14px' }}>
-        <div className="input-label" style={{ color: 'var(--color-paper)', fontWeight: 510 }}>スタイル制御用 参照音声 (オプション) - 上から順に結合</div>
+        <div className="input-label" style={{ color: 'var(--color-paper)', fontWeight: 510 }}>
+          声の特徴を補正する参照音声（任意・WAV / MP3）
+        </div>
         <DropZone
           onFilesDropped={handleRefWavsDropped}
-          acceptLabel="参照音声ファイルをドラッグ＆ドロップ"
+          acceptLabel="真似したい音声ファイルをドラッグ＆ドロップ"
           acceptExtensions={['wav', 'mp3', 'flac', 'm4a', 'ogg']}
           multiple={true}
         >
           <button type="button" className="btn-secondary" onClick={handleAddRefWav}>
             <Plus size={14} />
-            <span>参照ファイルを選択</span>
+            <span>音声ファイルを選択</span>
           </button>
         </DropZone>
 
@@ -433,7 +473,7 @@ export const VoiceDesignView: React.FC<VoiceDesignViewProps> = ({ onGenerate, is
         onClick={handleSynthesizeAll}
       >
         <Sparkles size={16} />
-        <span>{isGenerating ? 'VoiceDesign 全セグメント順次合成中...' : '全セグメントを一括VoiceDesign合成'}</span>
+        <span>{isGenerating ? '全行を順次生成中...' : '⚡ デザインした声ですべて一括生成'}</span>
       </button>
     </div>
   );
