@@ -114,8 +114,8 @@ export const TTSView: React.FC<TTSViewProps> = ({ onGenerate, isGenerating, char
 
   const handlePasteOnSegment = (id: string, e: React.ClipboardEvent<HTMLTextAreaElement>) => {
     const pastedText = e.clipboardData.getData('text');
-    if (pastedText && pastedText.length > 50 && (pastedText.includes('。') || pastedText.includes('\n'))) {
-      // Auto split on paste if long text
+    if (pastedText) {
+      // 貼り付けられたテキストを感情表現を含む発話単位で自動分割
       const splitTexts = splitTextIntoSegments(pastedText);
       if (splitTexts.length > 1) {
         e.preventDefault();
