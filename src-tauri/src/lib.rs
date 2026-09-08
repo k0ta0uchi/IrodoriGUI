@@ -34,6 +34,7 @@ pub fn run() {
             commands::fetch_devices,
             commands::copy_audio_file,
             commands::pick_file_dialog,
+            commands::save_file_dialog,
             commands::get_irodori_root,
             commands::set_irodori_root,
             commands::restart_python_server,

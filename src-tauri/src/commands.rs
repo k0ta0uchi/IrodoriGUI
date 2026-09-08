@@ -449,3 +449,30 @@ pub async fn pick_file_dialog(
 
     rx.await.map_err(|e| format!("Dialog cancelled or failed: {}", e))
 }
+
+#[tauri::command]
+pub async fn save_file_dialog(
+    app: tauri::AppHandle,
+    title: String,
+    default_name: String,
+    filter_name: String,
+    extensions: Vec<String>,
+) -> Result<Option<String>, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let ext_refs: Vec<&str> = extensions.iter().map(|s| s.as_str()).collect();
+
+    let mut builder = app.dialog().file().set_title(&title);
+    if !default_name.is_empty() {
+        builder = builder.set_file_name(&default_name);
+    }
+    if !extensions.is_empty() {
+        builder = builder.add_filter(&filter_name, &ext_refs);
+    }
+
+    builder.save_file(move |file_path| {
+        let res = file_path.map(|p| p.to_string());
+        let _ = tx.send(res);
+    });
+
+    rx.await.map_err(|e| format!("Dialog failed: {}", e))
+}

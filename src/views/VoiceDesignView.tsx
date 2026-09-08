@@ -1,8 +1,24 @@
-import React, { useState } from 'react';
-import { Sparkles, Plus, Trash2, FileAudio, Users, ChevronUp, ChevronDown, Scissors, Layers, CheckCircle2, Play } from 'lucide-react';
+import React, { useState, useRef, useEffect } from 'react';
+import {
+  Sparkles,
+  Plus,
+  Trash2,
+  FileAudio,
+  Users,
+  ChevronUp,
+  ChevronDown,
+  Scissors,
+  Layers,
+  CheckCircle2,
+  Play,
+  CheckSquare,
+  Square,
+  Download,
+  Volume2,
+} from 'lucide-react';
 import { DropZone } from '../components/DropZone';
 import { CandidateAudio, Character, GenerationParams, TextSegment } from '../types';
-import { openFileDialog } from '../utils/dialog';
+import { openFileDialog, saveFileDialog } from '../utils/dialog';
 import { splitTextIntoSegments } from '../utils/textSplitter';
 
 interface VoiceDesignViewProps {
@@ -25,6 +41,23 @@ export const VoiceDesignView: React.FC<VoiceDesignViewProps> = ({ onGenerate, is
   const [refWavs, setRefWavs] = useState<string[]>([]);
   const [loraAdapter, setLoraAdapter] = useState<string>('');
 
+  // Segment Selection & Continuous Playback & Audio Merge
+  const [selectedSegmentIds, setSelectedSegmentIds] = useState<Set<string>>(new Set());
+  const [isPlayingAll, setIsPlayingAll] = useState<boolean>(false);
+  const [currentPlayingSegmentId, setCurrentPlayingSegmentId] = useState<string | null>(null);
+  const [isMerging, setIsMerging] = useState<boolean>(false);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+
+  // アンマウント時に連続再生を停止
+  useEffect(() => {
+    return () => {
+      if (audioRef.current) {
+        audioRef.current.pause();
+        audioRef.current = null;
+      }
+    };
+  }, []);
+
   const handleSelectCharacter = (charId: string) => {
     setSelectedCharId(charId);
     if (!charId) return;
@@ -36,6 +69,145 @@ export const VoiceDesignView: React.FC<VoiceDesignViewProps> = ({ onGenerate, is
       if (char.caption) {
         setCaption(char.caption);
       }
+    }
+  };
+
+  // Segment Selection Handlers
+  const handleToggleSelect = (id: string) => {
+    setSelectedSegmentIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  };
+
+  const handleSelectAll = () => {
+    const doneIds = segments.filter((s) => s.outputPath).map((s) => s.id);
+    setSelectedSegmentIds(new Set(doneIds));
+  };
+
+  const handleDeselectAll = () => {
+    setSelectedSegmentIds(new Set());
+  };
+
+  // Continuous Sequential Playback
+  const handlePlayAll = () => {
+    const generatedSegs = segments.filter((s) => s.outputPath);
+    if (generatedSegs.length === 0) {
+      alert('再生可能な音声がありません。先に音声を生成してください。');
+      return;
+    }
+
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current = null;
+    }
+
+    setIsPlayingAll(true);
+    let currentIndex = 0;
+
+    const playNext = () => {
+      if (currentIndex >= generatedSegs.length) {
+        setIsPlayingAll(false);
+        setCurrentPlayingSegmentId(null);
+        audioRef.current = null;
+        return;
+      }
+
+      const currentSeg = generatedSegs[currentIndex];
+      setCurrentPlayingSegmentId(currentSeg.id);
+
+      // 自動スクロール
+      const elem = document.getElementById(`vd-seg-${currentSeg.id}`);
+      if (elem) {
+        elem.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
+
+      const url = `http://127.0.0.1:50021/api/file?path=${encodeURIComponent(currentSeg.outputPath!)}`;
+      const audio = new Audio(url);
+      audioRef.current = audio;
+
+      audio.onended = () => {
+        currentIndex++;
+        playNext();
+      };
+
+      audio.onerror = (e) => {
+        console.error('Playback error for segment:', currentSeg.id, e);
+        currentIndex++;
+        playNext();
+      };
+
+      audio.play().catch((err) => {
+        console.warn('Play prevented or interrupted:', err);
+        currentIndex++;
+        playNext();
+      });
+    };
+
+    playNext();
+  };
+
+  const handleStopAll = () => {
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current = null;
+    }
+    setIsPlayingAll(false);
+    setCurrentPlayingSegmentId(null);
+  };
+
+  // Export Selected Segments Merged to Single WAV
+  const handleExportMergedWav = async () => {
+    const selectedPaths = segments
+      .filter((s) => selectedSegmentIds.has(s.id) && s.outputPath)
+      .map((s) => s.outputPath!);
+
+    if (selectedPaths.length === 0) {
+      alert('結合する音声が選択されていません。');
+      return;
+    }
+
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const timestamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+    const defaultFileName = `irodori_voicedesign_merged_${timestamp}.wav`;
+
+    const savePath = await saveFileDialog({
+      title: '結合したWAVファイルの保存先を選択',
+      defaultName: defaultFileName,
+      filterName: 'WAV Audio File',
+      extensions: ['wav'],
+    });
+
+    if (!savePath) return;
+
+    setIsMerging(true);
+    try {
+      const res = await fetch('http://127.0.0.1:50021/api/merge_wavs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          paths: selectedPaths,
+          output_path: savePath,
+          silence_ms: 150,
+        }),
+      });
+
+      const data = await res.json();
+      if (data.status === 'success') {
+        alert(`選択した ${selectedPaths.length} 件の音声を結合・保存しました！\n保存先: ${data.output_path}`);
+      } else {
+        alert(`結合エラー: ${data.error || '不明なエラーが発生しました'}`);
+      }
+    } catch (err: any) {
+      alert(`通信エラー: ${err.message || err}`);
+    } finally {
+      setIsMerging(false);
     }
   };
 
@@ -51,6 +223,11 @@ export const VoiceDesignView: React.FC<VoiceDesignViewProps> = ({ onGenerate, is
   const handleRemoveSegment = (id: string) => {
     if (segments.length <= 1) return;
     setSegments((prev) => prev.filter((s) => s.id !== id));
+    setSelectedSegmentIds((prev) => {
+      const next = new Set(prev);
+      next.delete(id);
+      return next;
+    });
   };
 
   const handleUpdateSegment = (id: string, text: string) => {
@@ -189,6 +366,7 @@ export const VoiceDesignView: React.FC<VoiceDesignViewProps> = ({ onGenerate, is
           s.id === segId ? { ...s, status: 'done', outputPath: candidates[0].path } : s
         )
       );
+      setSelectedSegmentIds((prev) => new Set([...prev, segId]));
     } else {
       setSegments((prev) =>
         prev.map((s) => (s.id === segId ? { ...s, status: 'error' } : s))
@@ -248,25 +426,189 @@ export const VoiceDesignView: React.FC<VoiceDesignViewProps> = ({ onGenerate, is
           </button>
         </div>
 
+        {/* セグメントが2個以上ある時の操作ツールバー（選択、全再生、結合保存） */}
+        {segments.length >= 2 && (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              padding: '8px 12px',
+              background: 'var(--color-obsidian)',
+              border: '1px solid var(--color-graphite)',
+              borderRadius: 'var(--radius-inputs)',
+              marginBottom: '10px',
+              flexWrap: 'wrap',
+              gap: '8px',
+            }}
+          >
+            {/* 左側: 選択ステータス & 選択ボタン */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              <span style={{ fontSize: '11.5px', color: 'var(--color-fog)' }}>
+                選択: <strong style={{ color: segments.filter((s) => selectedSegmentIds.has(s.id) && s.outputPath).length > 0 ? 'var(--color-acid-lime)' : 'var(--color-mist)' }}>{segments.filter((s) => selectedSegmentIds.has(s.id) && s.outputPath).length}</strong> / {segments.filter((s) => s.outputPath).length} 件 (生成済み)
+              </span>
+              <button
+                type="button"
+                className="btn-secondary"
+                style={{ fontSize: '11px', padding: '3px 8px' }}
+                onClick={handleSelectAll}
+                disabled={segments.filter((s) => s.outputPath).length === 0}
+                title="生成済みのセグメントをすべて選択"
+              >
+                <CheckSquare size={12} />
+                <span>すべて選択</span>
+              </button>
+              <button
+                type="button"
+                className="btn-secondary"
+                style={{ fontSize: '11px', padding: '3px 8px' }}
+                onClick={handleDeselectAll}
+                disabled={segments.filter((s) => selectedSegmentIds.has(s.id) && s.outputPath).length === 0}
+                title="選択を解除"
+              >
+                <Square size={12} />
+                <span>選択解除</span>
+              </button>
+            </div>
+
+            {/* 右側: 順番に再生 & 1つのWAVとして保存 */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn-secondary"
+                style={{
+                  fontSize: '11.5px',
+                  padding: '4px 10px',
+                  borderColor: isPlayingAll ? 'var(--color-acid-lime)' : 'var(--color-graphite)',
+                  color: isPlayingAll ? 'var(--color-acid-lime)' : 'var(--color-mist)',
+                }}
+                onClick={isPlayingAll ? handleStopAll : handlePlayAll}
+                disabled={segments.filter((s) => s.outputPath).length === 0}
+                title={isPlayingAll ? '連続再生を停止' : '生成済みのセグメントを上から順番に再生'}
+              >
+                {isPlayingAll ? (
+                  <>
+                    <Square size={12} style={{ fill: 'currentColor' }} />
+                    <span>再生を停止</span>
+                  </>
+                ) : (
+                  <>
+                    <Play size={12} style={{ fill: 'currentColor' }} />
+                    <span>順番に再生 ({segments.filter((s) => s.outputPath).length} 件)</span>
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                className="btn-primary"
+                style={{
+                  fontSize: '11.5px',
+                  padding: '4px 12px',
+                }}
+                onClick={handleExportMergedWav}
+                disabled={segments.filter((s) => selectedSegmentIds.has(s.id) && s.outputPath).length === 0 || isMerging}
+                title="選択したセグメントの音声を結合して1つのWAVファイルとして保存"
+              >
+                <Download size={13} />
+                <span>{isMerging ? '結合保存中...' : `1つのWAVとして保存 (${segments.filter((s) => selectedSegmentIds.has(s.id) && s.outputPath).length} 件)`}</span>
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Segment Cards List */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-          {segments.map((seg, idx) => (
-            <div
-              key={seg.id}
-              style={{
-                background: 'var(--color-obsidian)',
-                border: '1px solid var(--color-graphite)',
-                borderRadius: 'var(--radius-inputs)',
-                padding: '12px',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '8px',
-              }}
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ fontWeight: 510, fontSize: '12px', color: 'var(--color-fog)', fontFamily: 'var(--font-mono)' }}>
-                  SEG #{idx + 1}
-                </span>
+          {segments.map((seg, idx) => {
+            const isCurrentPlaying = currentPlayingSegmentId === seg.id;
+            const isSelected = selectedSegmentIds.has(seg.id);
+
+            return (
+              <div
+                key={seg.id}
+                id={`vd-seg-${seg.id}`}
+                style={{
+                  background: isCurrentPlaying
+                    ? 'rgba(228, 242, 34, 0.05)'
+                    : isSelected
+                    ? 'rgba(255, 255, 255, 0.03)'
+                    : 'var(--color-obsidian)',
+                  border: isCurrentPlaying
+                    ? '1px solid var(--color-acid-lime)'
+                    : isSelected
+                    ? '1px solid var(--color-smoke)'
+                    : '1px solid var(--color-graphite)',
+                  boxShadow: isCurrentPlaying
+                    ? '0 0 14px rgba(228, 242, 34, 0.25)'
+                    : 'none',
+                  borderRadius: 'var(--radius-inputs)',
+                  padding: '12px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '8px',
+                  transition: 'all var(--transition-fast)',
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    {/* 選択チェックボックス (2個以上のとき表示) */}
+                    {segments.length >= 2 && (
+                      <label
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          cursor: seg.outputPath ? 'pointer' : 'not-allowed',
+                          opacity: seg.outputPath ? 1 : 0.4,
+                        }}
+                        title={seg.outputPath ? '結合保存の対象に選択' : '未生成の行は選択できません'}
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={isSelected}
+                          disabled={!seg.outputPath}
+                          onChange={() => handleToggleSelect(seg.id)}
+                          style={{
+                            width: '15px',
+                            height: '15px',
+                            accentColor: 'var(--color-acid-lime)',
+                            cursor: seg.outputPath ? 'pointer' : 'not-allowed',
+                          }}
+                        />
+                      </label>
+                    )}
+
+                    <span
+                      style={{
+                        fontWeight: 510,
+                        fontSize: '12px',
+                        color: isCurrentPlaying ? 'var(--color-acid-lime)' : 'var(--color-fog)',
+                        fontFamily: 'var(--font-mono)',
+                      }}
+                    >
+                      行 #{idx + 1}
+                    </span>
+
+                    {isCurrentPlaying && (
+                      <span
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '4px',
+                          padding: '2px 6px',
+                          borderRadius: 'var(--radius-badges)',
+                          background: 'rgba(228, 242, 34, 0.15)',
+                          color: 'var(--color-acid-lime)',
+                          fontSize: '10.5px',
+                          fontWeight: 600,
+                          animation: 'pulse 1.5s infinite',
+                        }}
+                      >
+                        <Volume2 size={12} />
+                        <span>再生中</span>
+                      </span>
+                    )}
+                  </div>
 
                 <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
                   <button
@@ -347,7 +689,8 @@ export const VoiceDesignView: React.FC<VoiceDesignViewProps> = ({ onGenerate, is
                 </button>
               </div>
             </div>
-          ))}
+          );
+        })}
         </div>
       </div>
 

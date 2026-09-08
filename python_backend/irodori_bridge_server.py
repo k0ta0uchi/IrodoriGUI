@@ -852,6 +852,13 @@ class IrodoriBridgeHandler(BaseHTTPRequestHandler):
                 DEBUG_LOGS_ENABLED = bool(req_json["debug_logs"])
 
             self.handle_generate(req_json)
+        elif path == "/api/merge_wavs":
+            try:
+                req_json = json.loads(raw_data.decode("utf-8"))
+            except Exception as e:
+                self._send_json(400, {"error": f"Invalid JSON: {e}"})
+                return
+            self.handle_merge_wavs(req_json)
         elif path in ("/api/purge_vram", "/api/clean_memory"):
             purge_gpu_memory()
             stats = get_system_stats()
@@ -868,6 +875,46 @@ class IrodoriBridgeHandler(BaseHTTPRequestHandler):
             if DEBUG_LOGS_ENABLED:
                 print(f"[DEBUG UNHANDLED POST] 404 Not Found for path: {self.path}", flush=True)
             self._send_json(404, {"error": f"Path not found: {self.path}"})
+
+    def handle_merge_wavs(self, req_json: dict[str, Any]) -> None:
+        try:
+            paths = req_json.get("paths", [])
+            out_path = req_json.get("output_path")
+            silence_ms = int(req_json.get("silence_ms", 150))
+
+            valid_paths = [p for p in paths if os.path.exists(p)]
+            if not valid_paths:
+                self._send_json(400, {"status": "error", "error": "結合対象の音声ファイルが存在しません"})
+                return
+
+            if not out_path or not str(out_path).strip():
+                timestamp_str = time.strftime("%Y%m%d_%H%M%S")
+                out_path = str(OUTPUT_DIR / f"merged_{timestamp_str}.wav")
+
+            os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+
+            with wave.open(valid_paths[0], "rb") as first_w:
+                params = first_w.getparams()
+                sample_rate = params.framerate
+                sample_width = params.sampwidth
+                n_channels = params.nchannels
+
+            silence_frames = int(sample_rate * (silence_ms / 1000.0))
+            silence_data = b"\x00" * (silence_frames * sample_width * n_channels)
+
+            with wave.open(out_path, "wb") as out_w:
+                out_w.setparams(params)
+                for idx, p in enumerate(valid_paths):
+                    with wave.open(p, "rb") as w:
+                        frames = w.readframes(w.getnframes())
+                        out_w.writeframes(frames)
+                        if idx < len(valid_paths) - 1 and silence_ms > 0:
+                            out_w.writeframes(silence_data)
+
+            self._send_json(200, {"status": "success", "output_path": str(Path(out_path).resolve())})
+        except Exception as e:
+            traceback.print_exc()
+            self._send_json(500, {"status": "error", "error": str(e)})
 
     def handle_voicevox_synthesis(self, speaker_id: int, text: str, query_json: dict[str, Any]) -> None:
         try:
