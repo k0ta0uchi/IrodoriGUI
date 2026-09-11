@@ -1,11 +1,73 @@
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter};
 
 static GLOBAL_PYTHON_PID: AtomicU32 = AtomicU32::new(0);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BackendLogEntry {
+    pub id: String,
+    pub timestamp: String,
+    pub level: String, // "info" | "warn" | "error" | "debug"
+    pub message: String,
+}
+
+static LOG_COUNTER: AtomicU64 = AtomicU64::new(1);
+static LOG_BUFFER: parking_lot::Mutex<Vec<BackendLogEntry>> = parking_lot::Mutex::new(Vec::new());
+
+fn current_time_str() -> String {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+    let jst = now + 9 * 3600;
+    let secs = jst % 60;
+    let mins = (jst / 60) % 60;
+    let hours = (jst / 3600) % 24;
+    format!("{:02}:{:02}:{:02}", hours, mins, secs)
+}
+
+pub fn classify_log_level(line: &str) -> &'static str {
+    let lower = line.to_lowercase();
+    if lower.contains("error") || lower.contains("exception") || lower.contains("traceback") || lower.contains("fatal") || lower.contains("failed") {
+        "error"
+    } else if lower.contains("warn") || lower.contains("warning") {
+        "warn"
+    } else if lower.contains("debug") || lower.contains("[debug") {
+        "debug"
+    } else {
+        "info"
+    }
+}
+
+pub fn add_backend_log(level: &str, message: &str, app_handle: Option<&AppHandle>) {
+    let seq = LOG_COUNTER.fetch_add(1, Ordering::SeqCst);
+    let entry = BackendLogEntry {
+        id: format!("log_{}_{}", seq, SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis()),
+        timestamp: current_time_str(),
+        level: level.to_string(),
+        message: message.to_string(),
+    };
+
+    {
+        let mut buf = LOG_BUFFER.lock();
+        if buf.len() >= 2000 {
+            buf.remove(0);
+        }
+        buf.push(entry.clone());
+    }
+
+    if let Some(app) = app_handle {
+        let _ = app.emit("backend-log", entry);
+    }
+}
+
+pub fn get_buffered_logs() -> Vec<BackendLogEntry> {
+    LOG_BUFFER.lock().clone()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
@@ -123,6 +185,7 @@ pub struct PythonServerState {
     pub port: u16,
     pub config: Arc<Mutex<AppConfig>>,
     config_path: PathBuf,
+    pub app_handle: Arc<Mutex<Option<AppHandle>>>,
 }
 
 impl PythonServerState {
@@ -149,6 +212,13 @@ impl PythonServerState {
             port,
             config: Arc::new(Mutex::new(config)),
             config_path,
+            app_handle: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    pub fn set_app_handle(&self, handle: AppHandle) {
+        if let Ok(mut h) = self.app_handle.lock() {
+            *h = Some(handle);
         }
     }
 
@@ -251,8 +321,16 @@ impl PythonServerState {
             app_root.display()
         );
 
+        let app_handle_for_init = self.app_handle.lock().ok().and_then(|h| h.clone());
+        add_backend_log(
+            "info",
+            &format!("Python サーバーを起動中: {} (root: {})", python_exe.display(), current_config.irodori_tts_root),
+            app_handle_for_init.as_ref()
+        );
+
         let mut cmd = Command::new(&python_exe);
         cmd.current_dir(&app_root)
+            .arg("-u") // Unbuffered stdout/stderr
             .arg(&script_to_use)
             .arg("--port")
             .arg(&port_str)
@@ -265,25 +343,66 @@ impl PythonServerState {
             .arg("auto")
             .arg("--codec-precision")
             .arg("bf16")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .env("IRODORI_TTS_ROOT", &current_config.irodori_tts_root)
             .env("PYTHONIOENCODING", "utf-8")
+            .env("PYTHONUNBUFFERED", "1")
             .env("PYTHONPATH", format!("{};{}", app_root.join("python_backend").display(), current_config.irodori_tts_root));
 
-        let child_proc = cmd.spawn().map_err(|e| {
-            format!(
+        let mut child_proc = cmd.spawn().map_err(|e| {
+            let msg = format!(
                 "Failed to spawn Python process ({}) with script {}: {}",
                 python_exe.display(),
                 script_to_use.display(),
                 e
-            )
+            );
+            add_backend_log("error", &msg, None);
+            msg
         })?;
 
         let pid = child_proc.id();
         GLOBAL_PYTHON_PID.store(pid, Ordering::SeqCst);
 
+        // Capture stdout
+        if let Some(stdout) = child_proc.stdout.take() {
+            let app_handle_lock = self.app_handle.clone();
+            std::thread::spawn(move || {
+                let reader = BufReader::new(stdout);
+                for line in reader.lines() {
+                    if let Ok(l) = line {
+                        if !l.trim().is_empty() {
+                            let level = classify_log_level(&l);
+                            let app_opt = app_handle_lock.lock().ok().and_then(|h| h.clone());
+                            add_backend_log(level, &l, app_opt.as_ref());
+                        }
+                    }
+                }
+            });
+        }
+
+        // Capture stderr
+        if let Some(stderr) = child_proc.stderr.take() {
+            let app_handle_lock = self.app_handle.clone();
+            std::thread::spawn(move || {
+                let reader = BufReader::new(stderr);
+                for line in reader.lines() {
+                    if let Ok(l) = line {
+                        if !l.trim().is_empty() {
+                            let level = classify_log_level(&l);
+                            let app_opt = app_handle_lock.lock().ok().and_then(|h| h.clone());
+                            add_backend_log(level, &l, app_opt.as_ref());
+                        }
+                    }
+                }
+            });
+        }
+
         let mut lock = self.child.lock().unwrap();
         *lock = Some(child_proc);
-        println!("[Rust] Python bridge server process (PID {}) spawned successfully.", pid);
+        let msg = format!("[Rust] Python bridge server process (PID {}) spawned successfully.", pid);
+        println!("{}", msg);
+        add_backend_log("info", &msg, self.app_handle.lock().ok().and_then(|h| h.clone()).as_ref());
         Ok(())
     }
 

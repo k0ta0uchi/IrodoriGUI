@@ -528,3 +528,9 @@ pub async fn batch_copy_files(
     Ok(count)
 }
 
+#[tauri::command]
+pub async fn get_backend_logs() -> Result<Vec<crate::python_manager::BackendLogEntry>, String> {
+    Ok(crate::python_manager::get_buffered_logs())
+}
+
+

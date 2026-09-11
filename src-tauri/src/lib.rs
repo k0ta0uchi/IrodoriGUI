@@ -45,8 +45,11 @@ pub fn run() {
             commands::toggle_generation_favorite,
             commands::show_in_folder,
             commands::batch_copy_files,
+            commands::get_backend_logs,
         ])
-        .setup(|_app| {
+        .setup(|app| {
+            let state = app.state::<PythonServerState>();
+            state.set_app_handle(app.handle().clone());
             println!("[Tauri App] Setup complete.");
             Ok(())
         })
