@@ -669,3 +669,9 @@ audio {
   color: var(--color-paper) !important;
 }
 
+/* Prompt History Item */
+.prompt-history-item:hover {
+  background-color: rgba(255, 255, 255, 0.06) !important;
+}
+
+
