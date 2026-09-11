@@ -22,6 +22,9 @@ import {
   Layers,
   ShieldCheck,
   Flame,
+  Bot,
+  Copy,
+  Check,
 } from 'lucide-react';
 import { GenerationParams, ServerStatus } from '../types';
 import { invoke } from '@tauri-apps/api/core';
@@ -88,6 +91,62 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [outputDir, setOutputDir] = useState<string>(() => {
     return localStorage.getItem('irodori_gui_output_dir') || '';
   });
+  const [mcpCopied, setMcpCopied] = useState<string | null>(null);
+
+  const handleCopyMcpConfig = (clientType: 'claude' | 'cursor' | 'antigravity') => {
+    // Determine path to mcp_server.py
+    const serverPath = 'C:\\\\Workspace\\\\IrodoriGUI\\\\python_backend\\\\mcp_server.py';
+    let configStr = '';
+
+    if (clientType === 'claude') {
+      configStr = JSON.stringify(
+        {
+          mcpServers: {
+            'irodori-tts': {
+              command: 'python',
+              args: [serverPath],
+              env: {
+                PYTHONIOENCODING: 'utf-8',
+              },
+            },
+          },
+        },
+        null,
+        2
+      );
+    } else if (clientType === 'cursor') {
+      configStr = JSON.stringify(
+        {
+          name: 'irodori-tts',
+          type: 'stdio',
+          command: 'python',
+          args: [serverPath],
+        },
+        null,
+        2
+      );
+    } else {
+      // antigravity / cline / generic
+      configStr = JSON.stringify(
+        {
+          'irodori-tts': {
+            command: 'python',
+            args: [serverPath],
+            env: {
+              PYTHONIOENCODING: 'utf-8',
+            },
+          },
+        },
+        null,
+        2
+      );
+    }
+
+    navigator.clipboard.writeText(configStr).then(() => {
+      setMcpCopied(clientType);
+      setTimeout(() => setMcpCopied(null), 2500);
+    });
+  };
 
   useEffect(() => {
     invoke<string>('get_irodori_root')
@@ -445,6 +504,114 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </select>
         </div>
       </div>
+
+      {/* ========================================================= */}
+      {/* 1.5. MCP (Model Context Protocol) 外部AIエージェント連携 */}
+      {/* ========================================================= */}
+      <div
+        style={{
+          background: 'linear-gradient(135deg, rgba(179, 136, 255, 0.06) 0%, rgba(0, 245, 212, 0.03) 100%)',
+          border: '1px solid rgba(179, 136, 255, 0.25)',
+          borderRadius: 'var(--radius-inputs)',
+          padding: '14px',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: '10px',
+        }}
+      >
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <Bot size={18} style={{ color: 'var(--color-lavender)' }} />
+            <span style={{ fontSize: '13px', fontWeight: 600, color: 'var(--color-paper)' }}>
+              MCP (Model Context Protocol) 外部AIエージェント連携
+            </span>
+            <span className="badge badge-purple" style={{ fontSize: '10.5px' }}>
+              標準搭載 (Zero Config)
+            </span>
+          </div>
+          <span style={{ fontSize: '11px', color: 'var(--color-fog)' }}>
+            stdio JSON-RPC 2.0 準拠 / 全15ツール搭載
+          </span>
+        </div>
+
+        <div style={{ fontSize: '11.5px', color: 'var(--color-mist)', lineHeight: '1.5' }}>
+          Claude Desktop、Antigravity、Cursor、Cline 等のAIエージェントから Irodori-TTS の全機能を自律操作できます。
+          ワンクリックで接続設定JSONをクリップボードにコピーして設定ファイルに貼り付けてください。
+        </div>
+
+        {/* コピーボタン群 */}
+        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className="btn-secondary"
+            style={{
+              fontSize: '11.5px',
+              padding: '6px 12px',
+              borderColor: mcpCopied === 'claude' ? 'var(--color-acid-lime)' : 'var(--color-lavender)',
+              color: mcpCopied === 'claude' ? 'var(--color-acid-lime)' : 'var(--color-paper)',
+              background: mcpCopied === 'claude' ? 'rgba(228, 242, 34, 0.1)' : 'var(--color-obsidian)',
+            }}
+            onClick={() => handleCopyMcpConfig('claude')}
+          >
+            {mcpCopied === 'claude' ? <Check size={13} /> : <Copy size={13} />}
+            <span>{mcpCopied === 'claude' ? '✓ Claude用JSONをコピーしました！' : 'Claude Desktop 設定をコピー'}</span>
+          </button>
+
+          <button
+            type="button"
+            className="btn-secondary"
+            style={{
+              fontSize: '11.5px',
+              padding: '6px 12px',
+              borderColor: mcpCopied === 'cursor' ? 'var(--color-acid-lime)' : 'var(--color-signal-teal)',
+              color: mcpCopied === 'cursor' ? 'var(--color-acid-lime)' : 'var(--color-paper)',
+              background: mcpCopied === 'cursor' ? 'rgba(228, 242, 34, 0.1)' : 'var(--color-obsidian)',
+            }}
+            onClick={() => handleCopyMcpConfig('cursor')}
+          >
+            {mcpCopied === 'cursor' ? <Check size={13} /> : <Copy size={13} />}
+            <span>{mcpCopied === 'cursor' ? '✓ Cursor用JSONをコピーしました！' : 'Cursor 設定をコピー'}</span>
+          </button>
+
+          <button
+            type="button"
+            className="btn-secondary"
+            style={{
+              fontSize: '11.5px',
+              padding: '6px 12px',
+              borderColor: mcpCopied === 'antigravity' ? 'var(--color-acid-lime)' : 'var(--color-graphite)',
+              color: mcpCopied === 'antigravity' ? 'var(--color-acid-lime)' : 'var(--color-paper)',
+              background: mcpCopied === 'antigravity' ? 'rgba(228, 242, 34, 0.1)' : 'var(--color-obsidian)',
+            }}
+            onClick={() => handleCopyMcpConfig('antigravity')}
+          >
+            {mcpCopied === 'antigravity' ? <Check size={13} /> : <Copy size={13} />}
+            <span>{mcpCopied === 'antigravity' ? '✓ Antigravity用JSONをコピーしました！' : 'Antigravity / Cline 設定をコピー'}</span>
+          </button>
+        </div>
+
+        {/* ツール一覧バッジ */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', paddingTop: '4px' }}>
+          <span style={{ fontSize: '10.5px', color: 'var(--color-fog)' }}>連携可能ツール:</span>
+          {['generate_speech (音声合成)', 'list_characters (話者取得)', 'trim_audio (トリミング)', 'merge_audios (音声結合)', 'normalize_audio (音量均一化)', 'split_text (台本分割)', 'get_system_logs (ログ取得)'].map((tool) => (
+            <span
+              key={tool}
+              style={{
+                fontSize: '10px',
+                padding: '2px 7px',
+                borderRadius: '4px',
+                background: 'rgba(255, 255, 255, 0.05)',
+                color: 'var(--color-mist)',
+                border: '1px solid rgba(255, 255, 255, 0.08)',
+              }}
+            >
+              {tool}
+            </span>
+          ))}
+          <span style={{ fontSize: '10px', color: 'var(--color-fog)' }}>+ 他8ツール</span>
+        </div>
+      </div>
+
 
       {/* ========================================================= */}
       {/* 2. 推論パフォーマンス & 音質 プリセット (ワンクリック適用) */}
