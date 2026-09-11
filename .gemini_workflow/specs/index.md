@@ -15,6 +15,7 @@
 | [05_history_and_audio_workbench.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/05_history_and_audio_workbench.md) | **生成履歴・音声編集ワークベンチ仕様** | 波形ビジュアライザ、A/B比較、一括エクスポート、結合、波形トリミング、設定復元、テイクスタック |
 | [06_docked_system_log.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/06_docked_system_log.md) | **ドッキング型システムログトレイ仕様** | 常駐下部ドック、ドラッグリサイズ、リアルタイムストリーミング、自動レベル色分け、検索・コピー・保存 |
 | [07_prompt_history.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/07_prompt_history.md) | **指示プロンプト履歴管理仕様** | 声質・演技プロンプトの自動保存、ドロップダウン復元、手動保存、個別削除、上限管理 |
+| [08_mcp_server_specification.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/08_mcp_server_specification.md) | **MCP サーバー標準搭載仕様** | AIエージェント（Claude, Antigravity等）向け全機能操作MCP、stdio JSON-RPC、設定ガイド |
 
 ---
 
