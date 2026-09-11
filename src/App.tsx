@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { Header } from './components/Header';
 import { Sidebar } from './components/Sidebar';
 import { TTSView } from './views/TTSView';
@@ -7,7 +8,7 @@ import { VoiceDesignView } from './views/VoiceDesignView';
 import { CharactersView } from './views/CharactersView';
 import { SettingsView } from './views/SettingsView';
 import { HistoryView } from './views/HistoryView';
-import { LogsView } from './views/LogsView';
+import { DockedLogTray } from './components/DockedLogTray';
 import { AudioPlayer } from './components/AudioPlayer';
 import { TutorialModal } from './components/TutorialModal';
 import { IntegrationGuideModal } from './components/IntegrationGuideModal';
@@ -239,6 +240,40 @@ export const App: React.FC = () => {
     setLogs((prev) => [...prev, newLog]);
   };
 
+  // Load initial buffered backend logs and subscribe to realtime streaming logs from Python backend
+  useEffect(() => {
+    let isMounted = true;
+
+    // Fetch initial log ring-buffer from Tauri backend
+    invoke<LogMessage[]>('get_backend_logs')
+      .then((initialLogs) => {
+        if (isMounted && initialLogs && initialLogs.length > 0) {
+          setLogs((prev) => {
+            const existingIds = new Set(prev.map((l) => l.id));
+            const uniqueInitial = initialLogs.filter((l) => !existingIds.has(l.id));
+            return [...uniqueInitial, ...prev];
+          });
+        }
+      })
+      .catch((e) => console.warn('Failed to get initial backend logs:', e));
+
+    // Listen to real-time logs streamed from Python stdout/stderr
+    const unlistenPromise = listen<LogMessage>('backend-log', (event) => {
+      if (isMounted && event.payload) {
+        setLogs((prev) => {
+          // Avoid duplicate logs if any
+          if (prev.some((l) => l.id === event.payload.id)) return prev;
+          return [...prev, event.payload];
+        });
+      }
+    });
+
+    return () => {
+      isMounted = false;
+      unlistenPromise.then((unlisten) => unlisten()).catch(() => {});
+    };
+  }, []);
+
   // Poll server status
   useEffect(() => {
     addLog('Tauri アプリを起動しました。Python エンジンを接続中...');
@@ -452,10 +487,6 @@ export const App: React.FC = () => {
             />
           </div>
 
-          <div style={{ display: activeTab === 'logs' ? 'block' : 'none' }}>
-            <LogsView logs={logs} onClearLogs={() => setLogs([])} />
-          </div>
-
           {/* 最新の生成結果プレビュー */}
           {latestCandidates.length > 0 && activeTab !== 'history' && (
             <div className="glass-panel" style={{ marginTop: '10px' }}>
@@ -566,6 +597,9 @@ export const App: React.FC = () => {
         onClose={() => setShowIntegrationGuideModal(false)}
         isRunning={serverStatus.is_running}
       />
+
+      {/* 画面下部ドッキング型システムログトレイ (常駐・ドラッグリサイズ・検索・色分け・自動追従) */}
+      <DockedLogTray logs={logs} onClearLogs={() => setLogs([])} />
     </div>
   );
 };

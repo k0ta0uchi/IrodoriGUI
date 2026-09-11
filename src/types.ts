@@ -113,7 +113,7 @@ export interface ServerStatus {
 export interface LogMessage {
   id: string;
   timestamp: string;
-  level: 'info' | 'warn' | 'error' | 'success';
+  level: 'info' | 'warn' | 'error' | 'success' | 'debug';
   message: string;
 }
 

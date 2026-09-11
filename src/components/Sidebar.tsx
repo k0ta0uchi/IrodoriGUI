@@ -1,5 +1,5 @@
 import React from 'react';
-import { Mic, Sparkles, Settings, History, Terminal, Users } from 'lucide-react';
+import { Mic, Sparkles, Settings, History, Users } from 'lucide-react';
 import { SystemMonitor } from './SystemMonitor';
 
 interface SidebarProps {
@@ -15,7 +15,6 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeTab, setActiveTab, serve
     { id: 'characters', label: 'キャラクター管理', icon: Users },
     { id: 'history', label: '生成履歴', icon: History },
     { id: 'settings', label: '環境設定', icon: Settings },
-    { id: 'logs', label: 'システムログ', icon: Terminal },
   ];
 
   return (
