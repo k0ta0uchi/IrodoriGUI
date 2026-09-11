@@ -13,6 +13,7 @@
 | [03_ui_navigation_and_copywriting.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/03_ui_navigation_and_copywriting.md) | **ナビゲーション & 文言シンプル化仕様** | サイドバー名称刷新、各画面のUI文言整理、専門用語の平易化、UIレイアウト見直し |
 | [04_settings_and_parameters.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/04_settings_and_parameters.md) | **設定画面 & パラメータ構造仕様** | 基本設定と詳細設定（アコーディオン）の分離、モデルクイック切替、プリセット管理 |
 | [05_history_and_audio_workbench.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/05_history_and_audio_workbench.md) | **生成履歴・音声編集ワークベンチ仕様** | 波形ビジュアライザ、A/B比較、一括エクスポート、結合、波形トリミング、設定復元、テイクスタック |
+| [06_docked_system_log.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/06_docked_system_log.md) | **ドッキング型システムログトレイ仕様** | 常駐下部ドック、ドラッグリサイズ、リアルタイムストリーミング、自動レベル色分け、検索・コピー・保存 |
 
 ---
 
