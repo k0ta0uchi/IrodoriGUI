@@ -1,0 +1,36 @@
+# IrodoriGUI 配布版リファクタリング仕様書一覧 (Index)
+
+本ディレクトリ（`.gemini_workflow/specs/`）は、**IrodoriGUI（Irodori-TTS Studio）の一般配布に向けた各種機能・UI・設定・文言の包括的仕様書**を管理します。
+
+---
+
+## 📑 仕様書ドキュメント構成
+
+| ファイル | タイトル | 主な内容 |
+|---|---|---|
+| [01_distribution_and_environment.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/01_distribution_and_environment.md) | **配布環境 & ポータビリティ仕様** | パスハードコードの排除、実行フォルダ相対自動検出、環境設定ガイダンス、フォールバック機構 |
+| [02_tutorial_and_guides.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/02_tutorial_and_guides.md) | **チュートリアル & 外部連携ガイド仕様** | ステップ別初回ガイドツアー（モーダル/スライド）、VOICEVOX互換（YMM4・わんコメ）クイックガイド |
+| [03_ui_navigation_and_copywriting.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/03_ui_navigation_and_copywriting.md) | **ナビゲーション & 文言シンプル化仕様** | サイドバー名称刷新、各画面のUI文言整理、専門用語の平易化、UIレイアウト見直し |
+| [04_settings_and_parameters.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/04_settings_and_parameters.md) | **設定画面 & パラメータ構造仕様** | 基本設定と詳細設定（アコーディオン）の分離、モデルクイック切替、プリセット管理 |
+| [05_history_and_audio_workbench.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/05_history_and_audio_workbench.md) | **生成履歴・音声編集ワークベンチ仕様** | 波形ビジュアライザ、A/B比較、一括エクスポート、結合、波形トリミング、設定復元、テイクスタック |
+
+---
+
+## 🎨 デザイン規範 (Design Aesthetics: Midnight Precision Instrument)
+
+すべてのUIコンポーネントは `DESIGN.md` の Linear Style デザイン原則に厳格に準拠します：
+
+- **カラーパレット階層**:
+  - `Void` (`#08090a`): 最背面キャンバス
+  - `Carbon` (`#0f1011`): サイドバー、ベースコンテナ
+  - `Obsidian` (`#161718`): カード、入力サーフェス、パネル
+  - `Graphite` (`#23252a`): 精密境界線（1px Hairline）
+  - `Acid Lime` (`#e4f222`): メインCTA、音声合成実行、重要なフォーカス
+  - `Signal Teal` (`#00f5d4`): アニメモデル、セカンダリアクセント
+  - `Paper` (`#ffffff`): ヘッドライン、高コントラスト文字
+  - `Mist` (`#d0d6e0`): メイン本文、通常テキスト
+  - `Fog` (`#8a8f98`): サブテキスト、ラベル
+- **タイポグラフィ**:
+  - システムフォント（Inter, Segoe UI）、モノスペースフォント（JetBrains Mono）による計器感
+- **インタラクション**:
+  - 120ms〜200ms のマイクロアニメーション、ホバーフィードバック、プレースホルダー画像の禁止
