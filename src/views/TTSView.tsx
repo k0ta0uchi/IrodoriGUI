@@ -236,6 +236,9 @@ export const TTSView: React.FC<TTSViewProps> = ({
   const [loraAdapter, setLoraAdapter] = useState<string>('');
   const [noRef, setNoRef] = useState<boolean>(false);
   const [showEmoji, setShowEmoji] = useState<boolean>(true);
+  const [autoPreview, setAutoPreview] = useState<boolean>(() => {
+    return localStorage.getItem('irodori_auto_preview') === 'true';
+  });
 
   // Character selection auto-populates reference wavs, embed, lora, and acting prompt
   const handleSelectCharacter = (charId: string) => {
@@ -626,12 +629,26 @@ export const TTSView: React.FC<TTSViewProps> = ({
     });
 
     if (candidates && candidates.length > 0) {
+      const generatedAudioPath = candidates[0].path;
       setSegments((prev) =>
         prev.map((s) =>
-          s.id === segId ? { ...s, status: 'done', outputPath: candidates[0].path } : s
+          s.id === segId ? { ...s, status: 'done', outputPath: generatedAudioPath } : s
         )
       );
       setSelectedSegmentIds((prev) => new Set([...prev, segId]));
+
+      // 自動プレビュー再生
+      if (autoPreview) {
+        try {
+          const audioUrl = `http://127.0.0.1:50021/api/file?path=${encodeURIComponent(generatedAudioPath)}`;
+          const previewAudio = new Audio(audioUrl);
+          previewAudio.play().catch((err) => {
+            console.warn('Auto preview playback prevented:', err);
+          });
+        } catch (err) {
+          console.warn('Auto preview error:', err);
+        }
+      }
     } else {
       setSegments((prev) =>
         prev.map((s) => (s.id === segId ? { ...s, status: 'error' } : s))
@@ -1046,7 +1063,35 @@ export const TTSView: React.FC<TTSViewProps> = ({
             <Layers size={15} style={{ color: 'var(--color-fog)' }} />
             読み上げテキスト ({segments.length} 行 / 計 {totalCharacters} 文字 / 推定 {totalEstimatedSeconds} 秒)
           </span>
-          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+            <label
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '5px',
+                fontSize: '11.5px',
+                color: autoPreview ? 'var(--color-acid-lime)' : 'var(--color-mist)',
+                cursor: 'pointer',
+                userSelect: 'none',
+                padding: '3px 8px',
+                borderRadius: 'var(--radius-buttons)',
+                border: `1px solid ${autoPreview ? 'rgba(228, 242, 34, 0.4)' : 'var(--color-graphite)'}`,
+                background: autoPreview ? 'rgba(228, 242, 34, 0.08)' : 'transparent',
+              }}
+              title="生成が完了した瞬間に自動で音声をプレビュー再生します"
+            >
+              <input
+                type="checkbox"
+                checked={autoPreview}
+                onChange={(e) => {
+                  setAutoPreview(e.target.checked);
+                  localStorage.setItem('irodori_auto_preview', String(e.target.checked));
+                }}
+                style={{ accentColor: 'var(--color-acid-lime)', cursor: 'pointer' }}
+              />
+              <span>⚡ 自動再生</span>
+            </label>
+
             <button
               type="button"
               className="btn-secondary"
