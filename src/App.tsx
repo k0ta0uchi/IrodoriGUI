@@ -499,6 +499,9 @@ export const App: React.FC = () => {
             </div>
           )}
         </div>
+
+        {/* 画面下部ドッキング型システムログトレイ (常駐・ドラッグリサイズ・検索・色分け・自動追従) */}
+        <DockedLogTray logs={logs} onClearLogs={() => setLogs([])} />
       </div>
 
       {/* 初回起動時 Irodori-TTS ディレクトリ設定モーダル */}
@@ -597,9 +600,6 @@ export const App: React.FC = () => {
         onClose={() => setShowIntegrationGuideModal(false)}
         isRunning={serverStatus.is_running}
       />
-
-      {/* 画面下部ドッキング型システムログトレイ (常駐・ドラッグリサイズ・検索・色分け・自動追従) */}
-      <DockedLogTray logs={logs} onClearLogs={() => setLogs([])} />
     </div>
   );
 };

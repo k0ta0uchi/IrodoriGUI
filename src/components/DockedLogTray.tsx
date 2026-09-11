@@ -180,17 +180,15 @@ export const DockedLogTray: React.FC<DockedLogTrayProps> = ({ logs, onClearLogs 
   return (
     <div
       style={{
-        position: 'sticky',
-        bottom: 0,
-        left: 0,
-        right: 0,
-        zIndex: 9000,
+        position: 'relative',
+        width: '100%',
+        flexShrink: 0,
+        zIndex: 50,
         background: 'var(--color-obsidian)',
         borderTop: '1px solid var(--color-graphite)',
-        boxShadow: isExpanded ? '0 -8px 32px rgba(0, 0, 0, 0.75)' : 'none',
+        boxShadow: isExpanded ? '0 -8px 24px rgba(0, 0, 0, 0.6)' : 'none',
         display: 'flex',
         flexDirection: 'column',
-        transition: isDraggingRef.current ? 'none' : 'height 0.2s cubic-bezier(0.16, 1, 0.3, 1)',
       }}
     >
       {/* Drag Resize Handle (Visible only when expanded) */}
