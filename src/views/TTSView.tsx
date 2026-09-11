@@ -19,6 +19,7 @@ import {
 import { EmojiPalette } from '../components/EmojiPalette';
 import { DropZone } from '../components/DropZone';
 import { AudioPlayer } from '../components/AudioPlayer';
+import { QuickSettingsBar } from '../components/QuickSettingsBar';
 import { CandidateAudio, Character, GenerationParams, TextSegment } from '../types';
 import { openFileDialog, saveFileDialog } from '../utils/dialog';
 import { splitTextIntoSegments } from '../utils/textSplitter';
@@ -27,9 +28,19 @@ interface TTSViewProps {
   onGenerate: (params: Partial<GenerationParams>) => Promise<CandidateAudio[]>;
   isGenerating: boolean;
   characters: Character[];
+  params: GenerationParams;
+  setParams: React.Dispatch<React.SetStateAction<GenerationParams>>;
+  onNavigateToSettings?: () => void;
 }
 
-export const TTSView: React.FC<TTSViewProps> = ({ onGenerate, isGenerating, characters }) => {
+export const TTSView: React.FC<TTSViewProps> = ({
+  onGenerate,
+  isGenerating,
+  characters,
+  params,
+  setParams,
+  onNavigateToSettings,
+}) => {
   const [selectedCharId, setSelectedCharId] = useState<string>('');
   
   // Multi-segment state
@@ -450,6 +461,14 @@ export const TTSView: React.FC<TTSViewProps> = ({ onGenerate, isGenerating, char
           </select>
         </div>
       )}
+
+      {/* クイック音声調整バー (話速・話者類似度・ステップ数・シード等のインライン調整) */}
+      <QuickSettingsBar
+        params={params}
+        setParams={setParams}
+        showCaptionControl={false}
+        onNavigateToSettings={onNavigateToSettings}
+      />
 
       {/* Segments Header & Controls */}
       <div>

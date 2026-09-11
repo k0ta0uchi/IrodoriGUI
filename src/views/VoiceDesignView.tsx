@@ -17,6 +17,7 @@ import {
   Volume2,
 } from 'lucide-react';
 import { DropZone } from '../components/DropZone';
+import { QuickSettingsBar } from '../components/QuickSettingsBar';
 import { CandidateAudio, Character, GenerationParams, TextSegment } from '../types';
 import { openFileDialog, saveFileDialog } from '../utils/dialog';
 import { splitTextIntoSegments } from '../utils/textSplitter';
@@ -25,9 +26,19 @@ interface VoiceDesignViewProps {
   onGenerate: (params: Partial<GenerationParams>) => Promise<CandidateAudio[]>;
   isGenerating: boolean;
   characters: Character[];
+  params: GenerationParams;
+  setParams: React.Dispatch<React.SetStateAction<GenerationParams>>;
+  onNavigateToSettings?: () => void;
 }
 
-export const VoiceDesignView: React.FC<VoiceDesignViewProps> = ({ onGenerate, isGenerating, characters }) => {
+export const VoiceDesignView: React.FC<VoiceDesignViewProps> = ({
+  onGenerate,
+  isGenerating,
+  characters,
+  params,
+  setParams,
+  onNavigateToSettings,
+}) => {
   const [selectedCharId, setSelectedCharId] = useState<string>('');
   
   const [segments, setSegments] = useState<TextSegment[]>([
@@ -408,6 +419,14 @@ export const VoiceDesignView: React.FC<VoiceDesignViewProps> = ({ onGenerate, is
         </div>
       )}
 
+      {/* クイック音声調整バー (話速・話者類似度・ステップ数・演技プロンプト影響度のインライン調整) */}
+      <QuickSettingsBar
+        params={params}
+        setParams={setParams}
+        showCaptionControl={true}
+        onNavigateToSettings={onNavigateToSettings}
+      />
+
       {/* Segments Header & Controls */}
       <div>
         <div className="input-label" style={{ marginBottom: '10px' }}>
@@ -704,6 +723,22 @@ export const VoiceDesignView: React.FC<VoiceDesignViewProps> = ({ onGenerate, is
               type="button"
               className="btn-secondary"
               style={{ fontSize: '11px', padding: '2px 8px' }}
+              onClick={() => setCaption('低く落ち着いた大人の男性の声。低めのトーンで、深みのある穏やかな語り口。')}
+            >
+              低音男性（大人）
+            </button>
+            <button
+              type="button"
+              className="btn-secondary"
+              style={{ fontSize: '11px', padding: '2px 8px' }}
+              onClick={() => setCaption('クールで知的な若い男性の声。低めの落ち着いたトーンで、淡々と語りかける。')}
+            >
+              クール青年
+            </button>
+            <button
+              type="button"
+              className="btn-secondary"
+              style={{ fontSize: '11px', padding: '2px 8px' }}
               onClick={() => setCaption('落ち着いた大人の女性。少し微笑みながら、親しい友人に優しく語りかけるように話す。')}
             >
               落ち着いた女性
@@ -720,14 +755,6 @@ export const VoiceDesignView: React.FC<VoiceDesignViewProps> = ({ onGenerate, is
               type="button"
               className="btn-secondary"
               style={{ fontSize: '11px', padding: '2px 8px' }}
-              onClick={() => setCaption('クールで知的な若い男性の声。低めの落ち着いたトーンで、淡々と語りかける。')}
-            >
-              クールな青年
-            </button>
-            <button
-              type="button"
-              className="btn-secondary"
-              style={{ fontSize: '11px', padding: '2px 8px' }}
               onClick={() => setCaption('アナウンサーのように明瞭で聞き取りやすい、中立的で信頼感のあるナレーションのトーン。')}
             >
               ナレーション
@@ -739,8 +766,52 @@ export const VoiceDesignView: React.FC<VoiceDesignViewProps> = ({ onGenerate, is
           style={{ minHeight: '70px' }}
           value={caption}
           onChange={(e) => setCaption(e.target.value)}
-          placeholder="例: 落ち着いた大人の女性。少し微笑みながら、親しい友人に優しく語りかけるように話す。"
+          placeholder="例: 低く落ち着いた大人の男性の声。深みのあるトーンで、穏やかに語りかける。"
         />
+        {caption.trim().length > 0 && caption.trim().length <= 4 && (
+          <div
+            style={{
+              marginTop: '6px',
+              padding: '6px 10px',
+              background: 'rgba(56, 189, 248, 0.08)',
+              border: '1px solid rgba(56, 189, 248, 0.25)',
+              borderRadius: 'var(--radius-inputs)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '8px',
+              fontSize: '11.5px',
+              color: 'var(--color-fog)',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <Sparkles size={13} style={{ color: 'var(--color-acid-lime)', flexShrink: 0 }} />
+              <span>
+                単語1語（「{caption.trim()}」）より、<strong>「低く落ち着いた大人の男性の声」</strong>のようにトーンや話し方を文で書くと劇的に声質が変化します。
+              </span>
+            </div>
+            {caption.trim().includes('男') && (
+              <button
+                type="button"
+                className="btn-secondary"
+                style={{ fontSize: '10.5px', padding: '2px 8px', whiteSpace: 'nowrap', flexShrink: 0 }}
+                onClick={() => setCaption('低く落ち着いた大人の男性の声。低めのトーンで、深みのある穏やかな語り口。')}
+              >
+                おすすめ文に変換
+              </button>
+            )}
+            {caption.trim().includes('女') && (
+              <button
+                type="button"
+                className="btn-secondary"
+                style={{ fontSize: '10.5px', padding: '2px 8px', whiteSpace: 'nowrap', flexShrink: 0 }}
+                onClick={() => setCaption('落ち着いた大人の女性の声。優しく穏やかなトーンで話す。')}
+              >
+                おすすめ文に変換
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       <div style={{ borderTop: '1px solid var(--color-graphite)', paddingTop: '14px' }}>

@@ -1,0 +1,516 @@
+import React, { useState } from 'react';
+import { Sliders, Zap, Volume2, Sparkles, Dices, ChevronDown, ChevronUp, FastForward, ExternalLink } from 'lucide-react';
+import { GenerationParams } from '../types';
+
+interface QuickSettingsBarProps {
+  params: GenerationParams;
+  setParams: React.Dispatch<React.SetStateAction<GenerationParams>>;
+  showCaptionControl?: boolean;
+  onNavigateToSettings?: () => void;
+}
+
+export const QuickSettingsBar: React.FC<QuickSettingsBarProps> = ({
+  params,
+  setParams,
+  showCaptionControl = false,
+  onNavigateToSettings,
+}) => {
+  const [isExpanded, setIsExpanded] = useState<boolean>(false);
+
+  const durationScale = params.duration_scale ?? 1.0;
+  const speakerCfg = params.cfg_scale_speaker ?? 2.2;
+  const textCfg = params.cfg_scale_text ?? 2.0;
+  const captionCfg = params.cfg_scale_caption ?? 2.0;
+  const numSteps = params.num_steps ?? 25;
+  const seed = params.seed ?? 42;
+  const trimTail = params.trim_tail ?? false;
+
+  const updateParam = <K extends keyof GenerationParams>(key: K, value: GenerationParams[K]) => {
+    setParams((prev) => ({ ...prev, [key]: value }));
+  };
+
+  const handleRandomSeed = () => {
+    const newSeed = Math.floor(Math.random() * 1000000);
+    updateParam('seed', newSeed);
+  };
+
+  return (
+    <div
+      style={{
+        background: 'var(--color-obsidian)',
+        borderRadius: 'var(--radius-cards)',
+        border: '1px solid var(--color-graphite)',
+        overflow: 'hidden',
+        transition: 'all 0.2s ease',
+      }}
+    >
+      {/* バーのヘッダー：要約情報と開閉トグル */}
+      <div
+        onClick={() => setIsExpanded(!isExpanded)}
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          padding: '10px 16px',
+          cursor: 'pointer',
+          userSelect: 'none',
+          background: isExpanded ? 'rgba(255, 255, 255, 0.02)' : 'transparent',
+          borderBottom: isExpanded ? '1px solid var(--color-graphite)' : 'none',
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+          <Sliders size={15} style={{ color: 'var(--accent-purple)' }} />
+          <span style={{ fontSize: '13px', fontWeight: 600, color: 'var(--color-paper)' }}>
+            クイック音声調整
+          </span>
+
+          {/* クイックバッジ */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginLeft: '6px', flexWrap: 'wrap' }}>
+            <span
+              style={{
+                fontSize: '11px',
+                padding: '2px 8px',
+                borderRadius: '12px',
+                background: 'rgba(168, 85, 247, 0.15)',
+                color: 'var(--accent-purple)',
+                fontWeight: 500,
+                border: '1px solid rgba(168, 85, 247, 0.25)',
+              }}
+            >
+              話速: {durationScale.toFixed(2)}x
+            </span>
+            <span
+              style={{
+                fontSize: '11px',
+                padding: '2px 8px',
+                borderRadius: '12px',
+                background: 'rgba(59, 130, 246, 0.12)',
+                color: '#60a5fa',
+                fontWeight: 500,
+                border: '1px solid rgba(59, 130, 246, 0.25)',
+              }}
+            >
+              声の似せ度: {speakerCfg.toFixed(1)}
+            </span>
+            <span
+              style={{
+                fontSize: '11px',
+                padding: '2px 8px',
+                borderRadius: '12px',
+                background: 'rgba(34, 197, 94, 0.12)',
+                color: '#4ade80',
+                fontWeight: 500,
+                border: '1px solid rgba(34, 197, 94, 0.25)',
+              }}
+            >
+              ステップ: {numSteps}
+            </span>
+            {showCaptionControl && (
+              <span
+                style={{
+                  fontSize: '11px',
+                  padding: '2px 8px',
+                  borderRadius: '12px',
+                  background: 'rgba(236, 72, 153, 0.12)',
+                  color: '#f472b6',
+                  fontWeight: 500,
+                  border: '1px solid rgba(236, 72, 153, 0.25)',
+                }}
+              >
+                演技影響度: {captionCfg.toFixed(1)}
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--color-fog)' }}>
+          <span style={{ fontSize: '11px', color: 'var(--color-mist)' }}>
+            {isExpanded ? '折りたたむ' : '調整する'}
+          </span>
+          {isExpanded ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+        </div>
+      </div>
+
+      {/* 展開時の調整パネル */}
+      {isExpanded && (
+        <div style={{ padding: '16px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '16px' }}>
+            {/* 1. 話速 (Duration Scale) */}
+            <div
+              style={{
+                background: 'rgba(0, 0, 0, 0.2)',
+                padding: '12px',
+                borderRadius: 'var(--radius-inputs)',
+                border: '1px solid rgba(255, 255, 255, 0.05)',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+                <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--color-paper)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <FastForward size={14} style={{ color: 'var(--accent-purple)' }} />
+                  話速 (Duration Scale)
+                </span>
+                <span style={{ fontSize: '12px', fontWeight: 700, color: 'var(--accent-purple)' }}>
+                  {durationScale.toFixed(2)}x
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0.6}
+                max={1.8}
+                step={0.05}
+                value={durationScale}
+                onChange={(e) => updateParam('duration_scale', parseFloat(e.target.value))}
+                style={{ width: '100%', accentColor: 'var(--accent-purple)', cursor: 'pointer', marginBottom: '8px' }}
+              />
+              <div style={{ display: 'flex', gap: '6px' }}>
+                {[
+                  { label: '早口 0.8x', val: 0.8 },
+                  { label: '標準 1.0x', val: 1.0 },
+                  { label: 'ゆっくり 1.2x', val: 1.2 },
+                ].map((item) => (
+                  <button
+                    key={item.val}
+                    type="button"
+                    onClick={() => updateParam('duration_scale', item.val)}
+                    style={{
+                      flex: 1,
+                      padding: '4px 6px',
+                      fontSize: '11px',
+                      borderRadius: '4px',
+                      border: Math.abs(durationScale - item.val) < 0.01 ? '1px solid var(--accent-purple)' : '1px solid var(--color-graphite)',
+                      background: Math.abs(durationScale - item.val) < 0.01 ? 'rgba(168, 85, 247, 0.2)' : 'var(--color-surface)',
+                      color: Math.abs(durationScale - item.val) < 0.01 ? 'var(--color-paper)' : 'var(--color-mist)',
+                      cursor: 'pointer',
+                      transition: 'all 0.15s ease',
+                    }}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* 2. 話者類似度 (Speaker CFG) */}
+            <div
+              style={{
+                background: 'rgba(0, 0, 0, 0.2)',
+                padding: '12px',
+                borderRadius: 'var(--radius-inputs)',
+                border: '1px solid rgba(255, 255, 255, 0.05)',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+                <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--color-paper)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <Volume2 size={14} style={{ color: '#60a5fa' }} />
+                  話者類似度 (Speaker CFG)
+                </span>
+                <span style={{ fontSize: '12px', fontWeight: 700, color: '#60a5fa' }}>
+                  {speakerCfg.toFixed(1)}
+                </span>
+              </div>
+              <input
+                type="range"
+                min={1.0}
+                max={5.0}
+                step={0.1}
+                value={speakerCfg}
+                onChange={(e) => updateParam('cfg_scale_speaker', parseFloat(e.target.value))}
+                style={{ width: '100%', accentColor: '#3b82f6', cursor: 'pointer', marginBottom: '8px' }}
+              />
+              <div style={{ display: 'flex', gap: '6px' }}>
+                {[
+                  { label: '自然 1.8', val: 1.8 },
+                  { label: '標準 2.2', val: 2.2 },
+                  { label: '声真似強化 3.0', val: 3.0 },
+                ].map((item) => (
+                  <button
+                    key={item.val}
+                    type="button"
+                    onClick={() => updateParam('cfg_scale_speaker', item.val)}
+                    style={{
+                      flex: 1,
+                      padding: '4px 6px',
+                      fontSize: '11px',
+                      borderRadius: '4px',
+                      border: Math.abs(speakerCfg - item.val) < 0.05 ? '1px solid #3b82f6' : '1px solid var(--color-graphite)',
+                      background: Math.abs(speakerCfg - item.val) < 0.05 ? 'rgba(59, 130, 246, 0.2)' : 'var(--color-surface)',
+                      color: Math.abs(speakerCfg - item.val) < 0.05 ? 'var(--color-paper)' : 'var(--color-mist)',
+                      cursor: 'pointer',
+                      transition: 'all 0.15s ease',
+                    }}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* 3. 推論ステップ数 (Steps) */}
+            <div
+              style={{
+                background: 'rgba(0, 0, 0, 0.2)',
+                padding: '12px',
+                borderRadius: 'var(--radius-inputs)',
+                border: '1px solid rgba(255, 255, 255, 0.05)',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+                <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--color-paper)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <Zap size={14} style={{ color: '#4ade80' }} />
+                  推論ステップ数 (Steps)
+                </span>
+                <span style={{ fontSize: '12px', fontWeight: 700, color: '#4ade80' }}>
+                  {numSteps} steps
+                </span>
+              </div>
+              <input
+                type="range"
+                min={10}
+                max={50}
+                step={1}
+                value={numSteps}
+                onChange={(e) => updateParam('num_steps', parseInt(e.target.value, 10))}
+                style={{ width: '100%', accentColor: '#22c55e', cursor: 'pointer', marginBottom: '8px' }}
+              />
+              <div style={{ display: 'flex', gap: '6px' }}>
+                {[
+                  { label: '⚡ 最速 15', val: 15 },
+                  { label: '🚀 標準 25', val: 25 },
+                  { label: '💎 高品質 35', val: 35 },
+                ].map((item) => (
+                  <button
+                    key={item.val}
+                    type="button"
+                    onClick={() => updateParam('num_steps', item.val)}
+                    style={{
+                      flex: 1,
+                      padding: '4px 6px',
+                      fontSize: '11px',
+                      borderRadius: '4px',
+                      border: numSteps === item.val ? '1px solid #22c55e' : '1px solid var(--color-graphite)',
+                      background: numSteps === item.val ? 'rgba(34, 197, 94, 0.2)' : 'var(--color-surface)',
+                      color: numSteps === item.val ? 'var(--color-paper)' : 'var(--color-mist)',
+                      cursor: 'pointer',
+                      transition: 'all 0.15s ease',
+                    }}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* 4. 演技指示 / 滑舌 CFG */}
+            {showCaptionControl ? (
+              <div
+                style={{
+                  background: 'rgba(0, 0, 0, 0.2)',
+                  padding: '12px',
+                  borderRadius: 'var(--radius-inputs)',
+                  border: '1px solid rgba(255, 255, 255, 0.05)',
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+                  <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--color-paper)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <Sparkles size={14} style={{ color: '#f472b6' }} />
+                    演技・感情プロンプト影響度 (Caption CFG)
+                  </span>
+                  <span style={{ fontSize: '12px', fontWeight: 700, color: '#f472b6' }}>
+                    {captionCfg.toFixed(1)}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={1.0}
+                  max={4.0}
+                  step={0.1}
+                  value={captionCfg}
+                  onChange={(e) => updateParam('cfg_scale_caption', parseFloat(e.target.value))}
+                  style={{ width: '100%', accentColor: '#ec4899', cursor: 'pointer', marginBottom: '8px' }}
+                />
+                <div style={{ display: 'flex', gap: '6px' }}>
+                  {[
+                    { label: '控えめ 1.5', val: 1.5 },
+                    { label: '標準 2.0', val: 2.0 },
+                    { label: '強烈 2.8', val: 2.8 },
+                  ].map((item) => (
+                    <button
+                      key={item.val}
+                      type="button"
+                      onClick={() => updateParam('cfg_scale_caption', item.val)}
+                      style={{
+                        flex: 1,
+                        padding: '4px 6px',
+                        fontSize: '11px',
+                        borderRadius: '4px',
+                        border: Math.abs(captionCfg - item.val) < 0.05 ? '1px solid #ec4899' : '1px solid var(--color-graphite)',
+                        background: Math.abs(captionCfg - item.val) < 0.05 ? 'rgba(236, 72, 153, 0.2)' : 'var(--color-surface)',
+                        color: Math.abs(captionCfg - item.val) < 0.05 ? 'var(--color-paper)' : 'var(--color-mist)',
+                        cursor: 'pointer',
+                        transition: 'all 0.15s ease',
+                      }}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <div
+                style={{
+                  background: 'rgba(0, 0, 0, 0.2)',
+                  padding: '12px',
+                  borderRadius: 'var(--radius-inputs)',
+                  border: '1px solid rgba(255, 255, 255, 0.05)',
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+                  <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--color-paper)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <Sliders size={14} style={{ color: '#fbbf24' }} />
+                    滑舌・発音明瞭度 (Text CFG)
+                  </span>
+                  <span style={{ fontSize: '12px', fontWeight: 700, color: '#fbbf24' }}>
+                    {textCfg.toFixed(1)}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={1.0}
+                  max={4.0}
+                  step={0.1}
+                  value={textCfg}
+                  onChange={(e) => updateParam('cfg_scale_text', parseFloat(e.target.value))}
+                  style={{ width: '100%', accentColor: '#f59e0b', cursor: 'pointer', marginBottom: '8px' }}
+                />
+                <div style={{ display: 'flex', gap: '6px' }}>
+                  {[
+                    { label: '自然 1.5', val: 1.5 },
+                    { label: '標準 2.0', val: 2.0 },
+                    { label: '明瞭 2.5', val: 2.5 },
+                  ].map((item) => (
+                    <button
+                      key={item.val}
+                      type="button"
+                      onClick={() => updateParam('cfg_scale_text', item.val)}
+                      style={{
+                        flex: 1,
+                        padding: '4px 6px',
+                        fontSize: '11px',
+                        borderRadius: '4px',
+                        border: Math.abs(textCfg - item.val) < 0.05 ? '1px solid #f59e0b' : '1px solid var(--color-graphite)',
+                        background: Math.abs(textCfg - item.val) < 0.05 ? 'rgba(245, 158, 11, 0.2)' : 'var(--color-surface)',
+                        color: Math.abs(textCfg - item.val) < 0.05 ? 'var(--color-paper)' : 'var(--color-mist)',
+                        cursor: 'pointer',
+                        transition: 'all 0.15s ease',
+                      }}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* シード値 ＆ 末尾無音トリム ＆ 設定タブへの誘導 */}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: '12px',
+              paddingTop: '8px',
+              borderTop: '1px solid rgba(255, 255, 255, 0.05)',
+            }}
+          >
+            {/* シード値 */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <span style={{ fontSize: '12px', color: 'var(--color-mist)', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                <Dices size={14} style={{ color: 'var(--color-fog)' }} />
+                シード値:
+              </span>
+              <input
+                type="number"
+                value={seed}
+                onChange={(e) => updateParam('seed', parseInt(e.target.value, 10) || 0)}
+                style={{
+                  width: '90px',
+                  background: 'var(--color-surface)',
+                  border: '1px solid var(--color-graphite)',
+                  borderRadius: '4px',
+                  padding: '3px 6px',
+                  color: 'var(--color-paper)',
+                  fontSize: '12px',
+                }}
+              />
+              <button
+                type="button"
+                onClick={handleRandomSeed}
+                title="ランダムシード生成"
+                style={{
+                  background: 'var(--color-surface)',
+                  border: '1px solid var(--color-graphite)',
+                  borderRadius: '4px',
+                  padding: '3px 8px',
+                  color: 'var(--color-paper)',
+                  fontSize: '11px',
+                  cursor: 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                }}
+              >
+                <Dices size={12} />
+                <span>🎲</span>
+              </button>
+            </div>
+
+            {/* 末尾無音カット */}
+            <label
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '8px',
+                fontSize: '12px',
+                color: 'var(--color-mist)',
+                cursor: 'pointer',
+                userSelect: 'none',
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={trimTail}
+                onChange={(e) => updateParam('trim_tail', e.target.checked)}
+                style={{ accentColor: 'var(--accent-purple)' }}
+              />
+              <span>末尾無音トリミング (自然な語尾に自動カット)</span>
+            </label>
+
+            {/* 設定タブへジャンプ */}
+            {onNavigateToSettings && (
+              <button
+                type="button"
+                onClick={onNavigateToSettings}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                  fontSize: '11px',
+                  color: 'var(--accent-purple)',
+                  background: 'transparent',
+                  border: 'none',
+                  cursor: 'pointer',
+                  padding: '2px 4px',
+                }}
+              >
+                <span>全詳細設定を開く</span>
+                <ExternalLink size={12} />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

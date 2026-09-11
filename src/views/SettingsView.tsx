@@ -14,6 +14,14 @@ import {
   AlertCircle,
   Sliders,
   Bug,
+  Dices,
+  Mic,
+  Volume2,
+  Clock,
+  Activity,
+  Layers,
+  ShieldCheck,
+  Flame,
 } from 'lucide-react';
 import { GenerationParams, ServerStatus } from '../types';
 import { invoke } from '@tauri-apps/api/core';
@@ -37,10 +45,26 @@ const DEFAULT_SETTINGS_PARAMS: GenerationParams = {
   num_candidates: 1,
   num_steps: 20,
   cfg_scale_text: 3.0,
-  cfg_scale_caption: 3.0,
+  cfg_scale_caption: 3.5,
+  cfg_scale_speaker: 5.0,
+  cfg_guidance_mode: 'independent',
+  cfg_min_t: 0.5,
+  cfg_max_t: 1.0,
   t_schedule_mode: 'linear',
   sway_coeff: -1.0,
   duration_scale: 1.0,
+  seconds: 0,
+  max_ref_seconds: 30.0,
+  ref_normalize_db: -16.0,
+  ref_ensure_max: true,
+  trim_tail: true,
+  tail_window_size: 20,
+  tail_std_threshold: 0.05,
+  tail_mean_threshold: 0.1,
+  decode_mode: 'sequential',
+  context_kv_cache: true,
+  max_text_len: 256,
+  max_caption_len: 512,
   debug_logs: false,
   preload_model_on_startup: true,
   compile_model: false,
@@ -422,7 +446,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       </div>
 
-      {/* パフォーマンス プリセット ボタン */}
+      {/* ========================================================= */}
+      {/* 2. 推論パフォーマンス & 音質 プリセット (ワンクリック適用) */}
+      {/* ========================================================= */}
       <div
         style={{
           display: 'flex',
@@ -436,29 +462,31 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         }}
       >
         <div>
-          <div style={{ fontSize: '12.5px', fontWeight: 510, color: 'var(--color-paper)' }}>
-            推論パフォーマンス プリセット
+          <div style={{ fontSize: '13px', fontWeight: 590, color: 'var(--color-paper)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <Sparkles size={14} style={{ color: 'var(--color-acid-lime)' }} />
+            ワンクリック・おすすめプリセット
           </div>
-          <div style={{ fontSize: '11px', color: 'var(--color-fog)' }}>
-            PCのスペックや目的に合わせてワンクリックで最適な設定を適用
+          <div style={{ fontSize: '11px', color: 'var(--color-fog)', marginTop: '2px' }}>
+            目的に合わせて最適なサンプリング・音質・速度設定を一括適用します
           </div>
         </div>
-        <div style={{ display: 'flex', gap: '6px' }}>
+        <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
           <button
             type="button"
             className="btn-secondary"
-            style={{ fontSize: '11.5px', padding: '5px 12px' }}
+            style={{ fontSize: '11.5px', padding: '5px 10px' }}
             onClick={() => {
               setParams((prev) => ({
                 ...prev,
                 model_precision: 'int8-convrot',
                 codec_precision: 'bf16',
-                num_steps: 20,
+                num_steps: 18,
                 tea_cache_strength: 0.7,
                 tea_cache_warmup_steps: 2,
+                t_schedule_mode: 'linear',
                 compile_model: false,
               }));
-              alert('⚡ ConvRot (INT8 W8A8) プリセットを適用しました。\n(Model: int8-convrot, Steps: 20, TeaCache: 0.7)');
+              alert('⚡ 最速 ConvRot (INT8) プリセットを適用しました。\n(Model: int8-convrot, Steps: 18, TeaCache: 0.7)');
             }}
           >
             <Zap size={13} style={{ color: 'var(--color-acid-lime)' }} />
@@ -467,7 +495,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <button
             type="button"
             className="btn-secondary"
-            style={{ fontSize: '11.5px', padding: '5px 12px' }}
+            style={{ fontSize: '11.5px', padding: '5px 10px' }}
             onClick={() => {
               setParams((prev) => ({
                 ...prev,
@@ -476,36 +504,302 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 num_steps: 20,
                 tea_cache_strength: 0.7,
                 tea_cache_warmup_steps: 2,
+                t_schedule_mode: 'linear',
                 compile_model: false,
               }));
-              alert('🚀 高速モード (BF16) プリセットを適用しました。\n(Model: bf16, Steps: 20, TeaCache: 0.7)');
+              alert('🚀 バランス標準 (BF16) プリセットを適用しました。\n(Model: bf16, Steps: 20, TeaCache: 0.7)');
             }}
           >
-            <span>🚀 高速モード (BF16)</span>
+            <span>🚀 バランス標準 (BF16)</span>
           </button>
           <button
             type="button"
             className="btn-secondary"
-            style={{ fontSize: '11.5px', padding: '5px 12px' }}
+            style={{ fontSize: '11.5px', padding: '5px 10px' }}
             onClick={() => {
               setParams((prev) => ({
                 ...prev,
-                model_precision: 'fp32',
-                codec_precision: 'fp32',
-                num_steps: 30,
+                model_precision: 'bf16',
+                codec_precision: 'bf16',
+                num_steps: 35,
                 tea_cache_strength: 0.0,
+                truncation_factor: 0.9,
                 compile_model: false,
               }));
-              alert('標準モード (FP32) プリセットを適用しました。\n(Model: fp32, Steps: 30, TeaCache: OFF)');
+              alert('💎 最高音質・安定モードを適用しました。\n(Model: bf16, Steps: 35, TeaCache: OFF, Truncation: 0.9)');
             }}
           >
-            <span>標準モード (FP32)</span>
+            <span>💎 最高音質・安定 (Steps 35)</span>
+          </button>
+          <button
+            type="button"
+            className="btn-secondary"
+            style={{ fontSize: '11.5px', padding: '5px 10px' }}
+            onClick={() => {
+              setParams((prev) => ({
+                ...prev,
+                cfg_scale_speaker: 6.5,
+                cfg_scale_caption: 4.0,
+                speaker_kv_scale: 1.2,
+                num_steps: 25,
+              }));
+              alert('🎭 声真似・演技強調モードを適用しました。\n(Speaker CFG: 6.5, Caption CFG: 4.0, Speaker KV Scale: 1.2)');
+            }}
+          >
+            <span>🎭 声真似・演技強調</span>
           </button>
         </div>
       </div>
 
       {/* ========================================================= */}
-      {/* 2. 詳細設定エリア (Advanced Settings — アコーディオン折りたたみ) */}
+      {/* 3. 主要な音声生成パラメータ (Core Speech Settings — 常に表示) */}
+      {/* ========================================================= */}
+      <div style={{ borderTop: '1px solid var(--color-graphite)', paddingTop: '14px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+          <Volume2 size={16} style={{ color: 'var(--color-acid-lime)' }} />
+          <span style={{ fontSize: '13px', fontWeight: 590, color: 'var(--color-paper)' }}>
+            音声・発話パラメータ (話速・声の似せ度・サンプリング)
+          </span>
+        </div>
+
+        {/* 話速 (Duration Scale) */}
+        <div style={{ background: 'var(--color-obsidian)', padding: '12px 14px', borderRadius: 'var(--radius-inputs)', border: '1px solid var(--color-graphite)' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
+            <div className="input-label" style={{ margin: 0, fontSize: '12px', color: 'var(--color-paper)' }}>
+              話速倍率 (Speed / Duration Scale):{' '}
+              <span style={{ color: 'var(--color-acid-lime)', fontWeight: 600 }}>
+                {Number(params.duration_scale ?? 1.0).toFixed(2)}x
+              </span>
+            </div>
+            <div style={{ display: 'flex', gap: '4px' }}>
+              <button
+                type="button"
+                className="btn-secondary"
+                style={{ fontSize: '10.5px', padding: '1px 7px' }}
+                onClick={() => handleChange('duration_scale', 0.8)}
+              >
+                0.8x (早口)
+              </button>
+              <button
+                type="button"
+                className="btn-secondary"
+                style={{ fontSize: '10.5px', padding: '1px 7px' }}
+                onClick={() => handleChange('duration_scale', 1.0)}
+              >
+                1.0x (標準)
+              </button>
+              <button
+                type="button"
+                className="btn-secondary"
+                style={{ fontSize: '10.5px', padding: '1px 7px' }}
+                onClick={() => handleChange('duration_scale', 1.2)}
+              >
+                1.2x (ゆっくり)
+              </button>
+            </div>
+          </div>
+          <div style={{ fontSize: '11px', color: 'var(--color-fog)', marginBottom: '6px' }}>
+            話すスピードを調整します（1.0未満で早口・短縮、1.0より上でゆっくり語りかけ）。
+          </div>
+          <input
+            type="range"
+            min={0.5}
+            max={2.0}
+            step={0.05}
+            value={params.duration_scale ?? 1.0}
+            onChange={(e) => handleChange('duration_scale', parseFloat(e.target.value))}
+            style={{ width: '100%' }}
+          />
+        </div>
+
+        {/* 2カラム: 話者類似度 (Speaker CFG) & 滑舌・発音 (Text CFG) */}
+        <div className="grid-2">
+          {/* 話者類似度 (Speaker CFG) */}
+          <div style={{ background: 'var(--color-obsidian)', padding: '12px 14px', borderRadius: 'var(--radius-inputs)', border: '1px solid var(--color-graphite)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '2px' }}>
+              <div className="input-label" style={{ margin: 0, fontSize: '12px' }}>
+                話者類似度 (Speaker CFG):{' '}
+                <span style={{ color: 'var(--color-signal-teal)', fontWeight: 600 }}>
+                  {params.cfg_scale_speaker ?? 5.0}
+                </span>
+              </div>
+            </div>
+            <div style={{ fontSize: '11px', color: 'var(--color-fog)', marginBottom: '6px' }}>
+              参照音声の声色・特徴をどれだけ強く反映するか（標準: 5.0）。
+            </div>
+            <input
+              type="range"
+              min={1.0}
+              max={10.0}
+              step={0.5}
+              value={params.cfg_scale_speaker ?? 5.0}
+              onChange={(e) => handleChange('cfg_scale_speaker', parseFloat(e.target.value))}
+              style={{ width: '100%' }}
+            />
+          </div>
+
+          {/* 滑舌・発音の強さ (Text CFG) */}
+          <div style={{ background: 'var(--color-obsidian)', padding: '12px 14px', borderRadius: 'var(--radius-inputs)', border: '1px solid var(--color-graphite)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '2px' }}>
+              <div className="input-label" style={{ margin: 0, fontSize: '12px' }}>
+                滑舌・発音追従度 (Text CFG):{' '}
+                <span style={{ color: 'var(--color-acid-lime)', fontWeight: 600 }}>
+                  {params.cfg_scale_text ?? 3.0}
+                </span>
+              </div>
+            </div>
+            <div style={{ fontSize: '11px', color: 'var(--color-fog)', marginBottom: '6px' }}>
+              文字の読み上げの明瞭さ（標準: 3.0。滑舌が崩れる場合は上げます）。
+            </div>
+            <input
+              type="range"
+              min={1.0}
+              max={7.0}
+              step={0.1}
+              value={params.cfg_scale_text ?? 3.0}
+              onChange={(e) => handleChange('cfg_scale_text', parseFloat(e.target.value))}
+              style={{ width: '100%' }}
+            />
+          </div>
+        </div>
+
+        {/* 2カラム: 演技指示追従度 (Caption CFG) & 推論ステップ数 (Steps) */}
+        <div className="grid-2">
+          {/* 演技指示追従度 (Caption CFG) */}
+          <div style={{ background: 'var(--color-obsidian)', padding: '12px 14px', borderRadius: 'var(--radius-inputs)', border: '1px solid var(--color-graphite)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '2px' }}>
+              <div className="input-label" style={{ margin: 0, fontSize: '12px' }}>
+                演技プロンプト追従度 (Caption CFG):{' '}
+                <span style={{ color: 'var(--color-lavender)', fontWeight: 600 }}>
+                  {params.cfg_scale_caption ?? 3.5}
+                </span>
+              </div>
+            </div>
+            <div style={{ fontSize: '11px', color: 'var(--color-fog)', marginBottom: '6px' }}>
+              VoiceDesign画面での声質・演技プロンプトの反映度（推奨: 3.0〜4.5）。
+            </div>
+            <input
+              type="range"
+              min={1.0}
+              max={7.0}
+              step={0.1}
+              value={params.cfg_scale_caption ?? 3.5}
+              onChange={(e) => handleChange('cfg_scale_caption', parseFloat(e.target.value))}
+              style={{ width: '100%' }}
+            />
+          </div>
+
+          {/* 推論ステップ数 */}
+          <div style={{ background: 'var(--color-obsidian)', padding: '12px 14px', borderRadius: 'var(--radius-inputs)', border: '1px solid var(--color-graphite)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '2px' }}>
+              <div className="input-label" style={{ margin: 0, fontSize: '12px' }}>
+                推論ステップ数 (Sampling Steps):{' '}
+                <span style={{ color: 'var(--color-acid-lime)', fontWeight: 600 }}>
+                  {params.num_steps}
+                </span>
+              </div>
+              <span style={{ fontSize: '10.5px', color: 'var(--color-fog)' }}>
+                {params.num_steps <= 15 ? '⚡ 超高速' : params.num_steps <= 25 ? '🚀 バランス' : '💎 高品質'}
+              </span>
+            </div>
+            <div style={{ fontSize: '11px', color: 'var(--color-fog)', marginBottom: '6px' }}>
+              ステップ数が多いほど発話が安定し、少ないほど高速化（推奨: 18〜25）。
+            </div>
+            <input
+              type="range"
+              min={6}
+              max={50}
+              step={1}
+              value={params.num_steps}
+              onChange={(e) => handleChange('num_steps', parseInt(e.target.value))}
+              style={{ width: '100%' }}
+            />
+          </div>
+        </div>
+
+        {/* 3カラム: サンプリング方式 (Sway) / シード値 / 手動秒数オーバーライド */}
+        <div className="grid-3">
+          {/* サンプリングスケジュール */}
+          <div>
+            <div className="input-label" style={{ fontSize: '11.5px' }}>
+              サンプリング方式 (Schedule)
+            </div>
+            <select
+              className="styled-select"
+              value={params.t_schedule_mode ?? 'linear'}
+              onChange={(e) => handleChange('t_schedule_mode', e.target.value)}
+            >
+              <option value="linear">linear (標準リニア)</option>
+              <option value="sway">sway (Sway Sampling - 低ステップ高品質)</option>
+            </select>
+          </div>
+
+          {/* シード値 (Seed) */}
+          <div>
+            <div className="input-label" style={{ fontSize: '11.5px', display: 'flex', justifyContent: 'space-between' }}>
+              <span>乱数シード (Seed)</span>
+              <span style={{ fontSize: '10px', color: 'var(--color-ash)' }}>再現性の固定</span>
+            </div>
+            <div style={{ display: 'flex', gap: '4px' }}>
+              <input
+                type="number"
+                className="styled-input"
+                placeholder="ランダム"
+                value={params.seed ?? ''}
+                onChange={(e) => {
+                  const val = e.target.value.trim();
+                  handleChange('seed', val === '' ? undefined : parseInt(val));
+                }}
+                style={{ flex: 1 }}
+              />
+              <button
+                type="button"
+                className="btn-secondary"
+                style={{ padding: '0 8px' }}
+                onClick={() => handleChange('seed', Math.floor(Math.random() * 100000000))}
+                title="ランダムシードを生成"
+              >
+                <Dices size={14} />
+              </button>
+              {params.seed !== undefined && (
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  style={{ padding: '0 6px', fontSize: '10.5px' }}
+                  onClick={() => handleChange('seed', undefined)}
+                  title="シード固定を解除（毎回ランダム）"
+                >
+                  解除
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* 手動出力秒数 (Seconds) */}
+          <div>
+            <div className="input-label" style={{ fontSize: '11.5px', display: 'flex', justifyContent: 'space-between' }}>
+              <span>手動発話秒数 (Seconds)</span>
+              <span style={{ fontSize: '10px', color: 'var(--color-ash)' }}>0 = 自動予測</span>
+            </div>
+            <input
+              type="number"
+              className="styled-input"
+              step={0.5}
+              min={0}
+              max={60}
+              placeholder="0 (自動予測・推奨)"
+              value={params.seconds ?? 0}
+              onChange={(e) => {
+                const val = parseFloat(e.target.value);
+                handleChange('seconds', isNaN(val) || val <= 0 ? 0 : val);
+              }}
+            />
+          </div>
+        </div>
+      </div>
+
+      {/* ========================================================= */}
+      {/* 4. 高度な詳細設定エリア (Advanced Settings — 折りたたみ) */}
       {/* ========================================================= */}
       <div style={{ borderTop: '1px solid var(--color-graphite)', paddingTop: '10px' }}>
         <button
@@ -527,10 +821,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         >
           <span style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px', fontWeight: 510 }}>
             <Sliders size={15} style={{ color: 'var(--color-fog)' }} />
-            <span>高度なパラメータ設定 (サンプリング・TeaCache・最適化)</span>
+            <span>高度な詳細設定 (CFG詳細・話者KV・ノイズ抑制・音響トリミング・TeaCache)</span>
           </span>
           <span style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', color: 'var(--color-fog)' }}>
-            <span>{showAdvanced ? '閉じる' : '設定を展開'}</span>
+            <span>{showAdvanced ? '閉じる' : '詳細を展開'}</span>
             {showAdvanced ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
           </span>
         </button>
@@ -548,112 +842,277 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               gap: '16px',
             }}
           >
-            {/* サンプリングステップ数 */}
-            <div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <div className="input-label" style={{ margin: 0, fontSize: '12px' }}>
-                  推論ステップ数 (Sampling Steps):{' '}
-                  <span style={{ color: 'var(--color-acid-lime)', fontWeight: 590 }}>{params.num_steps}</span>
-                </div>
-                <span style={{ fontSize: '11px', color: 'var(--color-fog)' }}>
-                  推奨: 15〜20（ステップ数を減らすと高速化）
-                </span>
+            {/* A. CFG ガイダンス詳細 (Guidance Formulation) */}
+            <div style={{ background: 'var(--color-obsidian)', padding: '12px', borderRadius: 'var(--radius-inputs)', border: '1px solid var(--color-graphite)' }}>
+              <div style={{ fontSize: '12.5px', fontWeight: 590, color: 'var(--color-paper)', marginBottom: '4px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <Layers size={14} style={{ color: 'var(--color-signal-teal)' }} />
+                CFG ガイダンス方式 & 適用区間 (Classifier-Free Guidance)
               </div>
-              <input
-                type="range"
-                min={10}
-                max={60}
-                step={1}
-                value={params.num_steps}
-                onChange={(e) => handleChange('num_steps', parseInt(e.target.value))}
-                style={{ width: '100%', marginTop: '6px' }}
-              />
+              <div style={{ fontSize: '11px', color: 'var(--color-fog)', marginBottom: '8px' }}>
+                条件付けスコアの計算方式を設定します。通常は independent (独立評価) が最も自然な発話になります。
+              </div>
+
+              <div className="grid-3">
+                <div>
+                  <div className="input-label" style={{ fontSize: '11px' }}>ガイダンスモード (Guidance Mode)</div>
+                  <select
+                    className="styled-select"
+                    value={params.cfg_guidance_mode ?? 'independent'}
+                    onChange={(e) => handleChange('cfg_guidance_mode', e.target.value)}
+                  >
+                    <option value="independent">independent (独立ブランチ - 最高品質)</option>
+                    <option value="joint">joint (結合ブランチ - 2x NFE 省VRAM)</option>
+                    <option value="alternating">alternating (交互ステップ - 2x NFE)</option>
+                  </select>
+                </div>
+                <div>
+                  <div className="input-label" style={{ fontSize: '11px' }}>CFG 開始区間 (cfg_min_t)</div>
+                  <input
+                    type="number"
+                    className="styled-input"
+                    step={0.05}
+                    min={0.0}
+                    max={1.0}
+                    value={params.cfg_min_t ?? 0.5}
+                    onChange={(e) => handleChange('cfg_min_t', parseFloat(e.target.value))}
+                  />
+                </div>
+                <div>
+                  <div className="input-label" style={{ fontSize: '11px' }}>CFG 終了区間 (cfg_max_t)</div>
+                  <input
+                    type="number"
+                    className="styled-input"
+                    step={0.05}
+                    min={0.0}
+                    max={1.0}
+                    value={params.cfg_max_t ?? 1.0}
+                    onChange={(e) => handleChange('cfg_max_t', parseFloat(e.target.value))}
+                  />
+                </div>
+              </div>
             </div>
 
-            {/* CFG スケール (テキスト追従度 & キャプション追従度) */}
+            {/* B. 話者 K/V スケーリング (Speaker K/V Scaling) */}
+            <div style={{ background: 'var(--color-obsidian)', padding: '12px', borderRadius: 'var(--radius-inputs)', border: '1px solid var(--color-graphite)' }}>
+              <div style={{ fontSize: '12.5px', fontWeight: 590, color: 'var(--color-paper)', marginBottom: '4px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <Mic size={14} style={{ color: 'var(--color-acid-lime)' }} />
+                話者同一性追加ブースト (Speaker K/V Scaling - 実験的)
+              </div>
+              <div style={{ fontSize: '11px', color: 'var(--color-fog)', marginBottom: '8px' }}>
+                生成音声が参照音声からブレる場合、話者コンテキストのK/V射影をスケールして話者性を強力に固定します。
+              </div>
+
+              <div className="grid-3">
+                <div>
+                  <div className="input-label" style={{ fontSize: '11px' }}>K/V スケール (speaker_kv_scale)</div>
+                  <input
+                    type="number"
+                    className="styled-input"
+                    step={0.1}
+                    min={1.0}
+                    max={3.0}
+                    placeholder="未設定 (OFF)"
+                    value={params.speaker_kv_scale ?? ''}
+                    onChange={(e) => {
+                      const val = e.target.value.trim();
+                      handleChange('speaker_kv_scale', val === '' ? undefined : parseFloat(val));
+                    }}
+                  />
+                </div>
+                <div>
+                  <div className="input-label" style={{ fontSize: '11px' }}>適用開始 t (speaker_kv_min_t)</div>
+                  <input
+                    type="number"
+                    className="styled-input"
+                    step={0.05}
+                    min={0.0}
+                    max={1.0}
+                    value={params.speaker_kv_min_t ?? 0.9}
+                    onChange={(e) => handleChange('speaker_kv_min_t', parseFloat(e.target.value))}
+                  />
+                </div>
+                <div>
+                  <div className="input-label" style={{ fontSize: '11px' }}>適用最大レイヤー数</div>
+                  <input
+                    type="number"
+                    className="styled-input"
+                    step={1}
+                    min={1}
+                    placeholder="全層 (デフォルト)"
+                    value={params.speaker_kv_max_layers ?? ''}
+                    onChange={(e) => {
+                      const val = e.target.value.trim();
+                      handleChange('speaker_kv_max_layers', val === '' ? undefined : parseInt(val));
+                    }}
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* C. 発話安定化・ノイズ制御 (Truncation & Rescaling) */}
+            <div style={{ background: 'var(--color-obsidian)', padding: '12px', borderRadius: 'var(--radius-inputs)', border: '1px solid var(--color-graphite)' }}>
+              <div style={{ fontSize: '12.5px', fontWeight: 590, color: 'var(--color-paper)', marginBottom: '4px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <ShieldCheck size={14} style={{ color: 'var(--color-signal-teal)' }} />
+                初期ノイズ抑制 & スコアリスケーリング (発話の安定化)
+              </div>
+              <div style={{ fontSize: '11px', color: 'var(--color-fog)', marginBottom: '8px' }}>
+                初期ガウスノイズを縮小して発話のブレ・かすれ・暴走を抑制します（例: 0.85〜0.9）。
+              </div>
+
+              <div className="grid-3">
+                <div>
+                  <div className="input-label" style={{ fontSize: '11px' }}>ノイズ抑制率 (Truncation Factor)</div>
+                  <input
+                    type="number"
+                    className="styled-input"
+                    step={0.05}
+                    min={0.5}
+                    max={1.0}
+                    placeholder="未設定 (OFF)"
+                    value={params.truncation_factor ?? ''}
+                    onChange={(e) => {
+                      const val = e.target.value.trim();
+                      handleChange('truncation_factor', val === '' ? undefined : parseFloat(val));
+                    }}
+                  />
+                </div>
+                <div>
+                  <div className="input-label" style={{ fontSize: '11px' }}>rescale_k (スコア再スケーリング)</div>
+                  <input
+                    type="number"
+                    className="styled-input"
+                    step={0.1}
+                    placeholder="未設定"
+                    value={params.rescale_k ?? ''}
+                    onChange={(e) => {
+                      const val = e.target.value.trim();
+                      handleChange('rescale_k', val === '' ? undefined : parseFloat(val));
+                    }}
+                  />
+                </div>
+                <div>
+                  <div className="input-label" style={{ fontSize: '11px' }}>rescale_sigma</div>
+                  <input
+                    type="number"
+                    className="styled-input"
+                    step={0.1}
+                    placeholder="未設定"
+                    value={params.rescale_sigma ?? ''}
+                    onChange={(e) => {
+                      const val = e.target.value.trim();
+                      handleChange('rescale_sigma', val === '' ? undefined : parseFloat(val));
+                    }}
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* D. 参照音声の音響処理 & 末尾無音トリミング */}
+            <div className="grid-2">
+              {/* 参照音声音響処理 */}
+              <div style={{ background: 'var(--color-obsidian)', padding: '12px', borderRadius: 'var(--radius-inputs)', border: '1px solid var(--color-graphite)' }}>
+                <div style={{ fontSize: '12px', fontWeight: 590, color: 'var(--color-paper)', marginBottom: '6px' }}>
+                  参照音声の音響処理 (Reference Audio)
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                  <div>
+                    <div className="input-label" style={{ fontSize: '11px' }}>参照音声 上限秒数 (max_ref_seconds)</div>
+                    <input
+                      type="number"
+                      className="styled-input"
+                      step={5}
+                      min={0}
+                      value={params.max_ref_seconds ?? 30.0}
+                      onChange={(e) => handleChange('max_ref_seconds', parseFloat(e.target.value))}
+                    />
+                    <span style={{ fontSize: '10px', color: 'var(--color-fog)' }}>
+                      v4.1モデルは最大120秒まで対応。0で上限無効化。
+                    </span>
+                  </div>
+                  <div>
+                    <div className="input-label" style={{ fontSize: '11px' }}>音量正規化目標 (ref_normalize_db)</div>
+                    <input
+                      type="number"
+                      className="styled-input"
+                      step={1}
+                      value={params.ref_normalize_db ?? -16.0}
+                      onChange={(e) => handleChange('ref_normalize_db', parseFloat(e.target.value))}
+                    />
+                    <span style={{ fontSize: '10px', color: 'var(--color-fog)' }}>
+                      DACVAEエンコード前の目標dB（デフォルト: -16.0dB）
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {/* 末尾無音トリミング (Tail Trimming) */}
+              <div style={{ background: 'var(--color-obsidian)', padding: '12px', borderRadius: 'var(--radius-inputs)', border: '1px solid var(--color-graphite)' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+                  <div style={{ fontSize: '12px', fontWeight: 590, color: 'var(--color-paper)' }}>
+                    末尾無音トリミング (Tail Trimming)
+                  </div>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '11.5px', color: 'var(--color-acid-lime)', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={params.trim_tail !== false}
+                      onChange={(e) => handleChange('trim_tail', e.target.checked)}
+                    />
+                    有効
+                  </label>
+                </div>
+                <div style={{ fontSize: '10.5px', color: 'var(--color-fog)', marginBottom: '8px' }}>
+                  発話終了後の無音・フラットな末尾領域をヒューリスティックに自動除去します。
+                </div>
+                <div className="grid-2">
+                  <div>
+                    <div className="input-label" style={{ fontSize: '10.5px' }}>Window Size</div>
+                    <input
+                      type="number"
+                      className="styled-input"
+                      value={params.tail_window_size ?? 20}
+                      onChange={(e) => handleChange('tail_window_size', parseInt(e.target.value))}
+                    />
+                  </div>
+                  <div>
+                    <div className="input-label" style={{ fontSize: '10.5px' }}>Std Threshold</div>
+                    <input
+                      type="number"
+                      className="styled-input"
+                      step={0.01}
+                      value={params.tail_std_threshold ?? 0.05}
+                      onChange={(e) => handleChange('tail_std_threshold', parseFloat(e.target.value))}
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* E. デコード方式 & K/V キャッシュ */}
             <div className="grid-2">
               <div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <div className="input-label" style={{ margin: 0, fontSize: '12px' }}>
-                    テキスト追従度 (CFG Scale Text): {params.cfg_scale_text}
-                  </div>
-                </div>
-                <div style={{ fontSize: '10.5px', color: 'var(--color-ash)', marginBottom: '4px' }}>
-                  入力文字の発音の正確さ（推奨: 3.0）
-                </div>
-                <input
-                  type="range"
-                  min={1.0}
-                  max={7.0}
-                  step={0.1}
-                  value={params.cfg_scale_text}
-                  onChange={(e) => handleChange('cfg_scale_text', parseFloat(e.target.value))}
-                  style={{ width: '100%' }}
-                />
-              </div>
-
-              <div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <div className="input-label" style={{ margin: 0, fontSize: '12px' }}>
-                    演技指示追従度 (CFG Scale Caption): {params.cfg_scale_caption}
-                  </div>
-                </div>
-                <div style={{ fontSize: '10.5px', color: 'var(--color-ash)', marginBottom: '4px' }}>
-                  VoiceDesignプロンプトへの忠実さ（推奨: 3.0）
-                </div>
-                <input
-                  type="range"
-                  min={1.0}
-                  max={7.0}
-                  step={0.1}
-                  value={params.cfg_scale_caption}
-                  onChange={(e) => handleChange('cfg_scale_caption', parseFloat(e.target.value))}
-                  style={{ width: '100%' }}
-                />
-              </div>
-            </div>
-
-            {/* 話速 & T-Schedule */}
-            <div className="grid-3">
-              <div>
-                <div className="input-label" style={{ fontSize: '11px' }}>話速倍率 (Duration Scale)</div>
-                <input
-                  type="number"
-                  className="styled-input"
-                  step={0.05}
-                  min={0.5}
-                  max={2.0}
-                  value={params.duration_scale}
-                  onChange={(e) => handleChange('duration_scale', parseFloat(e.target.value))}
-                />
-              </div>
-
-              <div>
-                <div className="input-label" style={{ fontSize: '11px' }}>T-Schedule モード</div>
+                <div className="input-label" style={{ fontSize: '11px' }}>DACVAE デコード方式 (Decode Mode)</div>
                 <select
                   className="styled-select"
-                  value={params.t_schedule_mode}
-                  onChange={(e) => handleChange('t_schedule_mode', e.target.value)}
+                  value={params.decode_mode ?? 'sequential'}
+                  onChange={(e) => handleChange('decode_mode', e.target.value)}
                 >
-                  <option value="linear">linear (標準リニア)</option>
-                  <option value="sway">sway (Swayサンプリング)</option>
-                  <option value="cosine">cosine (コサイン)</option>
+                  <option value="sequential">sequential (逐次デコード - 省VRAM推奨)</option>
+                  <option value="batch">batch (一括デコード - 高速)</option>
                 </select>
               </div>
-
               <div>
-                <div className="input-label" style={{ fontSize: '11px' }}>Sway 係数 (Sway Coeff)</div>
+                <div className="input-label" style={{ fontSize: '11px' }}>Sway サンプリング係数 (sway_coeff)</div>
                 <input
                   type="number"
                   className="styled-input"
                   step={0.1}
-                  value={params.sway_coeff}
+                  value={params.sway_coeff ?? -1.0}
                   onChange={(e) => handleChange('sway_coeff', parseFloat(e.target.value))}
                 />
               </div>
             </div>
 
-            {/* TeaCache 高速化設定 */}
+            {/* F. TeaCache 高速化設定 */}
             <div style={{ background: 'var(--color-obsidian)', padding: '12px', borderRadius: 'var(--radius-inputs)', border: '1px solid var(--color-graphite)' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <div className="input-label" style={{ margin: 0, fontSize: '12px', color: 'var(--color-paper)' }}>
@@ -707,8 +1166,27 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             </div>
 
-            {/* システムトグル: Preload, Compile, Debug */}
+            {/* G. システムトグル: Context KV Cache, Preload, Compile, Debug */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              {/* Context KV Cache */}
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px', background: 'var(--color-obsidian)', borderRadius: 'var(--radius-buttons)', border: '1px solid var(--color-graphite)' }}>
+                <div>
+                  <div style={{ fontSize: '12.5px', fontWeight: 510, color: 'var(--color-paper)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <Activity size={14} style={{ color: 'var(--color-signal-teal)' }} />
+                    コンテキスト K/V キャッシュ (context_kv_cache)
+                  </div>
+                  <div style={{ fontSize: '11px', color: 'var(--color-fog)' }}>
+                    Text / Caption / Speaker の射影を事前計算してサンプリングループを大幅に高速化します（推奨: ON）。
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={params.context_kv_cache !== false}
+                  onChange={(e) => handleChange('context_kv_cache', e.target.checked)}
+                  style={{ width: '16px', height: '16px', accentColor: 'var(--color-acid-lime)', cursor: 'pointer' }}
+                />
+              </div>
+
               {/* Preload */}
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px', background: 'var(--color-obsidian)', borderRadius: 'var(--radius-buttons)', border: '1px solid var(--color-graphite)' }}>
                 <div>
