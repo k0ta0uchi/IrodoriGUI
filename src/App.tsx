@@ -4,7 +4,6 @@ import { listen } from '@tauri-apps/api/event';
 import { Header } from './components/Header';
 import { Sidebar } from './components/Sidebar';
 import { TTSView } from './views/TTSView';
-import { VoiceDesignView } from './views/VoiceDesignView';
 import { CharactersView } from './views/CharactersView';
 import { SettingsView } from './views/SettingsView';
 import { HistoryView } from './views/HistoryView';
@@ -388,9 +387,8 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  // Text & Settings Restoration states from History
-  const [ttsRestoreText, setTtsRestoreText] = useState<string | null>(null);
-  const [voiceDesignRestore, setVoiceDesignRestore] = useState<{ text: string; caption?: string } | null>(null);
+  // Text & Settings Restoration state from History
+  const [ttsRestoreData, setTtsRestoreData] = useState<{ text: string; caption?: string } | null>(null);
 
   const handleRestoreFromHistory = useCallback((record: GenerationRecord) => {
     try {
@@ -402,16 +400,11 @@ export const App: React.FC = () => {
       console.warn('Failed to parse params_json from history record:', e);
     }
 
-    if (record.mode === 'voicedesign') {
-      setVoiceDesignRestore({
-        text: record.text,
-        caption: record.caption || '',
-      });
-      setActiveTab('voicedesign');
-    } else {
-      setTtsRestoreText(record.text);
-      setActiveTab('tts');
-    }
+    setTtsRestoreData({
+      text: record.text,
+      caption: record.caption || '',
+    });
+    setActiveTab('tts');
     addLog(`履歴から設定・テキストを復元しました: "${record.text.substring(0, 15)}..."`, 'success');
   }, []);
 
@@ -443,21 +436,8 @@ export const App: React.FC = () => {
               params={params}
               setParams={setParams}
               onNavigateToSettings={() => setActiveTab('settings')}
-              restoreText={ttsRestoreText}
-              onClearRestoreText={() => setTtsRestoreText(null)}
-            />
-          </div>
-
-          <div style={{ display: activeTab === 'voicedesign' ? 'block' : 'none' }}>
-            <VoiceDesignView
-              onGenerate={handleGenerate}
-              isGenerating={isGenerating}
-              characters={characters}
-              params={params}
-              setParams={setParams}
-              onNavigateToSettings={() => setActiveTab('settings')}
-              restoreData={voiceDesignRestore}
-              onClearRestoreData={() => setVoiceDesignRestore(null)}
+              restoreData={ttsRestoreData}
+              onClearRestoreData={() => setTtsRestoreData(null)}
             />
           </div>
 

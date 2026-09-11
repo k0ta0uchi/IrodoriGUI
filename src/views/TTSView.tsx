@@ -8,6 +8,7 @@ import {
   Users,
   ChevronUp,
   ChevronDown,
+  ChevronRight,
   Scissors,
   Layers,
   CheckCircle2,
@@ -15,6 +16,10 @@ import {
   Square,
   Download,
   Volume2,
+  Sparkles,
+  History,
+  X,
+  FileText,
 } from 'lucide-react';
 import { EmojiPalette } from '../components/EmojiPalette';
 import { DropZone } from '../components/DropZone';
@@ -24,6 +29,47 @@ import { CandidateAudio, Character, GenerationParams, TextSegment } from '../typ
 import { openFileDialog, saveFileDialog } from '../utils/dialog';
 import { splitTextIntoSegments } from '../utils/textSplitter';
 
+const STORAGE_KEY_PROMPT_HISTORY = 'irodori_prompt_history';
+
+interface PromptHistoryEntry {
+  id: string;
+  text: string;
+  timestamp: string;
+}
+
+const DEFAULT_PROMPT_HISTORY: PromptHistoryEntry[] = [
+  {
+    id: 'default_ph_1',
+    text: '低く落ち着いた大人の男性の声。低めのトーンで、深みのある穏やかな語り口。',
+    timestamp: 'プリセット',
+  },
+  {
+    id: 'default_ph_2',
+    text: '深く傷つき、今にも泣き出しそうな様子。声が震えており、悲痛なトーンで弱々しく話す。',
+    timestamp: 'プリセット',
+  },
+  {
+    id: 'default_ph_3',
+    text: '落ち着いた大人の女性。少し微笑みながら、親しい友人に優しく語りかけるように話す。',
+    timestamp: 'プリセット',
+  },
+  {
+    id: 'default_ph_4',
+    text: '元気で明るい少女の声。弾むような高めのトーンで、楽しそうに話す。',
+    timestamp: 'プリセット',
+  },
+  {
+    id: 'default_ph_5',
+    text: 'クールで知的な若い男性の声。低めの落ち着いたトーンで、淡々と語りかける。',
+    timestamp: 'プリセット',
+  },
+  {
+    id: 'default_ph_6',
+    text: 'アナウンサーのように明瞭で聞き取りやすい、中立的で信頼感のあるナレーションのトーン。',
+    timestamp: 'プリセット',
+  },
+];
+
 interface TTSViewProps {
   onGenerate: (params: Partial<GenerationParams>) => Promise<CandidateAudio[]>;
   isGenerating: boolean;
@@ -31,6 +77,8 @@ interface TTSViewProps {
   params: GenerationParams;
   setParams: React.Dispatch<React.SetStateAction<GenerationParams>>;
   onNavigateToSettings?: () => void;
+  restoreData?: { text: string; caption?: string } | null;
+  onClearRestoreData?: () => void;
   restoreText?: string | null;
   onClearRestoreText?: () => void;
 }
@@ -42,6 +90,8 @@ export const TTSView: React.FC<TTSViewProps> = ({
   params,
   setParams,
   onNavigateToSettings,
+  restoreData,
+  onClearRestoreData,
   restoreText,
   onClearRestoreText,
 }) => {
@@ -57,9 +107,100 @@ export const TTSView: React.FC<TTSViewProps> = ({
   ]);
   const [activeSegmentId, setActiveSegmentId] = useState<string>('seg_1');
 
-  // Handle history restore
+  // Acting & Voice Design Caption Prompt State
+  const [caption, setCaption] = useState<string>('');
+  const [showCaptionSection, setShowCaptionSection] = useState<boolean>(false);
+
+  // Prompt history state
+  const [promptHistory, setPromptHistory] = useState<PromptHistoryEntry[]>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY_PROMPT_HISTORY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+    } catch (e) {
+      console.warn('Failed to load prompt history:', e);
+    }
+    return DEFAULT_PROMPT_HISTORY;
+  });
+  const [showHistoryMenu, setShowHistoryMenu] = useState<boolean>(false);
+  const historyContainerRef = useRef<HTMLDivElement | null>(null);
+
+  // Close history menu when clicking outside
   useEffect(() => {
-    if (restoreText) {
+    const handleClickOutside = (e: MouseEvent) => {
+      if (historyContainerRef.current && !historyContainerRef.current.contains(e.target as Node)) {
+        setShowHistoryMenu(false);
+      }
+    };
+    if (showHistoryMenu) {
+      document.addEventListener('mousedown', handleClickOutside);
+    }
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+    };
+  }, [showHistoryMenu]);
+
+  const savePromptToHistory = (promptText: string) => {
+    const trimmed = promptText.trim();
+    if (!trimmed) return;
+
+    setPromptHistory((prev) => {
+      const filtered = prev.filter((p) => p.text.trim() !== trimmed);
+      const newEntry: PromptHistoryEntry = {
+        id: Date.now().toString(),
+        text: trimmed,
+        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      };
+      const updated = [newEntry, ...filtered].slice(0, 30);
+      try {
+        localStorage.setItem(STORAGE_KEY_PROMPT_HISTORY, JSON.stringify(updated));
+      } catch (e) {
+        console.warn('Failed to save prompt history:', e);
+      }
+      return updated;
+    });
+  };
+
+  const deletePromptFromHistory = (id: string) => {
+    setPromptHistory((prev) => {
+      const updated = prev.filter((p) => p.id !== id);
+      try {
+        localStorage.setItem(STORAGE_KEY_PROMPT_HISTORY, JSON.stringify(updated));
+      } catch (e) {
+        console.warn('Failed to delete prompt from history:', e);
+      }
+      return updated;
+    });
+  };
+
+  const clearPromptHistory = () => {
+    setPromptHistory([]);
+    try {
+      localStorage.removeItem(STORAGE_KEY_PROMPT_HISTORY);
+    } catch (e) {
+      console.warn('Failed to clear prompt history:', e);
+    }
+  };
+
+  // Handle history restore (both full restoreData with caption, and restoreText)
+  useEffect(() => {
+    if (restoreData) {
+      setSegments([
+        {
+          id: 'seg_restored_' + Date.now(),
+          text: restoreData.text,
+          status: 'idle',
+        },
+      ]);
+      setActiveSegmentId('seg_restored_' + Date.now());
+      if (restoreData.caption) {
+        setCaption(restoreData.caption);
+        setShowCaptionSection(true);
+      }
+      if (onClearRestoreData) onClearRestoreData();
+    } else if (restoreText) {
       setSegments([
         {
           id: 'seg_restored_' + Date.now(),
@@ -70,7 +211,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
       setActiveSegmentId('seg_restored_' + Date.now());
       if (onClearRestoreText) onClearRestoreText();
     }
-  }, [restoreText]);
+  }, [restoreData, restoreText]);
 
   // Segment Selection & Continuous Playback & Audio Merge
   const [selectedSegmentIds, setSelectedSegmentIds] = useState<Set<string>>(new Set());
@@ -96,6 +237,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
   const [noRef, setNoRef] = useState<boolean>(false);
   const [showEmoji, setShowEmoji] = useState<boolean>(true);
 
+  // Character selection auto-populates reference wavs, embed, lora, and acting prompt
   const handleSelectCharacter = (charId: string) => {
     setSelectedCharId(charId);
     if (!charId) return;
@@ -106,6 +248,51 @@ export const TTSView: React.FC<TTSViewProps> = ({
       setSpeakerEmbed(char.speaker_embed || '');
       setLoraAdapter(char.lora_adapter || '');
       setNoRef(false);
+      if (char.caption && char.caption.trim()) {
+        setCaption(char.caption.trim());
+        setShowCaptionSection(true);
+      }
+    }
+  };
+
+  // Estimate duration in seconds (~6 chars per second for Japanese)
+  const estimateDuration = (text: string): number => {
+    const clean = text.replace(/[\s\n\r]/g, '');
+    return Math.max(0.5, parseFloat((clean.length / 6.0).toFixed(1)));
+  };
+
+  const totalCharacters = segments.reduce((acc, s) => acc + s.text.replace(/[\s\n\r]/g, '').length, 0);
+  const totalEstimatedSeconds = (totalCharacters / 6.0).toFixed(1);
+
+  // Import script from .txt or .md file
+  const handleImportTextFile = async () => {
+    const paths = await openFileDialog({
+      title: 'テキストファイル (.txt / .md) をインポート',
+      filterName: 'Text Files',
+      extensions: ['txt', 'md', 'text'],
+      multiple: false,
+    });
+    if (paths.length > 0) {
+      try {
+        const filePath = paths[0];
+        const res = await fetch(`http://127.0.0.1:50021/api/file?path=${encodeURIComponent(filePath)}`);
+        const content = await res.text();
+        if (content && content.trim()) {
+          const splitStrings = splitTextIntoSegments(content);
+          if (splitStrings.length > 0) {
+            const newSegs: TextSegment[] = splitStrings.map((txt, idx) => ({
+              id: `seg_imported_${Date.now()}_${idx}`,
+              text: txt,
+              status: 'idle',
+            }));
+            setSegments(newSegs);
+            setSelectedSegmentIds(new Set());
+          }
+        }
+      } catch (err) {
+        console.error('Failed reading text file:', err);
+        alert('テキストファイルの読み込みに失敗しました: ' + err);
+      }
     }
   };
 
@@ -420,12 +607,18 @@ export const TTSView: React.FC<TTSViewProps> = ({
     const seg = segments.find((s) => s.id === segId);
     if (!seg || !seg.text.trim()) return;
 
+    // Save prompt to history if caption is used
+    if (caption.trim()) {
+      savePromptToHistory(caption);
+    }
+
     setSegments((prev) =>
       prev.map((s) => (s.id === segId ? { ...s, status: 'generating' } : s))
     );
 
     const candidates = await onGenerate({
       text: seg.text,
+      caption: caption.trim() ? caption.trim() : undefined,
       ref_wavs: refWavs.length > 0 ? refWavs : undefined,
       speaker_embed: speakerEmbed ? speakerEmbed : undefined,
       lora_adapter: loraAdapter ? loraAdapter : undefined,
@@ -481,11 +674,368 @@ export const TTSView: React.FC<TTSViewProps> = ({
         </div>
       )}
 
+      {/* 🎭 声質・演技の指示プロンプト（統合アコーディオン／トグル） */}
+      <div style={{ background: 'var(--color-obsidian)', borderRadius: 'var(--radius-inputs)', border: '1px solid var(--color-graphite)', overflow: 'hidden' }}>
+        <button
+          type="button"
+          onClick={() => setShowCaptionSection(!showCaptionSection)}
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            width: '100%',
+            padding: '10px 14px',
+            background: 'transparent',
+            border: 'none',
+            color: 'var(--color-paper)',
+            cursor: 'pointer',
+            textAlign: 'left',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            <Sparkles size={14} style={{ color: caption.trim() ? 'var(--color-acid-lime)' : 'var(--color-fog)' }} />
+            <span style={{ fontSize: '12.5px', fontWeight: 590, color: 'var(--color-paper)' }}>
+              声質・演技の指示プロンプト
+            </span>
+            <span style={{ fontSize: '11px', color: 'var(--color-fog)' }}>
+              （どう話してほしいかを言葉で指定・空欄時は通常読み上げ）
+            </span>
+            {caption.trim() && (
+              <span
+                style={{
+                  fontSize: '10px',
+                  padding: '1px 8px',
+                  borderRadius: '10px',
+                  background: 'rgba(228, 242, 34, 0.15)',
+                  color: 'var(--color-acid-lime)',
+                  border: '1px solid rgba(228, 242, 34, 0.3)',
+                  fontWeight: 600,
+                }}
+              >
+                🎭 演技指定中
+              </span>
+            )}
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '11.5px', color: 'var(--color-fog)' }}>
+            <span>{showCaptionSection ? '閉じる' : caption.trim() ? '指示を確認・編集' : '指示を追加'}</span>
+            {showCaptionSection ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+          </div>
+        </button>
+
+        {showCaptionSection && (
+          <div style={{ padding: '0 14px 14px 14px', borderTop: '1px solid rgba(255, 255, 255, 0.05)', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            {/* ヘッダーツールバー: 履歴ボタン ＆ 感情プリセット */}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '10px', flexWrap: 'wrap', gap: '8px' }}>
+              {/* 履歴ドロップダウン */}
+              <div style={{ position: 'relative' }} ref={historyContainerRef}>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  style={{
+                    fontSize: '11px',
+                    padding: '3px 8px',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '4px',
+                    background: showHistoryMenu ? 'var(--color-carbon)' : undefined,
+                    borderColor: showHistoryMenu ? 'var(--accent-purple)' : undefined,
+                    color: promptHistory.length > 0 ? 'var(--color-paper)' : 'var(--color-fog)',
+                  }}
+                  onClick={() => setShowHistoryMenu(!showHistoryMenu)}
+                  title="プロンプト履歴を表示"
+                >
+                  <History size={12} style={{ color: 'var(--accent-purple)' }} />
+                  <span>履歴</span>
+                  {promptHistory.length > 0 && (
+                    <span
+                      style={{
+                        fontSize: '10px',
+                        padding: '0 5px',
+                        borderRadius: '8px',
+                        background: 'rgba(192, 132, 252, 0.18)',
+                        color: 'var(--accent-purple)',
+                        fontWeight: 600,
+                      }}
+                    >
+                      {promptHistory.length}
+                    </span>
+                  )}
+                  <ChevronDown
+                    size={11}
+                    style={{
+                      opacity: 0.7,
+                      transform: showHistoryMenu ? 'rotate(180deg)' : 'none',
+                      transition: 'transform 0.15s ease',
+                    }}
+                  />
+                </button>
+
+                {/* 履歴ポップオーバーメニュー */}
+                {showHistoryMenu && (
+                  <div
+                    style={{
+                      position: 'absolute',
+                      top: 'calc(100% + 6px)',
+                      left: 0,
+                      width: '380px',
+                      maxWidth: '85vw',
+                      background: 'var(--color-obsidian)',
+                      border: '1px solid var(--color-graphite)',
+                      borderRadius: 'var(--radius-cards)',
+                      boxShadow: '0 12px 32px rgba(0, 0, 0, 0.75)',
+                      zIndex: 1000,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      overflow: 'hidden',
+                      animation: 'fadeIn 0.15s ease',
+                    }}
+                  >
+                    {/* メニューヘッダー */}
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        padding: '8px 12px',
+                        borderBottom: '1px solid var(--color-graphite)',
+                        background: 'rgba(0, 0, 0, 0.25)',
+                      }}
+                    >
+                      <span style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--color-paper)' }}>
+                        指示プロンプト履歴 ({promptHistory.length}件)
+                      </span>
+                      {caption.trim() && (
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          style={{ fontSize: '10.5px', padding: '2px 8px', display: 'flex', alignItems: 'center', gap: '4px' }}
+                          onClick={() => {
+                            savePromptToHistory(caption);
+                          }}
+                          title="現在の入力内容を履歴に追加"
+                        >
+                          <Plus size={11} />
+                          <span>現在値を保存</span>
+                        </button>
+                      )}
+                    </div>
+
+                    {/* 履歴リスト */}
+                    <div style={{ maxHeight: '240px', overflowY: 'auto', display: 'flex', flexDirection: 'column' }}>
+                      {promptHistory.length === 0 ? (
+                        <div style={{ padding: '24px 16px', textAlign: 'center', fontSize: '12px', color: 'var(--color-ash)' }}>
+                          履歴はまだありません。<br />音声合成時に自動的に記録されます。
+                        </div>
+                      ) : (
+                        promptHistory.map((item) => {
+                          const isCurrent = item.text.trim() === caption.trim();
+                          return (
+                            <div
+                              key={item.id}
+                              className="prompt-history-item"
+                              onClick={() => {
+                                setCaption(item.text);
+                                setShowHistoryMenu(false);
+                              }}
+                              style={{
+                                display: 'flex',
+                                alignItems: 'flex-start',
+                                justifyContent: 'space-between',
+                                padding: '8px 12px',
+                                gap: '8px',
+                                borderBottom: '1px solid rgba(255, 255, 255, 0.04)',
+                                background: isCurrent ? 'rgba(192, 132, 252, 0.08)' : 'transparent',
+                                cursor: 'pointer',
+                                transition: 'background 0.12s ease',
+                              }}
+                            >
+                              <div style={{ flex: 1, minWidth: 0 }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '2px' }}>
+                                  {item.timestamp && (
+                                    <span style={{ fontSize: '10px', color: 'var(--color-ash)', fontFamily: 'var(--font-mono)' }}>
+                                      {item.timestamp}
+                                    </span>
+                                  )}
+                                  {isCurrent && (
+                                    <span style={{ fontSize: '9.5px', color: 'var(--accent-purple)', fontWeight: 600 }}>
+                                      [使用中]
+                                    </span>
+                                  )}
+                                </div>
+                                <div
+                                  style={{
+                                    fontSize: '11.5px',
+                                    color: isCurrent ? 'var(--color-paper)' : 'var(--color-mist)',
+                                    lineHeight: 1.45,
+                                    display: '-webkit-box',
+                                    WebkitLineClamp: 2,
+                                    WebkitBoxOrient: 'vertical',
+                                    overflow: 'hidden',
+                                  }}
+                                  title={item.text}
+                                >
+                                  {item.text}
+                                </div>
+                              </div>
+
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  deletePromptFromHistory(item.id);
+                                }}
+                                style={{
+                                  background: 'transparent',
+                                  border: 'none',
+                                  color: 'var(--color-fog)',
+                                  cursor: 'pointer',
+                                  padding: '2px',
+                                  opacity: 0.6,
+                                  borderRadius: '4px',
+                                  flexShrink: 0,
+                                }}
+                                title="この履歴を削除"
+                                onMouseEnter={(e) => ((e.currentTarget as HTMLElement).style.opacity = '1')}
+                                onMouseLeave={(e) => ((e.currentTarget as HTMLElement).style.opacity = '0.6')}
+                              >
+                                <X size={12} />
+                              </button>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+
+                    {/* メニューフッター */}
+                    {promptHistory.length > 0 && (
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'flex-end',
+                          padding: '6px 12px',
+                          borderTop: '1px solid var(--color-graphite)',
+                          background: 'rgba(0, 0, 0, 0.15)',
+                        }}
+                      >
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (confirm('指示プロンプトの履歴をすべて消去しますか？')) {
+                              clearPromptHistory();
+                            }
+                          }}
+                          style={{
+                            background: 'transparent',
+                            border: 'none',
+                            color: 'var(--color-ash)',
+                            fontSize: '10.5px',
+                            cursor: 'pointer',
+                            padding: '2px 4px',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '4px',
+                          }}
+                        >
+                          <Trash2 size={11} />
+                          <span>履歴をすべてクリア</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* 感情・声質プリセットピル */}
+              <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  style={{ fontSize: '11px', padding: '2px 8px' }}
+                  onClick={() => setCaption('低く落ち着いた大人の男性の声。低めのトーンで、深みのある穏やかな語り口。')}
+                >
+                  低音男性（大人）
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  style={{ fontSize: '11px', padding: '2px 8px' }}
+                  onClick={() => setCaption('クールで知的な若い男性の声。低めの落ち着いたトーンで、淡々と語りかける。')}
+                >
+                  クール青年
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  style={{ fontSize: '11px', padding: '2px 8px' }}
+                  onClick={() => setCaption('落ち着いた大人の女性。少し微笑みながら、親しい友人に優しく語りかけるように話す。')}
+                >
+                  落ち着いた女性
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  style={{ fontSize: '11px', padding: '2px 8px' }}
+                  onClick={() => setCaption('元気で明るい少女の声。弾むような高めのトーンで、楽しそうに話す。')}
+                >
+                  元気な少女
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  style={{ fontSize: '11px', padding: '2px 8px' }}
+                  onClick={() => setCaption('アナウンサーのように明瞭で聞き取りやすい、中立的で信頼感のあるナレーションのトーン。')}
+                >
+                  ナレーション
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  style={{ fontSize: '11px', padding: '2px 8px' }}
+                  onClick={() => setCaption('深く傷つき、今にも泣き出しそうな様子。声が震えており、悲痛なトーンで弱々しく話す。')}
+                >
+                  悲痛・泣き
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  style={{ fontSize: '11px', padding: '2px 8px' }}
+                  onClick={() => setCaption('誰にも聞かれないように耳元でそっと囁くような、息の成分が多いひそひそ声。')}
+                >
+                  囁き
+                </button>
+                {caption.trim() && (
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    style={{ fontSize: '10.5px', padding: '2px 6px', color: 'var(--color-coral-red)' }}
+                    onClick={() => setCaption('')}
+                    title="プロンプトを消去して通常読み上げに戻す"
+                  >
+                    クリア
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* テキストエリア */}
+            <textarea
+              className="text-textarea"
+              style={{ minHeight: '65px', fontSize: '12.5px' }}
+              value={caption}
+              onChange={(e) => setCaption(e.target.value)}
+              placeholder="例: 低く落ち着いた大人の男性の声。深みのあるトーンで、穏やかに語りかける。（空欄の場合は通常のTTS読み上げになります）"
+            />
+          </div>
+        )}
+      </div>
+
       {/* クイック音声調整バー (話速・話者類似度・ステップ数・シード等のインライン調整) */}
       <QuickSettingsBar
         params={params}
         setParams={setParams}
-        showCaptionControl={false}
+        showCaptionControl={caption.trim().length > 0}
         onNavigateToSettings={onNavigateToSettings}
       />
 
@@ -494,9 +1044,19 @@ export const TTSView: React.FC<TTSViewProps> = ({
         <div className="input-label" style={{ marginBottom: '10px' }}>
           <span style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px', color: 'var(--color-paper)', fontWeight: 510 }}>
             <Layers size={15} style={{ color: 'var(--color-fog)' }} />
-            読み上げテキスト ({segments.length} 行)
+            読み上げテキスト ({segments.length} 行 / 計 {totalCharacters} 文字 / 推定 {totalEstimatedSeconds} 秒)
           </span>
-          <div style={{ display: 'flex', gap: '6px' }}>
+          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn-secondary"
+              style={{ fontSize: '12px', padding: '4px 10px', display: 'flex', alignItems: 'center', gap: '4px' }}
+              onClick={handleImportTextFile}
+              title="テキストファイル (.txt / .md) から台本を読み込み、自動分割"
+            >
+              <FileText size={13} />
+              <span>台本読込 (.txt)</span>
+            </button>
             <button
               type="button"
               className="btn-secondary"
@@ -687,6 +1247,9 @@ export const TTSView: React.FC<TTSViewProps> = ({
                       }}
                     >
                       行 #{idx + 1}
+                    </span>
+                    <span style={{ fontSize: '10.5px', color: 'var(--color-ash)', fontFamily: 'var(--font-mono)' }}>
+                      ({seg.text.replace(/[\s\n\r]/g, '').length} 文字 / 約 {estimateDuration(seg.text)} 秒)
                     </span>
 
                     {isCurrentPlaying && (
