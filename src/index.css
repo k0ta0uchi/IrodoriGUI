@@ -656,3 +656,16 @@ audio {
   }
 }
 
+/* Docked Log Tray Handle */
+.docked-log-handle {
+  transition: background-color var(--transition-fast), color var(--transition-fast);
+}
+
+.docked-log-handle:hover {
+  background-color: var(--color-obsidian) !important;
+}
+
+.docked-log-handle:hover .log-handle-title {
+  color: var(--color-paper) !important;
+}
+

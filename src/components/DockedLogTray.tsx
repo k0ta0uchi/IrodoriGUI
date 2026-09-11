@@ -160,8 +160,6 @@ export const DockedLogTray: React.FC<DockedLogTrayProps> = ({ logs, onClearLogs 
     URL.revokeObjectURL(url);
   };
 
-  const latestLog = logs[logs.length - 1];
-
   const getLevelColor = (level: string) => {
     switch (level) {
       case 'error':
@@ -219,126 +217,97 @@ export const DockedLogTray: React.FC<DockedLogTrayProps> = ({ logs, onClearLogs 
         </div>
       )}
 
-      {/* Docked Bar Header (Always visible at the bottom) */}
+      {/* Docked Bar Header / Handle (Always visible at the bottom) */}
       <div
+        className="docked-log-handle"
+        onClick={toggleExpanded}
         style={{
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
-          padding: '5px 14px',
-          height: '34px',
-          background: isExpanded ? 'rgba(0, 0, 0, 0.4)' : 'transparent',
+          padding: '4px 16px',
+          height: isExpanded ? '34px' : '28px',
+          background: isExpanded ? 'rgba(0, 0, 0, 0.4)' : 'var(--color-carbon)',
           borderBottom: isExpanded ? '1px solid var(--color-graphite)' : 'none',
           userSelect: 'none',
+          cursor: 'pointer',
         }}
+        title={isExpanded ? 'システムログを折りたたむ (Ctrl + `)' : 'システムログを展開する (Ctrl + `)'}
       >
-        {/* Left: Terminal Icon, Title & Badges & Preview */}
+        {/* Left: Terminal Icon, Title & Error/Warn Badges */}
         <div
-          onClick={toggleExpanded}
           style={{
             display: 'flex',
             alignItems: 'center',
-            gap: '10px',
-            cursor: 'pointer',
-            flex: 1,
-            minWidth: 0,
+            gap: '8px',
+            flexShrink: 0,
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
-            <Terminal size={14} style={{ color: isExpanded ? 'var(--accent-purple)' : 'var(--color-fog)' }} />
-            <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--color-paper)' }}>
-              システムログ
-            </span>
+          <Terminal size={13} style={{ color: isExpanded ? 'var(--accent-purple)' : 'var(--color-fog)' }} />
+          <span
+            className="log-handle-title"
+            style={{ fontSize: '12px', fontWeight: 600, color: isExpanded ? 'var(--color-paper)' : 'var(--color-mist)' }}
+          >
+            システムログ
+          </span>
 
-            {/* Error badge */}
-            {counts.error > 0 && (
-              <span
-                style={{
-                  fontSize: '10.5px',
-                  padding: '1px 6px',
-                  borderRadius: '10px',
-                  background: 'rgba(239, 68, 68, 0.2)',
-                  color: '#ef4444',
-                  fontWeight: 600,
-                  border: '1px solid rgba(239, 68, 68, 0.4)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '3px',
-                }}
-              >
-                <AlertCircle size={10} />
-                {counts.error}
-              </span>
-            )}
-
-            {/* Warn badge */}
-            {counts.warn > 0 && (
-              <span
-                style={{
-                  fontSize: '10.5px',
-                  padding: '1px 6px',
-                  borderRadius: '10px',
-                  background: 'rgba(245, 158, 11, 0.2)',
-                  color: '#f59e0b',
-                  fontWeight: 600,
-                  border: '1px solid rgba(245, 158, 11, 0.4)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '3px',
-                }}
-              >
-                <AlertTriangle size={10} />
-                {counts.warn}
-              </span>
-            )}
-          </div>
-
-          {/* Latest line preview (collapsed mode only) */}
-          {!isExpanded && latestLog && (
-            <div
+          {/* Error badge */}
+          {counts.error > 0 && (
+            <span
               style={{
+                fontSize: '10.5px',
+                padding: '1px 6px',
+                borderRadius: '10px',
+                background: 'rgba(239, 68, 68, 0.2)',
+                color: '#ef4444',
+                fontWeight: 600,
+                border: '1px solid rgba(239, 68, 68, 0.4)',
                 display: 'flex',
                 alignItems: 'center',
-                gap: '8px',
-                fontSize: '11.5px',
-                color: 'var(--color-mist)',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-                fontFamily: 'var(--font-mono)',
-                opacity: 0.85,
-                marginLeft: '8px',
+                gap: '3px',
               }}
             >
-              <span style={{ color: getLevelColor(latestLog.level).text }}>
-                [{latestLog.level.toUpperCase()}]
-              </span>
-              <span>{latestLog.message}</span>
-            </div>
+              <AlertCircle size={10} />
+              {counts.error}
+            </span>
+          )}
+
+          {/* Warn badge */}
+          {counts.warn > 0 && (
+            <span
+              style={{
+                fontSize: '10.5px',
+                padding: '1px 6px',
+                borderRadius: '10px',
+                background: 'rgba(245, 158, 11, 0.2)',
+                color: '#f59e0b',
+                fontWeight: 600,
+                border: '1px solid rgba(245, 158, 11, 0.4)',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '3px',
+              }}
+            >
+              <AlertTriangle size={10} />
+              {counts.warn}
+            </span>
           )}
         </div>
 
-        {/* Right: Shortcut hint & Toggle Chevron */}
+        {/* Right: Shortcut hint & Toggle Chevron Handle */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
           <span style={{ fontSize: '10.5px', color: 'var(--color-ash)', fontFamily: 'var(--font-mono)' }}>
             Ctrl + `
           </span>
-          <button
-            type="button"
-            onClick={toggleExpanded}
+          <div
             style={{
-              background: 'transparent',
-              border: 'none',
               color: 'var(--color-fog)',
-              cursor: 'pointer',
-              padding: '4px',
               display: 'flex',
               alignItems: 'center',
             }}
-            title={isExpanded ? 'ログを折りたたむ' : 'ログを展開する'}
           >
-            {isExpanded ? <ChevronDown size={16} /> : <ChevronUp size={16} />}
-          </button>
+            {isExpanded ? <ChevronDown size={15} /> : <ChevronUp size={15} />}
+          </div>
         </div>
       </div>
 
