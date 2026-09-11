@@ -31,6 +31,8 @@ interface TTSViewProps {
   params: GenerationParams;
   setParams: React.Dispatch<React.SetStateAction<GenerationParams>>;
   onNavigateToSettings?: () => void;
+  restoreText?: string | null;
+  onClearRestoreText?: () => void;
 }
 
 export const TTSView: React.FC<TTSViewProps> = ({
@@ -40,6 +42,8 @@ export const TTSView: React.FC<TTSViewProps> = ({
   params,
   setParams,
   onNavigateToSettings,
+  restoreText,
+  onClearRestoreText,
 }) => {
   const [selectedCharId, setSelectedCharId] = useState<string>('');
   
@@ -52,6 +56,21 @@ export const TTSView: React.FC<TTSViewProps> = ({
     },
   ]);
   const [activeSegmentId, setActiveSegmentId] = useState<string>('seg_1');
+
+  // Handle history restore
+  useEffect(() => {
+    if (restoreText) {
+      setSegments([
+        {
+          id: 'seg_restored_' + Date.now(),
+          text: restoreText,
+          status: 'idle',
+        },
+      ]);
+      setActiveSegmentId('seg_restored_' + Date.now());
+      if (onClearRestoreText) onClearRestoreText();
+    }
+  }, [restoreText]);
 
   // Segment Selection & Continuous Playback & Audio Merge
   const [selectedSegmentIds, setSelectedSegmentIds] = useState<Set<string>>(new Set());

@@ -29,6 +29,8 @@ interface VoiceDesignViewProps {
   params: GenerationParams;
   setParams: React.Dispatch<React.SetStateAction<GenerationParams>>;
   onNavigateToSettings?: () => void;
+  restoreData?: { text: string; caption?: string } | null;
+  onClearRestoreData?: () => void;
 }
 
 export const VoiceDesignView: React.FC<VoiceDesignViewProps> = ({
@@ -38,6 +40,8 @@ export const VoiceDesignView: React.FC<VoiceDesignViewProps> = ({
   params,
   setParams,
   onNavigateToSettings,
+  restoreData,
+  onClearRestoreData,
 }) => {
   const [selectedCharId, setSelectedCharId] = useState<string>('');
   
@@ -49,6 +53,23 @@ export const VoiceDesignView: React.FC<VoiceDesignViewProps> = ({
     },
   ]);
   const [caption, setCaption] = useState('深く傷つき、今にも泣き出しそうな様子。声が震えており、悲痛なトーンで弱々しく話す。');
+
+  // Handle history restore
+  useEffect(() => {
+    if (restoreData) {
+      setSegments([
+        {
+          id: 'vd_restored_' + Date.now(),
+          text: restoreData.text,
+          status: 'idle',
+        },
+      ]);
+      if (restoreData.caption) {
+        setCaption(restoreData.caption);
+      }
+      if (onClearRestoreData) onClearRestoreData();
+    }
+  }, [restoreData]);
   const [refWavs, setRefWavs] = useState<string[]>([]);
   const [loraAdapter, setLoraAdapter] = useState<string>('');
 

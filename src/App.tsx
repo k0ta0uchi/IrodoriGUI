@@ -353,8 +353,36 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  // Text & Settings Restoration states from History
+  const [ttsRestoreText, setTtsRestoreText] = useState<string | null>(null);
+  const [voiceDesignRestore, setVoiceDesignRestore] = useState<{ text: string; caption?: string } | null>(null);
+
+  const handleRestoreFromHistory = useCallback((record: GenerationRecord) => {
+    try {
+      if (record.params_json) {
+        const parsed = JSON.parse(record.params_json);
+        setParams((prev) => ({ ...prev, ...parsed }));
+      }
+    } catch (e) {
+      console.warn('Failed to parse params_json from history record:', e);
+    }
+
+    if (record.mode === 'voicedesign') {
+      setVoiceDesignRestore({
+        text: record.text,
+        caption: record.caption || '',
+      });
+      setActiveTab('voicedesign');
+    } else {
+      setTtsRestoreText(record.text);
+      setActiveTab('tts');
+    }
+    addLog(`履歴から設定・テキストを復元しました: "${record.text.substring(0, 15)}..."`, 'success');
+  }, []);
+
   return (
     <div className="app-container">
+      {/* Modern Sidebar Navigation */}
       <Sidebar
         activeTab={activeTab}
         setActiveTab={setActiveTab}
@@ -380,6 +408,8 @@ export const App: React.FC = () => {
               params={params}
               setParams={setParams}
               onNavigateToSettings={() => setActiveTab('settings')}
+              restoreText={ttsRestoreText}
+              onClearRestoreText={() => setTtsRestoreText(null)}
             />
           </div>
 
@@ -391,6 +421,8 @@ export const App: React.FC = () => {
               params={params}
               setParams={setParams}
               onNavigateToSettings={() => setActiveTab('settings')}
+              restoreData={voiceDesignRestore}
+              onClearRestoreData={() => setVoiceDesignRestore(null)}
             />
           </div>
 
@@ -409,7 +441,15 @@ export const App: React.FC = () => {
           </div>
 
           <div style={{ display: activeTab === 'history' ? 'block' : 'none' }}>
-            <HistoryView history={history} onDelete={handleDeleteHistoryItem} onClear={handleClearHistory} />
+            <HistoryView
+              history={history}
+              setHistory={setHistory}
+              onDelete={handleDeleteHistoryItem}
+              onClear={handleClearHistory}
+              onRestore={handleRestoreFromHistory}
+              characters={characters}
+              setCharacters={setCharacters}
+            />
           </div>
 
           <div style={{ display: activeTab === 'logs' ? 'block' : 'none' }}>
