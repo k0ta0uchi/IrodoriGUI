@@ -28,6 +28,7 @@ import { save } from '@tauri-apps/plugin-dialog';
 import { openFileDialog, saveFileDialog } from '../utils/dialog';
 import { WaveformPlayer } from '../components/WaveformPlayer';
 import { ABCompareModal } from '../components/ABCompareModal';
+import { AudioTrimModal } from '../components/AudioTrimModal';
 
 interface HistoryViewProps {
   history: GenerationRecord[];
@@ -58,6 +59,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
 
   // Modals & Panels
   const [abComparePair, setAbComparePair] = useState<[GenerationRecord, GenerationRecord] | null>(null);
+  const [trimModalRecord, setTrimModalRecord] = useState<GenerationRecord | null>(null);
   const [showMergeModal, setShowMergeModal] = useState<boolean>(false);
   const [silenceMs, setSilenceMs] = useState<number>(200);
   const [isMerging, setIsMerging] = useState<boolean>(false);
@@ -710,6 +712,19 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
         />
       )}
 
+      {/* Audio Waveform Trim Modal */}
+      {trimModalRecord && (
+        <AudioTrimModal
+          record={trimModalRecord}
+          onClose={() => setTrimModalRecord(null)}
+          onTrimmed={(newRecord) => {
+            if (setHistory) {
+              setHistory((prev) => [newRecord, ...prev]);
+            }
+          }}
+        />
+      )}
+
       {/* Merge Modal Dialog */}
       {showMergeModal && (
         <div
@@ -1079,6 +1094,19 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
               </button>
             )}
 
+            {/* Visual Waveform Trim */}
+            <button
+              type="button"
+              className="btn-secondary"
+              style={{ fontSize: '11px', padding: '3px 8px', color: '#c084fc', borderColor: 'rgba(192, 132, 252, 0.3)' }}
+              onClick={() => setTrimModalRecord(record)}
+              disabled={isProcessing}
+              title="波形を見ながら開始・終了位置を指定して切り出します"
+            >
+              <Scissors size={12} />
+              <span>波形カット</span>
+            </button>
+
             {/* Auto Trim Silence */}
             <button
               type="button"
@@ -1089,7 +1117,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
               title="前後の余分な無音を自動検出し、タイトにカットした新規テイクを生成します"
             >
               <Scissors size={12} />
-              <span>{isProcessing ? '処理中...' : '無音カット'}</span>
+              <span>無音カット</span>
             </button>
 
             {/* Normalize Volume */}
