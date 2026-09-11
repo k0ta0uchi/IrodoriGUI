@@ -20,6 +20,10 @@ pub struct GenerationRecord {
     pub path: String,
     #[serde(default)]
     pub params_json: String,
+    #[serde(default)]
+    pub is_favorite: bool,
+    #[serde(default)]
+    pub tags: String,
 }
 
 pub struct HistoryDb {
@@ -47,10 +51,17 @@ impl HistoryDb {
                 caption TEXT,
                 mode TEXT NOT NULL,
                 path TEXT NOT NULL,
-                params_json TEXT NOT NULL DEFAULT ''
+                params_json TEXT NOT NULL DEFAULT '',
+                is_favorite INTEGER NOT NULL DEFAULT 0,
+                tags TEXT NOT NULL DEFAULT ''
             );",
         )
         .expect("failed to create generations table");
+
+        // Defensive migrations for existing databases
+        let _ = conn.execute("ALTER TABLE generations ADD COLUMN is_favorite INTEGER NOT NULL DEFAULT 0", []);
+        let _ = conn.execute("ALTER TABLE generations ADD COLUMN tags TEXT NOT NULL DEFAULT ''", []);
+
         Self {
             conn: Arc::new(Mutex::new(conn)),
         }
@@ -61,8 +72,8 @@ impl HistoryDb {
         for record in records {
             conn.execute(
                 "INSERT OR REPLACE INTO generations
-                 (id, timestamp, text, caption, mode, path, params_json)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                 (id, timestamp, text, caption, mode, path, params_json, is_favorite, tags)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 params![
                     record.id,
                     record.timestamp,
@@ -71,6 +82,8 @@ impl HistoryDb {
                     record.mode,
                     record.path,
                     record.params_json,
+                    if record.is_favorite { 1 } else { 0 },
+                    record.tags,
                 ],
             )
             .map_err(|e| format!("Failed to insert generation: {}", e))?;
@@ -82,18 +95,20 @@ impl HistoryDb {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let query = match limit {
             Some(n) => format!(
-                "SELECT id, timestamp, text, caption, mode, path, params_json
+                "SELECT id, timestamp, text, caption, mode, path, params_json, is_favorite, tags
                  FROM generations ORDER BY rowid DESC LIMIT {}",
                 n
             ),
             None => {
-                "SELECT id, timestamp, text, caption, mode, path, params_json
+                "SELECT id, timestamp, text, caption, mode, path, params_json, is_favorite, tags
                  FROM generations ORDER BY rowid DESC".to_string()
             }
         };
         let mut stmt = conn.prepare(&query).map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map([], |row| {
+                let fav_num: i32 = row.get(7).unwrap_or(0);
+                let tags_str: String = row.get(8).unwrap_or_default();
                 Ok(GenerationRecord {
                     id: row.get(0)?,
                     timestamp: row.get(1)?,
@@ -102,6 +117,8 @@ impl HistoryDb {
                     mode: row.get(4)?,
                     path: row.get(5)?,
                     params_json: row.get(6)?,
+                    is_favorite: fav_num != 0,
+                    tags: tags_str,
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -110,6 +127,19 @@ impl HistoryDb {
             out.push(row.map_err(|e| e.to_string())?);
         }
         Ok(out)
+    }
+
+    pub fn toggle_favorite(&self, id: &str) -> Result<bool, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE generations SET is_favorite = CASE WHEN is_favorite = 1 THEN 0 ELSE 1 END WHERE id = ?1",
+            params![id],
+        )
+        .map_err(|e| format!("Failed to toggle favorite: {}", e))?;
+
+        let mut stmt = conn.prepare("SELECT is_favorite FROM generations WHERE id = ?1").map_err(|e| e.to_string())?;
+        let fav: i32 = stmt.query_row(params![id], |r| r.get(0)).unwrap_or(0);
+        Ok(fav != 0)
     }
 
     pub fn delete(&self, id: &str) -> Result<(), String> {

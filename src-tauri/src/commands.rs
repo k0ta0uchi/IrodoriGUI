@@ -476,3 +476,55 @@ pub async fn save_file_dialog(
 
     rx.await.map_err(|e| format!("Dialog failed: {}", e))
 }
+
+#[tauri::command]
+pub async fn toggle_generation_favorite(
+    db: State<'_, HistoryDb>,
+    id: String,
+) -> Result<bool, String> {
+    db.toggle_favorite(&id)
+}
+
+#[tauri::command]
+pub async fn show_in_folder(path: String) -> Result<bool, String> {
+    #[cfg(target_os = "windows")]
+    {
+        let p = Path::new(&path);
+        if p.exists() {
+            let _ = std::process::Command::new("explorer")
+                .arg(format!("/select,{}", path))
+                .spawn();
+            return Ok(true);
+        }
+    }
+    Err(format!("File does not exist: {}", path))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BatchExportFile {
+    pub source_path: String,
+    pub file_name: String,
+}
+
+#[tauri::command]
+pub async fn batch_copy_files(
+    files: Vec<BatchExportFile>,
+    destination_dir: String,
+) -> Result<u32, String> {
+    let dest_dir = Path::new(&destination_dir);
+    if !dest_dir.exists() {
+        fs::create_dir_all(dest_dir).map_err(|e| format!("Failed to create directory: {}", e))?;
+    }
+
+    let mut count = 0;
+    for file in files {
+        let src = Path::new(&file.source_path);
+        if src.exists() {
+            let dest = dest_dir.join(&file.file_name);
+            fs::copy(src, dest).map_err(|e| format!("Failed to copy file: {}", e))?;
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+

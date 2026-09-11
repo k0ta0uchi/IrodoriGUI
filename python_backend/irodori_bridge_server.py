@@ -74,6 +74,41 @@ try:
         save_wav,
     )
     from irodori_tts.speaker_inversion import is_speaker_inversion_safetensors_path
+
+    # Defensive runtime patch for Irodori-TTS caption mask CFG bug
+    try:
+        import irodori_tts.rf as _irodori_rf
+        import inspect
+        _src = inspect.getsource(_irodori_rf.sample_euler_rf_cfg)
+        if "and caption_mask_cond is not None" in _src:
+            _old_chk = """    if caption_mask_cond is not None and bool(caption_mask_cond.all().item()):
+        caption_mask_cond = None"""
+            _new_chk = """    has_caption_tokens = bool(caption_mask_cond is not None and caption_mask_cond.any().item())
+    if caption_mask_cond is not None and bool(caption_mask_cond.all().item()):
+        caption_mask_cond = None"""
+            _old_cfg = """    has_caption_cfg = (
+        model.cfg.use_caption_condition
+        and cfg_scale_caption > 0
+        and caption_mask_cond is not None
+        and bool(caption_mask_cond.any().item())
+    )"""
+            _new_cfg = """    has_caption_cfg = (
+        model.cfg.use_caption_condition
+        and cfg_scale_caption > 0
+        and has_caption_tokens
+    )"""
+            if _old_chk in _src and _old_cfg in _src:
+                _fixed_src = _src.replace(_old_chk, _new_chk).replace(_old_cfg, _new_cfg)
+                _ld = {}
+                exec(_fixed_src, _irodori_rf.__dict__, _ld)
+                _patched_fn = _ld["sample_euler_rf_cfg"]
+                setattr(_patched_fn, "_is_caption_patched", True)
+                _irodori_rf.sample_euler_rf_cfg = _patched_fn
+                import irodori_tts.inference_runtime as _inf_rt
+                _inf_rt.sample_euler_rf_cfg = _patched_fn
+                print("[IrodoriBridge] Applied defensive runtime patch for caption CFG guidance.", flush=True)
+    except Exception as _patch_err:
+        print(f"[IrodoriBridge] Note on caption CFG patch: {_patch_err}", file=sys.stderr, flush=True)
 except ImportError as exc:
     print(f"[IrodoriBridge] Failed to import irodori_tts from {IRODORI_ROOT}: {exc}", file=sys.stderr)
     list_available_runtime_devices = lambda: ["cpu"]
@@ -859,6 +894,20 @@ class IrodoriBridgeHandler(BaseHTTPRequestHandler):
                 self._send_json(400, {"error": f"Invalid JSON: {e}"})
                 return
             self.handle_merge_wavs(req_json)
+        elif path == "/api/trim_wav":
+            try:
+                req_json = json.loads(raw_data.decode("utf-8"))
+            except Exception as e:
+                self._send_json(400, {"error": f"Invalid JSON: {e}"})
+                return
+            self.handle_trim_wav(req_json)
+        elif path == "/api/normalize_wav":
+            try:
+                req_json = json.loads(raw_data.decode("utf-8"))
+            except Exception as e:
+                self._send_json(400, {"error": f"Invalid JSON: {e}"})
+                return
+            self.handle_normalize_wav(req_json)
         elif path in ("/api/purge_vram", "/api/clean_memory"):
             purge_gpu_memory()
             stats = get_system_stats()
@@ -912,6 +961,145 @@ class IrodoriBridgeHandler(BaseHTTPRequestHandler):
                             out_w.writeframes(silence_data)
 
             self._send_json(200, {"status": "success", "output_path": str(Path(out_path).resolve())})
+        except Exception as e:
+            traceback.print_exc()
+            self._send_json(500, {"status": "error", "error": str(e)})
+
+    def handle_trim_wav(self, req_json: dict[str, Any]) -> None:
+        try:
+            in_path = req_json.get("path")
+            if not in_path or not os.path.exists(in_path):
+                self._send_json(400, {"status": "error", "error": "入力ファイルが存在しません"})
+                return
+
+            out_path = req_json.get("output_path")
+            if not out_path or not str(out_path).strip():
+                timestamp_str = time.strftime("%Y%m%d_%H%M%S")
+                rand_id = uuid.uuid4().hex[:6]
+                out_path = str(OUTPUT_DIR / f"trimmed_{timestamp_str}_{rand_id}.wav")
+
+            os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+
+            auto_trim = bool(req_json.get("auto_trim_silence", False))
+            threshold_db = float(req_json.get("threshold_db", -42.0))
+            fade_ms = int(req_json.get("fade_ms", 15))
+            start_sec = req_json.get("start_sec")
+            end_sec = req_json.get("end_sec")
+
+            with wave.open(in_path, "rb") as w:
+                nchannels = w.getnchannels()
+                sampwidth = w.getsampwidth()
+                framerate = w.getframerate()
+                nframes = w.getnframes()
+                raw_bytes = w.readframes(nframes)
+
+            dtype = np.int16 if sampwidth == 2 else np.int32
+            max_val = 32767.0 if sampwidth == 2 else 2147483647.0
+
+            audio_data = np.frombuffer(raw_bytes, dtype=dtype)
+            if nchannels > 1:
+                audio_data = audio_data.reshape(-1, nchannels)
+
+            total_samples = len(audio_data)
+            start_idx = 0
+            end_idx = total_samples
+
+            if start_sec is not None:
+                start_idx = max(0, int(float(start_sec) * framerate))
+            if end_sec is not None:
+                end_idx = min(total_samples, int(float(end_sec) * framerate))
+
+            if auto_trim:
+                norm_amp = np.abs(audio_data.astype(np.float32) / max_val)
+                if nchannels > 1:
+                    norm_amp = np.max(norm_amp, axis=1)
+                thresh_linear = 10.0 ** (threshold_db / 20.0)
+                active_indices = np.where(norm_amp > thresh_linear)[0]
+                if len(active_indices) > 0:
+                    pad_samples = int(framerate * 0.05)
+                    start_idx = max(start_idx, max(0, active_indices[0] - pad_samples))
+                    end_idx = min(end_idx, min(total_samples, active_indices[-1] + pad_samples))
+
+            if start_idx >= end_idx:
+                end_idx = min(total_samples, start_idx + int(framerate * 0.5))
+
+            trimmed = audio_data[start_idx:end_idx].copy()
+
+            fade_samples = int(framerate * (fade_ms / 1000.0))
+            if fade_samples > 1 and len(trimmed) > fade_samples * 2:
+                fade_in = np.linspace(0.0, 1.0, fade_samples, dtype=np.float32)
+                fade_out = np.linspace(1.0, 0.0, fade_samples, dtype=np.float32)
+                if nchannels > 1:
+                    fade_in = fade_in[:, None]
+                    fade_out = fade_out[:, None]
+
+                trimmed[:fade_samples] = (trimmed[:fade_samples].astype(np.float32) * fade_in).astype(dtype)
+                trimmed[-fade_samples:] = (trimmed[-fade_samples:].astype(np.float32) * fade_out).astype(dtype)
+
+            with wave.open(out_path, "wb") as out_w:
+                out_w.setnchannels(nchannels)
+                out_w.setsampwidth(sampwidth)
+                out_w.setframerate(framerate)
+                out_w.writeframes(trimmed.tobytes())
+
+            duration_sec = round(len(trimmed) / framerate, 3)
+            self._send_json(200, {
+                "status": "success",
+                "output_path": str(Path(out_path).resolve()),
+                "duration_sec": duration_sec,
+            })
+        except Exception as e:
+            traceback.print_exc()
+            self._send_json(500, {"status": "error", "error": str(e)})
+
+    def handle_normalize_wav(self, req_json: dict[str, Any]) -> None:
+        try:
+            in_path = req_json.get("path")
+            if not in_path or not os.path.exists(in_path):
+                self._send_json(400, {"status": "error", "error": "入力ファイルが存在しません"})
+                return
+
+            out_path = req_json.get("output_path")
+            if not out_path or not str(out_path).strip():
+                timestamp_str = time.strftime("%Y%m%d_%H%M%S")
+                rand_id = uuid.uuid4().hex[:6]
+                out_path = str(OUTPUT_DIR / f"normalized_{timestamp_str}_{rand_id}.wav")
+
+            os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+
+            target_db = float(req_json.get("target_db", -0.5))
+            target_linear = min(0.999, 10.0 ** (target_db / 20.0))
+
+            with wave.open(in_path, "rb") as w:
+                nchannels = w.getnchannels()
+                sampwidth = w.getsampwidth()
+                framerate = w.getframerate()
+                nframes = w.getnframes()
+                raw_bytes = w.readframes(nframes)
+
+            dtype = np.int16 if sampwidth == 2 else np.int32
+            max_val = 32767.0 if sampwidth == 2 else 2147483647.0
+
+            audio_data = np.frombuffer(raw_bytes, dtype=dtype).astype(np.float32)
+            peak = np.max(np.abs(audio_data))
+
+            if peak > 0:
+                gain = (target_linear * max_val) / peak
+                normalized = np.clip(audio_data * gain, -max_val, max_val).astype(dtype)
+            else:
+                normalized = audio_data.astype(dtype)
+
+            with wave.open(out_path, "wb") as out_w:
+                out_w.setnchannels(nchannels)
+                out_w.setsampwidth(sampwidth)
+                out_w.setframerate(framerate)
+                out_w.writeframes(normalized.tobytes())
+
+            self._send_json(200, {
+                "status": "success",
+                "output_path": str(Path(out_path).resolve()),
+                "target_db": target_db,
+            })
         except Exception as e:
             traceback.print_exc()
             self._send_json(500, {"status": "error", "error": str(e)})
@@ -1007,7 +1195,15 @@ class IrodoriBridgeHandler(BaseHTTPRequestHandler):
                 num_steps=num_steps,
                 cfg_scale_text=float(GLOBAL_SETTINGS.get("cfg_scale_text", 3.0)),
                 cfg_scale_caption=float(GLOBAL_SETTINGS.get("cfg_scale_caption", 3.0)),
+                cfg_scale_speaker=float(GLOBAL_SETTINGS.get("cfg_scale_speaker", 5.0)),
+                cfg_guidance_mode=str(GLOBAL_SETTINGS.get("cfg_guidance_mode", "independent")).strip().lower(),
+                cfg_min_t=float(GLOBAL_SETTINGS.get("cfg_min_t", 0.5)),
+                cfg_max_t=float(GLOBAL_SETTINGS.get("cfg_max_t", 1.0)),
+                t_schedule_mode=str(GLOBAL_SETTINGS.get("t_schedule_mode", "linear")),
+                sway_coeff=float(GLOBAL_SETTINGS.get("sway_coeff", -1.0)),
                 duration_scale=duration_scale,
+                truncation_factor=float(GLOBAL_SETTINGS["truncation_factor"]) if GLOBAL_SETTINGS.get("truncation_factor") is not None else None,
+                trim_tail=bool(GLOBAL_SETTINGS.get("trim_tail", True)),
                 lora_adapter=lora_adapter,
                 tea_cache_strength=tea_cache_strength,
                 tea_cache_warmup_steps=tea_cache_warmup_steps,
@@ -1115,7 +1311,16 @@ class IrodoriBridgeHandler(BaseHTTPRequestHandler):
                 text = "こんにちは！音声合成のテストです。"
 
             caption = params.get("caption") if params.get("caption") else None
-            
+            if caption and isinstance(caption, str):
+                cap_clean = caption.strip()
+                # If the prompt is a minimal single keyword like "男性" or "男", expand it to rich acoustic phrasing
+                if cap_clean in ("男性", "男", "おとこ", "man", "male"):
+                    caption = "低く落ち着いた大人の男性の声。低めのトーンで、深みのある穏やかな語り口。"
+                    print(f"[IrodoriBridge] Auto-expanded minimal caption '{cap_clean}' -> '{caption}' for robust male acoustic conditioning.", flush=True)
+                elif cap_clean in ("女性", "女", "おんな", "woman", "female"):
+                    caption = "落ち着いた大人の女性の声。優しく穏やかなトーンで話す。"
+                    print(f"[IrodoriBridge] Auto-expanded minimal caption '{cap_clean}' -> '{caption}'", flush=True)
+
             ref_wavs = params.get("ref_wavs")
             ref_wav = params.get("ref_wav")
             no_ref = bool(params.get("no_ref", False))
@@ -1147,21 +1352,75 @@ class IrodoriBridgeHandler(BaseHTTPRequestHandler):
                 speaker_embed = None
                 no_ref = True
 
+            # Core Quality & Sampling
             num_candidates = int(params.get("num_candidates", 1))
             num_steps = int(params.get("num_steps", 20))
             cfg_scale = params.get("cfg_scale")
             cfg_scale = float(cfg_scale) if cfg_scale is not None else None
             
             cfg_scale_text = float(params.get("cfg_scale_text", 3.0))
-            cfg_scale_caption = float(params.get("cfg_scale_caption", 3.0))
+            default_cfg_caption = 3.5 if caption else 3.0
+            cfg_scale_caption = float(params.get("cfg_scale_caption", default_cfg_caption))
+            cfg_scale_speaker = float(params.get("cfg_scale_speaker", 5.0))
+            cfg_guidance_mode = str(params.get("cfg_guidance_mode", "independent")).strip().lower()
+            cfg_min_t = float(params.get("cfg_min_t", 0.5))
+            cfg_max_t = float(params.get("cfg_max_t", 1.0))
+
             t_schedule_mode = str(params.get("t_schedule_mode", "linear"))
             sway_coeff = float(params.get("sway_coeff", -1.0))
             duration_scale = float(params.get("duration_scale", 1.0))
+
+            seconds = params.get("seconds")
+            seconds = float(seconds) if seconds is not None and float(seconds) > 0 else None
+
             truncation_factor = params.get("truncation_factor")
-            truncation_factor = float(truncation_factor) if truncation_factor is not None else None
+            truncation_factor = float(truncation_factor) if truncation_factor is not None and float(truncation_factor) > 0 else None
+
+            rescale_k = params.get("rescale_k")
+            rescale_k = float(rescale_k) if rescale_k is not None and float(rescale_k) > 0 else None
+            rescale_sigma = params.get("rescale_sigma")
+            rescale_sigma = float(rescale_sigma) if rescale_sigma is not None and float(rescale_sigma) > 0 else None
+
             seed = params.get("seed")
             seed = int(seed) if seed is not None and seed != "" else None
 
+            # Speaker K/V controls
+            speaker_kv_scale = params.get("speaker_kv_scale")
+            speaker_kv_scale = float(speaker_kv_scale) if speaker_kv_scale is not None and float(speaker_kv_scale) > 0 else None
+            speaker_kv_min_t = params.get("speaker_kv_min_t")
+            speaker_kv_min_t = float(speaker_kv_min_t) if speaker_kv_min_t is not None else None
+            speaker_kv_max_layers = params.get("speaker_kv_max_layers")
+            speaker_kv_max_layers = int(speaker_kv_max_layers) if speaker_kv_max_layers is not None and int(speaker_kv_max_layers) > 0 else None
+            speaker_uncond_mode = str(params.get("speaker_uncond_mode", "mask"))
+
+            # Reference audio conditioning options
+            max_ref_seconds = params.get("max_ref_seconds")
+            max_ref_seconds = float(max_ref_seconds) if max_ref_seconds is not None else None
+            ref_normalize_db = params.get("ref_normalize_db")
+            if ref_normalize_db is not None:
+                if str(ref_normalize_db).lower() in ("none", "null", "false"):
+                    ref_normalize_db = None
+                else:
+                    ref_normalize_db = float(ref_normalize_db)
+            else:
+                ref_normalize_db = -16.0
+            ref_ensure_max = bool(params.get("ref_ensure_max", True))
+
+            # Decode mode & Tail trimming
+            decode_mode = str(params.get("decode_mode", "sequential"))
+            trim_tail = bool(params.get("trim_tail", True))
+            tail_window_size = int(params.get("tail_window_size", 20))
+            tail_std_threshold = float(params.get("tail_std_threshold", 0.05))
+            tail_mean_threshold = float(params.get("tail_mean_threshold", 0.1))
+
+            # Context KV Cache & length limits
+            context_kv_cache = bool(params.get("context_kv_cache", True))
+            max_text_len = params.get("max_text_len")
+            max_text_len = int(max_text_len) if max_text_len is not None and int(max_text_len) > 0 else None
+            max_caption_len = params.get("max_caption_len")
+            max_caption_len = int(max_caption_len) if max_caption_len is not None and int(max_caption_len) > 0 else None
+
+            # TeaCache
             tea_cache_strength = float(params.get("tea_cache_strength", 0.0))
             tea_cache_cosine_threshold = float(params.get("tea_cache_cosine_threshold", 0.0))
             tea_cache_warmup_steps = int(params.get("tea_cache_warmup_steps", 3))
@@ -1178,11 +1437,33 @@ class IrodoriBridgeHandler(BaseHTTPRequestHandler):
                 cfg_scale=cfg_scale,
                 cfg_scale_text=cfg_scale_text,
                 cfg_scale_caption=cfg_scale_caption,
+                cfg_scale_speaker=cfg_scale_speaker,
+                cfg_guidance_mode=cfg_guidance_mode,
+                cfg_min_t=cfg_min_t,
+                cfg_max_t=cfg_max_t,
                 t_schedule_mode=t_schedule_mode,
                 sway_coeff=sway_coeff,
                 duration_scale=duration_scale,
+                seconds=seconds,
                 truncation_factor=truncation_factor,
+                rescale_k=rescale_k,
+                rescale_sigma=rescale_sigma,
                 seed=seed,
+                speaker_kv_scale=speaker_kv_scale,
+                speaker_kv_min_t=speaker_kv_min_t,
+                speaker_kv_max_layers=speaker_kv_max_layers,
+                speaker_uncond_mode=speaker_uncond_mode,
+                max_ref_seconds=max_ref_seconds,
+                ref_normalize_db=ref_normalize_db,
+                ref_ensure_max=ref_ensure_max,
+                decode_mode=decode_mode,
+                trim_tail=trim_tail,
+                tail_window_size=tail_window_size,
+                tail_std_threshold=tail_std_threshold,
+                tail_mean_threshold=tail_mean_threshold,
+                context_kv_cache=context_kv_cache,
+                max_text_len=max_text_len,
+                max_caption_len=max_caption_len,
                 lora_adapter=lora_adapter,
                 tea_cache_strength=tea_cache_strength,
                 tea_cache_cosine_threshold=tea_cache_cosine_threshold,

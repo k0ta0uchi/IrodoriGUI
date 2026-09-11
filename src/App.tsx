@@ -27,10 +27,26 @@ const DEFAULT_PARAMS: GenerationParams = {
   num_candidates: 1,
   num_steps: 20,
   cfg_scale_text: 3.0,
-  cfg_scale_caption: 3.0,
+  cfg_scale_caption: 3.5,
+  cfg_scale_speaker: 5.0,
+  cfg_guidance_mode: 'independent',
+  cfg_min_t: 0.5,
+  cfg_max_t: 1.0,
   t_schedule_mode: 'linear',
   sway_coeff: -1.0,
   duration_scale: 1.0,
+  seconds: 0,
+  max_ref_seconds: 30.0,
+  ref_normalize_db: -16.0,
+  ref_ensure_max: true,
+  trim_tail: true,
+  tail_window_size: 20,
+  tail_std_threshold: 0.05,
+  tail_mean_threshold: 0.1,
+  decode_mode: 'sequential',
+  context_kv_cache: true,
+  max_text_len: 256,
+  max_caption_len: 512,
   debug_logs: false,
   preload_model_on_startup: true,
   compile_model: false,
@@ -156,20 +172,7 @@ export const App: React.FC = () => {
       fetch('http://127.0.0.1:50021/api/sync_settings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          checkpoint: params.checkpoint,
-          model_device: params.model_device,
-          model_precision: params.model_precision,
-          codec_device: params.codec_device,
-          codec_precision: params.codec_precision,
-          num_steps: params.num_steps,
-          cfg_scale_text: params.cfg_scale_text,
-          cfg_scale_caption: params.cfg_scale_caption,
-          tea_cache_strength: params.tea_cache_strength ?? 0.7,
-          tea_cache_warmup_steps: params.tea_cache_warmup_steps ?? 2,
-          compile_model: params.compile_model,
-          compile_dynamic: params.compile_dynamic,
-        }),
+        body: JSON.stringify(params),
       }).catch((e) => console.warn('Settings sync to Python server delayed:', e));
     } catch (e) {
       console.error('Failed to auto-save settings to localStorage:', e);
@@ -370,11 +373,25 @@ export const App: React.FC = () => {
           {/* All views stay mounted so their state survives tab switches;
               inactive tabs are simply hidden via display:none. */}
           <div style={{ display: activeTab === 'tts' ? 'block' : 'none' }}>
-            <TTSView onGenerate={handleGenerate} isGenerating={isGenerating} characters={characters} />
+            <TTSView
+              onGenerate={handleGenerate}
+              isGenerating={isGenerating}
+              characters={characters}
+              params={params}
+              setParams={setParams}
+              onNavigateToSettings={() => setActiveTab('settings')}
+            />
           </div>
 
           <div style={{ display: activeTab === 'voicedesign' ? 'block' : 'none' }}>
-            <VoiceDesignView onGenerate={handleGenerate} isGenerating={isGenerating} characters={characters} />
+            <VoiceDesignView
+              onGenerate={handleGenerate}
+              isGenerating={isGenerating}
+              characters={characters}
+              params={params}
+              setParams={setParams}
+              onNavigateToSettings={() => setActiveTab('settings')}
+            />
           </div>
 
           <div style={{ display: activeTab === 'characters' ? 'block' : 'none' }}>

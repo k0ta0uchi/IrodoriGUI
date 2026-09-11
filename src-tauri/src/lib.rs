@@ -42,6 +42,9 @@ pub fn run() {
             commands::list_generations,
             commands::delete_generation,
             commands::clear_generations,
+            commands::toggle_generation_favorite,
+            commands::show_in_folder,
+            commands::batch_copy_files,
         ])
         .setup(|_app| {
             println!("[Tauri App] Setup complete.");
