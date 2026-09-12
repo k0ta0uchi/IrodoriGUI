@@ -39,6 +39,7 @@
 | [29_cycle21_params_diff_and_overlength_filter.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/29_cycle21_params_diff_and_overlength_filter.md) | **サイクル21 設定変更差分ハイライト・個別リセット & 長文行フィルタートグル仕様** | 設定項目別初期値復元ボタン、変更中パラメータ数バッジ、200文字以上セグメントの絞り込み表示 |
 | [30_cycle22_history_sort_and_segment_status_filter.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/30_cycle22_history_sort_and_segment_status_filter.md) | **サイクル22 履歴多角並び替え（ソート） & 台本生成状況フィルター仕様** | 履歴の最新順/作成順/尺長短/文字数ソート、台本「全行/完了/未生成」クイックフィルター |
 | [31_cycle23_ruby_cleaner_and_batch_param_apply.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/31_cycle23_ruby_cleaner_and_batch_param_apply.md) | **サイクル23 ルビ・読み仮名記号整形 & 選択行への話速・音量一括適用仕様** | 青空文庫/括弧ルビ除去・読み置換(ルビ整形)、選択行への話速・音量一括クイックチップ |
+| [32_cycle24_script_analytics_modal.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/32_cycle24_script_analytics_modal.md) | **サイクル24 台本アナリティクス & 配役構成モーダル仕様** | キャラクター別セリフ比率スタックバー、配役別文字数/推定尺/完了率、Markdownレポートコピー |
 
 ---
 

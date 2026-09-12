@@ -38,6 +38,7 @@ import {
   Quote,
   Filter,
   AlertTriangle,
+  BarChart2,
 } from 'lucide-react';
 import { EmojiPalette } from '../components/EmojiPalette';
 import { DropZone } from '../components/DropZone';
@@ -48,6 +49,7 @@ import { SegmentAudioBar } from '../components/SegmentAudioBar';
 import { SearchReplaceModal } from '../components/SearchReplaceModal';
 import { GotoLineModal } from '../components/GotoLineModal';
 import { SpeakerSwapModal } from '../components/SpeakerSwapModal';
+import { ScriptAnalyticsModal } from '../components/ScriptAnalyticsModal';
 import { CandidateAudio, Character, GenerationParams, TextSegment } from '../types';
 import { openFileDialog, saveFileDialog } from '../utils/dialog';
 import { splitTextIntoSegments } from '../utils/textSplitter';
@@ -215,6 +217,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
   const [showSpeakerSwapModal, setShowSpeakerSwapModal] = useState<boolean>(false);
   const [filterOverlengthOnly, setFilterOverlengthOnly] = useState<boolean>(false);
   const [statusFilterMode, setStatusFilterMode] = useState<SegmentStatusFilterMode>('all');
+  const [showScriptAnalyticsModal, setShowScriptAnalyticsModal] = useState<boolean>(false);
 
   // Keyboard shortcut listener for Undo/Redo and Go to line
   useEffect(() => {
@@ -2293,6 +2296,17 @@ export const TTSView: React.FC<TTSViewProps> = ({
             <button
               type="button"
               className="btn-secondary"
+              style={{ fontSize: '12px', padding: '4px 10px', display: 'flex', alignItems: 'center', gap: '4px' }}
+              onClick={() => setShowScriptAnalyticsModal(true)}
+              title="台本の配役比率・文字数・推定完成尺の詳細アナリティクスを表示"
+            >
+              <BarChart2 size={13} style={{ color: 'var(--color-acid-lime)' }} />
+              <span>台本分析</span>
+            </button>
+
+            <button
+              type="button"
+              className="btn-secondary"
               style={{
                 fontSize: '12px',
                 padding: '4px 10px',
@@ -3515,6 +3529,15 @@ export const TTSView: React.FC<TTSViewProps> = ({
         segments={segments}
         characters={characters}
         onApplySwap={handleApplySpeakerSwap}
+      />
+
+      {/* 台本アナリティクス・配役構成モーダル */}
+      <ScriptAnalyticsModal
+        isOpen={showScriptAnalyticsModal}
+        onClose={() => setShowScriptAnalyticsModal(false)}
+        segments={segments}
+        characters={characters}
+        durationScale={params.duration_scale || 1.0}
       />
 
       {/* 連続通し再生用オーディオ要素 */}
