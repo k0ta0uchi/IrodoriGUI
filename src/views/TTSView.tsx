@@ -48,6 +48,8 @@ import { buildBatchExportPlan, generateScriptTextSummary } from '../utils/batchE
 import { reorderArray } from '../utils/reorder';
 import { estimateSpokenDuration } from '../utils/durationEstimator';
 import { autoSplitOverlengthSegments } from '../utils/splitOverlength';
+import { sanitizeAllSegments } from '../utils/textSanitizer';
+import { getPinnedCharacterIds, sortCharactersWithPins } from '../utils/characterFavorites';
 
 const STORAGE_KEY_PROMPT_HISTORY = 'irodori_prompt_history';
 
@@ -120,6 +122,11 @@ export const TTSView: React.FC<TTSViewProps> = ({
   onClearAppendData,
 }) => {
   const [selectedCharId, setSelectedCharId] = useState<string>('');
+  
+  const sortedCharacters = React.useMemo(() => {
+    const pinnedIds = getPinnedCharacterIds();
+    return sortCharactersWithPins(characters, pinnedIds);
+  }, [characters]);
   
   // Multi-segment state
   const [segments, setSegments] = useState<TextSegment[]>([
@@ -503,12 +510,47 @@ export const TTSView: React.FC<TTSViewProps> = ({
   };
 
   const handleSelectAll = () => {
-    const doneIds = segments.filter((s) => s.outputPath).map((s) => s.id);
-    setSelectedSegmentIds(new Set(doneIds));
+    setSelectedSegmentIds(new Set(segments.map((s) => s.id)));
   };
 
   const handleDeselectAll = () => {
     setSelectedSegmentIds(new Set());
+  };
+
+  // Delete all selected segments (keep at least 1)
+  const handleDeleteSelectedSegments = () => {
+    if (selectedSegmentIds.size === 0) return;
+    if (segments.length <= selectedSegmentIds.size) {
+      if (window.confirm(`選択した ${selectedSegmentIds.size} 件のセグメントを削除して初期化しますか？`)) {
+        handleClearAllSegments();
+      }
+      return;
+    }
+    if (window.confirm(`選択した ${selectedSegmentIds.size} 件のセグメントを一括削除しますか？`)) {
+      setSegments((prev) => prev.filter((s) => !selectedSegmentIds.has(s.id)));
+      setSelectedSegmentIds(new Set());
+    }
+  };
+
+  // Toggle mute on all selected segments
+  const handleToggleMuteSelectedSegments = () => {
+    if (selectedSegmentIds.size === 0) return;
+    // Check if any selected segment is unmuted
+    const hasUnmuted = segments.some((s) => selectedSegmentIds.has(s.id) && !s.muted);
+    setSegments((prev) =>
+      prev.map((s) => (selectedSegmentIds.has(s.id) ? { ...s, muted: hasUnmuted } : s))
+    );
+  };
+
+  // Sanitize all segments (full-width to half-width, strip invisible chars)
+  const handleSanitizeScript = () => {
+    const { updatedSegments, modifiedCount } = sanitizeAllSegments(segments);
+    if (modifiedCount > 0) {
+      setSegments(updatedSegments);
+      alert(`${modifiedCount} 件のセグメントの全角英数・不要空白をクリーンアップしました！`);
+    } else {
+      alert('台本テキストはすでに最適化されています。修正対象の全角英数や不要空白は見つかりませんでした。');
+    }
   };
 
   // Continuous Sequential Playback
@@ -1018,11 +1060,14 @@ export const TTSView: React.FC<TTSViewProps> = ({
             onChange={(e) => handleSelectCharacter(e.target.value)}
           >
             <option value="">-- 手動指定 または キャラクターを選択 --</option>
-            {characters.map((c) => (
-              <option key={c.id} value={c.id}>
-                [ID: {c.speaker_id ?? 0}] {c.name} {c.ref_wavs.length > 0 ? `(${c.ref_wavs.length} 音声)` : ''} {c.speaker_embed ? '[Embed]' : ''} {c.lora_adapter ? '[LoRA]' : ''}
-              </option>
-            ))}
+            {sortedCharacters.map((c) => {
+              const isPinned = getPinnedCharacterIds().includes(c.id);
+              return (
+                <option key={c.id} value={c.id}>
+                  {isPinned ? '⭐ ' : ''}[ID: {c.speaker_id ?? 0}] {c.name} {c.ref_wavs.length > 0 ? `(${c.ref_wavs.length} 音声)` : ''} {c.speaker_embed ? '[Embed]' : ''} {c.lora_adapter ? '[LoRA]' : ''}
+                </option>
+              );
+            })}
           </select>
         </div>
       )}
@@ -1475,6 +1520,17 @@ export const TTSView: React.FC<TTSViewProps> = ({
             <button
               type="button"
               className="btn-secondary"
+              style={{ fontSize: '12px', padding: '4px 10px', display: 'flex', alignItems: 'center', gap: '4px' }}
+              onClick={handleSanitizeScript}
+              title="台本全体の全角英数（０-９、Ａ-Ｚ）を半角に統一し、不要な空白や不可視制御文字を自動クリーンアップします"
+            >
+              <Sparkles size={13} style={{ color: 'var(--color-signal-teal)' }} />
+              <span>表記クリーン</span>
+            </button>
+
+            <button
+              type="button"
+              className="btn-secondary"
               style={{
                 fontSize: '12px',
                 padding: '4px 10px',
@@ -1600,30 +1656,55 @@ export const TTSView: React.FC<TTSViewProps> = ({
             {/* 左側: 選択ステータス & 選択ボタン */}
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
               <span style={{ fontSize: '11.5px', color: 'var(--color-fog)' }}>
-                選択: <strong style={{ color: segments.filter((s) => selectedSegmentIds.has(s.id) && s.outputPath).length > 0 ? 'var(--color-acid-lime)' : 'var(--color-mist)' }}>{segments.filter((s) => selectedSegmentIds.has(s.id) && s.outputPath).length}</strong> / {segments.filter((s) => s.outputPath).length} 件 (生成済み)
+                選択: <strong style={{ color: selectedSegmentIds.size > 0 ? 'var(--color-acid-lime)' : 'var(--color-mist)' }}>{selectedSegmentIds.size}</strong> / {segments.length} 行
               </span>
               <button
                 type="button"
                 className="btn-secondary"
                 style={{ fontSize: '11px', padding: '3px 8px' }}
                 onClick={handleSelectAll}
-                disabled={segments.filter((s) => s.outputPath).length === 0}
-                title="生成済みのセグメントをすべて選択"
+                title="すべてのセグメントを選択"
               >
                 <CheckSquare size={12} />
-                <span>すべて選択</span>
+                <span>全選択</span>
               </button>
               <button
                 type="button"
                 className="btn-secondary"
                 style={{ fontSize: '11px', padding: '3px 8px' }}
                 onClick={handleDeselectAll}
-                disabled={segments.filter((s) => selectedSegmentIds.has(s.id) && s.outputPath).length === 0}
+                disabled={selectedSegmentIds.size === 0}
                 title="選択を解除"
               >
                 <Square size={12} />
-                <span>選択解除</span>
+                <span>解除</span>
               </button>
+
+              {/* 選択行に対する一括操作 */}
+              {selectedSegmentIds.size > 0 && (
+                <>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    style={{ fontSize: '11px', padding: '3px 8px', color: 'var(--color-fog)' }}
+                    onClick={handleToggleMuteSelectedSegments}
+                    title="選択した行のスキップ(ミュート)状態を一括で切り替えます"
+                  >
+                    <VolumeX size={12} />
+                    <span>ミュート切替</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    style={{ fontSize: '11px', padding: '3px 8px', color: 'var(--color-coral-red)', borderColor: 'rgba(239, 68, 68, 0.3)' }}
+                    onClick={handleDeleteSelectedSegments}
+                    title="選択した行を一括削除します"
+                  >
+                    <Trash2 size={12} />
+                    <span>一括削除</span>
+                  </button>
+                </>
+              )}
             </div>
 
             {/* 右側: 順番に再生 & 1つのWAVとして保存 */}
@@ -1756,22 +1837,20 @@ export const TTSView: React.FC<TTSViewProps> = ({
                         style={{
                           display: 'flex',
                           alignItems: 'center',
-                          cursor: seg.outputPath ? 'pointer' : 'not-allowed',
-                          opacity: seg.outputPath ? 1 : 0.4,
+                          cursor: 'pointer',
                         }}
-                        title={seg.outputPath ? '結合保存の対象に選択' : '未生成の行は選択できません'}
+                        title="この行を選択（一括話者設定・削除・ミュート・結合対象）"
                         onClick={(e) => e.stopPropagation()}
                       >
                         <input
                           type="checkbox"
                           checked={isSelected}
-                          disabled={!seg.outputPath}
                           onChange={() => handleToggleSelect(seg.id)}
                           style={{
                             width: '15px',
                             height: '15px',
                             accentColor: 'var(--color-acid-lime)',
-                            cursor: seg.outputPath ? 'pointer' : 'not-allowed',
+                            cursor: 'pointer',
                           }}
                         />
                       </label>
@@ -2234,11 +2313,14 @@ export const TTSView: React.FC<TTSViewProps> = ({
                 defaultValue=""
               >
                 <option value="" disabled>話者を一括設定...</option>
-                {characters.map((c) => (
-                  <option key={c.id} value={c.speaker_id}>
-                    {c.name} (ID: {c.speaker_id})
-                  </option>
-                ))}
+                {sortedCharacters.map((c) => {
+                  const isPinned = getPinnedCharacterIds().includes(c.id);
+                  return (
+                    <option key={c.id} value={c.speaker_id}>
+                      {isPinned ? '⭐ ' : ''}{c.name} (ID: {c.speaker_id})
+                    </option>
+                  );
+                })}
               </select>
             </div>
           )}

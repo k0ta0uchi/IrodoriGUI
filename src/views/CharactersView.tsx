@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
-import { Plus, Trash2, UserCheck, FileAudio, Folder, ChevronUp, ChevronDown, Hash, Copy, Search } from 'lucide-react';
+import { Plus, Trash2, UserCheck, FileAudio, Folder, ChevronUp, ChevronDown, Hash, Copy, Search, Star } from 'lucide-react';
 import { Character } from '../types';
 import { DropZone } from '../components/DropZone';
 import { openFileDialog } from '../utils/dialog';
+import { getPinnedCharacterIds, togglePinnedCharacterId, sortCharactersWithPins } from '../utils/characterFavorites';
 
 interface CharactersViewProps {
   characters: Character[];
@@ -14,6 +15,12 @@ export const CharactersView: React.FC<CharactersViewProps> = ({
   setCharacters,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
+  const [pinnedIds, setPinnedIds] = useState<string[]>(() => getPinnedCharacterIds());
+
+  const handleTogglePin = (id: string) => {
+    const updated = togglePinnedCharacterId(id);
+    setPinnedIds([...updated]);
+  };
 
   const handleAddCharacter = () => {
     // Generate next unique speaker_id and standard UUIDv4
@@ -115,15 +122,18 @@ export const CharactersView: React.FC<CharactersViewProps> = ({
     }
   };
 
-  const filteredCharacters = characters.filter((c) => {
-    if (!searchQuery.trim()) return true;
-    const q = searchQuery.toLowerCase();
-    return (
-      c.name.toLowerCase().includes(q) ||
-      (c.caption && c.caption.toLowerCase().includes(q)) ||
-      String(c.speaker_id).includes(q)
-    );
-  });
+  const filteredCharacters = sortCharactersWithPins(
+    characters.filter((c) => {
+      if (!searchQuery.trim()) return true;
+      const q = searchQuery.toLowerCase();
+      return (
+        c.name.toLowerCase().includes(q) ||
+        (c.caption && c.caption.toLowerCase().includes(q)) ||
+        String(c.speaker_id).includes(q)
+      );
+    }),
+    pinnedIds
+  );
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
@@ -165,53 +175,82 @@ export const CharactersView: React.FC<CharactersViewProps> = ({
         </div>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-          {filteredCharacters.map((char, index) => (
-            <div key={char.id} className="glass-panel" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--color-graphite)', paddingBottom: '10px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flex: 1 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '4px', background: 'var(--color-obsidian)', border: '1px solid var(--color-graphite)', padding: '3px 8px', borderRadius: 'var(--radius-badges)', fontSize: '12px', fontFamily: 'var(--font-mono)', color: 'var(--color-mist)' }}>
-                    <Hash size={12} style={{ color: 'var(--color-ash)' }} />
-                    <span style={{ color: 'var(--color-fog)' }}>話者ID:</span>
+          {filteredCharacters.map((char, index) => {
+            const isPinned = pinnedIds.includes(char.id);
+            return (
+              <div
+                key={char.id}
+                className="glass-panel"
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '14px',
+                  borderColor: isPinned ? 'rgba(251, 191, 36, 0.3)' : undefined,
+                  boxShadow: isPinned ? '0 0 16px rgba(251, 191, 36, 0.06)' : undefined,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--color-graphite)', paddingBottom: '10px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flex: 1 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '4px', background: 'var(--color-obsidian)', border: '1px solid var(--color-graphite)', padding: '3px 8px', borderRadius: 'var(--radius-badges)', fontSize: '12px', fontFamily: 'var(--font-mono)', color: 'var(--color-mist)' }}>
+                      <Hash size={12} style={{ color: 'var(--color-ash)' }} />
+                      <span style={{ color: 'var(--color-fog)' }}>話者ID:</span>
+                      <input
+                        type="number"
+                        style={{ width: '45px', background: 'transparent', border: 'none', color: 'var(--color-paper)', fontWeight: 510, fontSize: '12px', outline: 'none', fontFamily: 'var(--font-mono)' }}
+                        value={char.speaker_id ?? index}
+                        onChange={(e) => handleUpdateCharacter(char.id, { speaker_id: parseInt(e.target.value) || 0 })}
+                      />
+                    </div>
+
                     <input
-                      type="number"
-                      style={{ width: '45px', background: 'transparent', border: 'none', color: 'var(--color-paper)', fontWeight: 510, fontSize: '12px', outline: 'none', fontFamily: 'var(--font-mono)' }}
-                      value={char.speaker_id ?? index}
-                      onChange={(e) => handleUpdateCharacter(char.id, { speaker_id: parseInt(e.target.value) || 0 })}
+                      type="text"
+                      className="styled-input"
+                      style={{ fontWeight: 510, fontSize: '13px', maxWidth: '280px' }}
+                      value={char.name}
+                      onChange={(e) => handleUpdateCharacter(char.id, { name: e.target.value })}
+                      placeholder="キャラクター名を入力"
                     />
                   </div>
 
-                  <input
-                    type="text"
-                    className="styled-input"
-                    style={{ fontWeight: 510, fontSize: '13px', maxWidth: '280px' }}
-                    value={char.name}
-                    onChange={(e) => handleUpdateCharacter(char.id, { name: e.target.value })}
-                    placeholder="キャラクター名を入力"
-                  />
-                </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      style={{
+                        padding: '4px 8px',
+                        fontSize: '12px',
+                        color: isPinned ? '#fbbf24' : 'var(--color-fog)',
+                        borderColor: isPinned ? 'rgba(251, 191, 36, 0.4)' : undefined,
+                        background: isPinned ? 'rgba(251, 191, 36, 0.1)' : undefined,
+                      }}
+                      onClick={() => handleTogglePin(char.id)}
+                      title={isPinned ? 'ピン留めを解除' : 'このキャラクターをお気に入りにピン留め（先頭に固定）'}
+                    >
+                      <Star size={13} style={{ fill: isPinned ? '#fbbf24' : 'none' }} />
+                      <span>{isPinned ? 'ピン留め中' : 'ピン留め'}</span>
+                    </button>
 
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <button
-                    type="button"
-                    className="btn-secondary"
-                    style={{ padding: '4px 10px', fontSize: '12px' }}
-                    onClick={() => handleDuplicateCharacter(char.id)}
-                    title="このキャラクターを複製"
-                  >
-                    <Copy size={13} />
-                    <span>複製</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-secondary"
-                    style={{ color: 'var(--color-coral-red)', borderColor: 'rgba(235, 87, 87, 0.3)', padding: '4px 10px', fontSize: '12px' }}
-                    onClick={() => handleRemoveCharacter(char.id)}
-                  >
-                    <Trash2 size={13} />
-                    <span>削除</span>
-                  </button>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      style={{ padding: '4px 10px', fontSize: '12px' }}
+                      onClick={() => handleDuplicateCharacter(char.id)}
+                      title="このキャラクターを複製"
+                    >
+                      <Copy size={13} />
+                      <span>複製</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      style={{ color: 'var(--color-coral-red)', borderColor: 'rgba(235, 87, 87, 0.3)', padding: '4px 10px', fontSize: '12px' }}
+                      onClick={() => handleRemoveCharacter(char.id)}
+                    >
+                      <Trash2 size={13} />
+                      <span>削除</span>
+                    </button>
+                  </div>
                 </div>
-              </div>
 
               <div className="grid-2">
                 {/* 参照音声 (WAV) */}
@@ -325,7 +364,8 @@ export const CharactersView: React.FC<CharactersViewProps> = ({
                 />
               </div>
             </div>
-          ))}
+          );
+        })}
         </div>
       )}
     </div>
