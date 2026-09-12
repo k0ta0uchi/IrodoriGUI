@@ -15,6 +15,7 @@ dist-ssr/
 # Tauri & Rust Build Output
 src-tauri/target/
 target/
+*.exe
 
 # Python Cache & Virtual Environments
 __pycache__/
