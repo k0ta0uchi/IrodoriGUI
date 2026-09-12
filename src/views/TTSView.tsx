@@ -26,6 +26,8 @@ import {
   Copy,
   VolumeX,
   FolderDown,
+  GripVertical,
+  Dices,
 } from 'lucide-react';
 import { EmojiPalette } from '../components/EmojiPalette';
 import { DropZone } from '../components/DropZone';
@@ -41,6 +43,7 @@ import { exportProjectSession, importProjectSession } from '../utils/projectSess
 import { parseCsvOrTsvScript, generateSrtSubtitles } from '../utils/scriptExportImport';
 import { cleanScriptText } from '../utils/textCleaner';
 import { buildBatchExportPlan, generateScriptTextSummary } from '../utils/batchExportAudio';
+import { reorderArray } from '../utils/reorder';
 
 const STORAGE_KEY_PROMPT_HISTORY = 'irodori_prompt_history';
 
@@ -120,6 +123,9 @@ export const TTSView: React.FC<TTSViewProps> = ({
   ]);
   const [activeSegmentId, setActiveSegmentId] = useState<string>('seg_1');
   const [batchProgress, setBatchProgress] = useState<{ current: number; total: number; activeText: string } | null>(null);
+  const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
+  const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
+  const [autoScrollFollow, setAutoScrollFollow] = useState<boolean>(true);
 
   // Acting & Voice Design Caption Prompt State
   const [caption, setCaption] = useState<string>('');
@@ -927,6 +933,26 @@ export const TTSView: React.FC<TTSViewProps> = ({
     setBatchProgress(null);
   };
 
+  const handleSynthesizeSingleWithNewSeed = async (segId: string) => {
+    const newSeed = Math.floor(Math.random() * 1000000);
+    setParams((prev) => ({ ...prev, seed: newSeed }));
+    await handleSynthesizeSingle(segId);
+  };
+
+  // Auto-scroll to active or generating segment if enabled
+  useEffect(() => {
+    if (!autoScrollFollow) return;
+    const targetId = batchProgress
+      ? segments[batchProgress.current - 1]?.id
+      : activeSegmentId;
+    if (targetId) {
+      const el = document.getElementById(`tts-seg-${targetId}`);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
+    }
+  }, [batchProgress?.current, activeSegmentId, autoScrollFollow]);
+
   return (
     <div className="glass-panel" style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
       {/* キャラクター選択 Dropdown */}
@@ -1576,6 +1602,27 @@ export const TTSView: React.FC<TTSViewProps> = ({
                 key={seg.id}
                 id={`tts-seg-${seg.id}`}
                 onClick={() => setActiveSegmentId(seg.id)}
+                draggable={true}
+                onDragStart={(e) => {
+                  setDraggedIndex(idx);
+                  e.dataTransfer.effectAllowed = 'move';
+                }}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setDragOverIndex(idx);
+                }}
+                onDragEnd={() => {
+                  setDraggedIndex(null);
+                  setDragOverIndex(null);
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  if (draggedIndex !== null && draggedIndex !== idx) {
+                    setSegments((prev) => reorderArray(prev, draggedIndex, idx));
+                  }
+                  setDraggedIndex(null);
+                  setDragOverIndex(null);
+                }}
                 style={{
                   background: isCurrentPlaying
                     ? 'rgba(228, 242, 34, 0.05)'
@@ -1591,6 +1638,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
                     : activeSegmentId === seg.id
                     ? '1px solid var(--color-smoke)'
                     : '1px solid var(--color-graphite)',
+                  borderTop: dragOverIndex === idx ? '2px solid var(--color-acid-lime)' : undefined,
                   boxShadow: isCurrentPlaying
                     ? '0 0 14px rgba(228, 242, 34, 0.25)'
                     : activeSegmentId === seg.id
@@ -1601,12 +1649,26 @@ export const TTSView: React.FC<TTSViewProps> = ({
                   display: 'flex',
                   flexDirection: 'column',
                   gap: '8px',
-                  opacity: seg.muted ? 0.55 : 1,
+                  opacity: seg.muted ? 0.55 : draggedIndex === idx ? 0.4 : 1,
                   transition: 'all var(--transition-fast)',
                 }}
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    {/* ドラッグハンドル */}
+                    <div
+                      style={{
+                        cursor: 'grab',
+                        color: 'var(--color-ash)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        padding: '2px',
+                      }}
+                      title="ドラッグして行順を並び替え"
+                    >
+                      <GripVertical size={14} />
+                    </div>
+
                     {/* 選択チェックボックス (2個以上のとき表示) */}
                     {segments.length >= 2 && (
                       <label
@@ -1644,6 +1706,37 @@ export const TTSView: React.FC<TTSViewProps> = ({
                     >
                       行 #{idx + 1}
                     </span>
+
+                    {/* 話者バッジ */}
+                    {(() => {
+                      const segChar =
+                        characters.find((c) => c.speaker_id === seg.speakerId) ||
+                        (selectedCharId ? characters.find((c) => c.id === selectedCharId) : undefined);
+                      return segChar ? (
+                        <span
+                          style={{
+                            fontSize: '11px',
+                            padding: '1px 7px',
+                            borderRadius: 'var(--radius-badges)',
+                            background: 'rgba(0, 245, 212, 0.12)',
+                            color: 'var(--color-signal-teal)',
+                            border: '1px solid rgba(0, 245, 212, 0.25)',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '4px',
+                            maxWidth: '130px',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                          title={`話者: ${segChar.name} (ID: ${segChar.speaker_id})`}
+                        >
+                          <UserCheck size={11} />
+                          <span>{segChar.name}</span>
+                        </span>
+                      ) : null;
+                    })()}
+
                     <span style={{ fontSize: '10.5px', color: 'var(--color-ash)', fontFamily: 'var(--font-mono)' }}>
                       ({seg.text.replace(/[\s\n\r]/g, '').length} 文字 / 約 {estimateDuration(seg.text)} 秒)
                     </span>
@@ -1839,17 +1932,33 @@ export const TTSView: React.FC<TTSViewProps> = ({
                     </span>
                   )}
 
-                  <button
-                    type="button"
-                    className="btn-secondary"
-                    style={{ fontSize: '12px', padding: '4px 12px' }}
-                    disabled={isGenerating || !seg.text.trim()}
-                    onClick={() => handleSynthesizeSingle(seg.id)}
-                    title="この行を生成 (Ctrl+Enter)"
-                  >
-                    <Play size={13} />
-                    <span>この行を生成</span>
-                  </button>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    {seg.outputPath && (
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        style={{ fontSize: '12px', padding: '4px 10px', color: 'var(--accent-purple)', borderColor: 'rgba(168, 85, 247, 0.3)' }}
+                        disabled={isGenerating || !seg.text.trim()}
+                        onClick={() => handleSynthesizeSingleWithNewSeed(seg.id)}
+                        title="シード値をランダムに変更して別テイクを生成"
+                      >
+                        <Dices size={13} />
+                        <span>別テイク</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      style={{ fontSize: '12px', padding: '4px 12px' }}
+                      disabled={isGenerating || !seg.text.trim()}
+                      onClick={() => handleSynthesizeSingle(seg.id)}
+                      title="この行を生成 (Ctrl+Enter)"
+                    >
+                      <Play size={13} />
+                      <span>この行を生成</span>
+                    </button>
+                  </div>
                 </div>
               </div>
             );
@@ -2055,7 +2164,29 @@ export const TTSView: React.FC<TTSViewProps> = ({
         </div>
 
         {/* 右側: アクションボタン群 */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+          <label
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '5px',
+              fontSize: '11.5px',
+              color: autoScrollFollow ? 'var(--color-acid-lime)' : 'var(--color-fog)',
+              cursor: 'pointer',
+              userSelect: 'none',
+              marginRight: '4px',
+            }}
+            title="生成や再生に合わせて現在行を画面内に自動スクロール"
+          >
+            <input
+              type="checkbox"
+              checked={autoScrollFollow}
+              onChange={(e) => setAutoScrollFollow(e.target.checked)}
+              style={{ accentColor: 'var(--color-acid-lime)', cursor: 'pointer' }}
+            />
+            <span>行追従</span>
+          </label>
+
           {segments.some((s) => s.outputPath) && (
             <button
               type="button"
