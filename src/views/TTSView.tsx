@@ -44,6 +44,7 @@ import { parseCsvOrTsvScript, generateSrtSubtitles } from '../utils/scriptExport
 import { cleanScriptText } from '../utils/textCleaner';
 import { buildBatchExportPlan, generateScriptTextSummary } from '../utils/batchExportAudio';
 import { reorderArray } from '../utils/reorder';
+import { estimateSpokenDuration } from '../utils/durationEstimator';
 
 const STORAGE_KEY_PROMPT_HISTORY = 'irodori_prompt_history';
 
@@ -97,6 +98,8 @@ interface TTSViewProps {
   onClearRestoreData?: () => void;
   restoreText?: string | null;
   onClearRestoreText?: () => void;
+  appendData?: { text: string; caption?: string; speakerId?: number } | null;
+  onClearAppendData?: () => void;
 }
 
 export const TTSView: React.FC<TTSViewProps> = ({
@@ -110,6 +113,8 @@ export const TTSView: React.FC<TTSViewProps> = ({
   onClearRestoreData,
   restoreText,
   onClearRestoreText,
+  appendData,
+  onClearAppendData,
 }) => {
   const [selectedCharId, setSelectedCharId] = useState<string>('');
   
@@ -126,6 +131,44 @@ export const TTSView: React.FC<TTSViewProps> = ({
   const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
   const [autoScrollFollow, setAutoScrollFollow] = useState<boolean>(true);
+
+  // Handle restoreData from history
+  useEffect(() => {
+    if (restoreData) {
+      setSegments((prev) => {
+        if (prev.length === 0) {
+          return [{ id: 'seg_' + Date.now(), text: restoreData.text, status: 'idle', caption: restoreData.caption }];
+        }
+        return prev.map((s) => (s.id === activeSegmentId ? { ...s, text: restoreData.text, caption: restoreData.caption } : s));
+      });
+      if (restoreData.caption) {
+        setCaption(restoreData.caption);
+        setShowCaptionSection(true);
+      }
+      onClearRestoreData?.();
+    }
+  }, [restoreData, activeSegmentId, onClearRestoreData]);
+
+  // Handle appendData from history
+  useEffect(() => {
+    if (appendData) {
+      const newId = 'seg_' + Date.now();
+      const newSegment: TextSegment = {
+        id: newId,
+        text: appendData.text,
+        caption: appendData.caption,
+        speakerId: appendData.speakerId,
+        status: 'idle',
+      };
+      setSegments((prev) => [...prev, newSegment]);
+      setActiveSegmentId(newId);
+      if (appendData.caption) {
+        setCaption(appendData.caption);
+        setShowCaptionSection(true);
+      }
+      onClearAppendData?.();
+    }
+  }, [appendData, onClearAppendData]);
 
   // Acting & Voice Design Caption Prompt State
   const [caption, setCaption] = useState<string>('');
@@ -282,14 +325,13 @@ export const TTSView: React.FC<TTSViewProps> = ({
     }
   };
 
-  // Estimate duration in seconds (~6 chars per second for Japanese)
+  // Estimate duration in seconds taking into account speed scale
   const estimateDuration = (text: string): number => {
-    const clean = text.replace(/[\s\n\r]/g, '');
-    return Math.max(0.5, parseFloat((clean.length / 6.0).toFixed(1)));
+    return estimateSpokenDuration(text, params.duration_scale);
   };
 
   const totalCharacters = segments.reduce((acc, s) => acc + s.text.replace(/[\s\n\r]/g, '').length, 0);
-  const totalEstimatedSeconds = (totalCharacters / 6.0).toFixed(1);
+  const totalEstimatedSeconds = segments.reduce((acc, s) => acc + estimateSpokenDuration(s.text, params.duration_scale), 0).toFixed(1);
 
   // Import script from .txt, .md, .csv, .tsv
   const handleImportTextFile = async () => {

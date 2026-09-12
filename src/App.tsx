@@ -402,6 +402,7 @@ export const App: React.FC = () => {
 
   // Text & Settings Restoration state from History
   const [ttsRestoreData, setTtsRestoreData] = useState<{ text: string; caption?: string } | null>(null);
+  const [ttsAppendData, setTtsAppendData] = useState<{ text: string; caption?: string; speakerId?: number } | null>(null);
 
   const handleRestoreFromHistory = useCallback((record: GenerationRecord) => {
     try {
@@ -419,6 +420,26 @@ export const App: React.FC = () => {
     });
     setActiveTab('tts');
     addLog(`履歴から設定・テキストを復元しました: "${record.text.substring(0, 15)}..."`, 'success');
+  }, []);
+
+  const handleAppendToScript = useCallback((record: GenerationRecord) => {
+    let speakerId: number | undefined;
+    try {
+      if (record.params_json) {
+        const parsed = JSON.parse(record.params_json);
+        if (parsed.speaker_id !== undefined) speakerId = Number(parsed.speaker_id);
+      }
+    } catch (e) {
+      console.warn('Failed to parse params_json for speaker_id:', e);
+    }
+
+    setTtsAppendData({
+      text: record.text,
+      caption: record.caption || undefined,
+      speakerId,
+    });
+    setActiveTab('tts');
+    addLog(`履歴から台本にセリフを追加しました: "${record.text.substring(0, 15)}..."`, 'success');
   }, []);
 
   return (
@@ -451,6 +472,8 @@ export const App: React.FC = () => {
               onNavigateToSettings={() => setActiveTab('settings')}
               restoreData={ttsRestoreData}
               onClearRestoreData={() => setTtsRestoreData(null)}
+              appendData={ttsAppendData}
+              onClearAppendData={() => setTtsAppendData(null)}
             />
           </div>
 
@@ -475,6 +498,7 @@ export const App: React.FC = () => {
               onDelete={handleDeleteHistoryItem}
               onClear={handleClearHistory}
               onRestore={handleRestoreFromHistory}
+              onAppendToScript={handleAppendToScript}
               characters={characters}
               setCharacters={setCharacters}
             />

@@ -21,6 +21,7 @@ import {
   Filter,
   X,
   Plus,
+  Copy,
 } from 'lucide-react';
 import { GenerationRecord, Character } from '../types';
 import { invoke } from '@tauri-apps/api/core';
@@ -36,6 +37,7 @@ interface HistoryViewProps {
   onDelete: (id: string) => void;
   onClear: () => void;
   onRestore?: (record: GenerationRecord) => void;
+  onAppendToScript?: (record: GenerationRecord) => void;
   characters?: Character[];
   setCharacters?: React.Dispatch<React.SetStateAction<Character[]>>;
 }
@@ -46,6 +48,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   onDelete,
   onClear,
   onRestore,
+  onAppendToScript,
   characters = [],
   setCharacters,
 }) => {
@@ -1069,11 +1072,26 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
 
         {/* Text & Caption */}
         <div>
-          <div style={{ fontSize: '13.5px', color: 'var(--color-paper)', fontWeight: 500, lineHeight: 1.4 }}>
-            {record.text}
+          <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '8px' }}>
+            <div style={{ fontSize: '13.5px', color: 'var(--color-paper)', fontWeight: 500, lineHeight: 1.4, flex: 1 }}>
+              {record.text}
+            </div>
+            <button
+              type="button"
+              className="btn-secondary"
+              style={{ padding: '2px 8px', fontSize: '11px', flexShrink: 0, color: 'var(--color-fog)' }}
+              onClick={() => {
+                navigator.clipboard.writeText(record.text);
+                alert('セリフをクリップボードにコピーしました！');
+              }}
+              title="このセリフをクリップボードにコピー"
+            >
+              <Copy size={12} />
+              <span>コピー</span>
+            </button>
           </div>
           {record.caption && (
-            <div style={{ fontSize: '11.5px', color: '#f472b6', marginTop: '3px', display: 'flex', alignItems: 'center', gap: '4px' }}>
+            <div style={{ fontSize: '11.5px', color: '#f472b6', marginTop: '4px', display: 'flex', alignItems: 'center', gap: '4px' }}>
               <Sparkles size={12} />
               <span>演技プロンプト: {record.caption}</span>
             </div>
@@ -1108,6 +1126,20 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
               >
                 <Settings size={12} />
                 <span>この設定を呼び出す</span>
+              </button>
+            )}
+
+            {/* Append to Script */}
+            {onAppendToScript && (
+              <button
+                type="button"
+                className="btn-secondary"
+                style={{ fontSize: '11.5px', padding: '3px 8px', color: '#38bdf8', borderColor: 'rgba(56, 189, 248, 0.3)' }}
+                onClick={() => onAppendToScript(record)}
+                title="このセリフと話者設定を現在の台本の末尾に1行追加します"
+              >
+                <Plus size={12} />
+                <span>台本に追加</span>
               </button>
             )}
 
