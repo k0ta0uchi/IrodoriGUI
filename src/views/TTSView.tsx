@@ -77,6 +77,11 @@ import {
   countOverlengthSegments,
   OVERLENGTH_WARNING_THRESHOLD,
 } from '../utils/overlengthFilter';
+import {
+  SegmentStatusFilterMode,
+  matchSegmentStatusFilter,
+  countSegmentStatuses,
+} from '../utils/segmentStatusFilter';
 
 const STORAGE_KEY_PROMPT_HISTORY = 'irodori_prompt_history';
 
@@ -204,6 +209,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
   const [showGotoLineModal, setShowGotoLineModal] = useState<boolean>(false);
   const [showSpeakerSwapModal, setShowSpeakerSwapModal] = useState<boolean>(false);
   const [filterOverlengthOnly, setFilterOverlengthOnly] = useState<boolean>(false);
+  const [statusFilterMode, setStatusFilterMode] = useState<SegmentStatusFilterMode>('all');
 
   // Keyboard shortcut listener for Undo/Redo and Go to line
   useEffect(() => {
@@ -628,6 +634,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
 
   const hasOverlengthSegments = segments.some((s) => s.text.length > 256);
   const overlengthWarningCount = countOverlengthSegments(segments, OVERLENGTH_WARNING_THRESHOLD);
+  const statusCounts = countSegmentStatuses(segments);
 
   const handleAutoSplitOverlength = () => {
     const { updatedSegments, splitCount } = autoSplitOverlengthSegments(segments, 250);
@@ -2036,6 +2043,72 @@ export const TTSView: React.FC<TTSViewProps> = ({
               <span>検索・置換</span>
             </button>
 
+            {/* Generation Status Filter Group */}
+            {segments.length > 0 && (
+              <div
+                style={{
+                  display: 'inline-flex',
+                  background: 'var(--color-obsidian)',
+                  borderRadius: 'var(--radius-inputs)',
+                  padding: '2px',
+                  border: '1px solid var(--color-graphite)',
+                  alignItems: 'center',
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={() => setStatusFilterMode('all')}
+                  style={{
+                    padding: '2px 8px',
+                    fontSize: '11px',
+                    borderRadius: '4px',
+                    border: 'none',
+                    cursor: 'pointer',
+                    background: statusFilterMode === 'all' ? 'var(--color-surface)' : 'transparent',
+                    color: statusFilterMode === 'all' ? 'var(--color-paper)' : 'var(--color-fog)',
+                    fontWeight: statusFilterMode === 'all' ? 600 : 400,
+                  }}
+                  title="すべてのセグメントを表示"
+                >
+                  全行 ({statusCounts.total})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStatusFilterMode('completed')}
+                  style={{
+                    padding: '2px 8px',
+                    fontSize: '11px',
+                    borderRadius: '4px',
+                    border: 'none',
+                    cursor: 'pointer',
+                    background: statusFilterMode === 'completed' ? 'rgba(0, 245, 212, 0.15)' : 'transparent',
+                    color: statusFilterMode === 'completed' ? 'var(--color-signal-teal)' : 'var(--color-fog)',
+                    fontWeight: statusFilterMode === 'completed' ? 600 : 400,
+                  }}
+                  title="生成完了しているセグメントのみを表示"
+                >
+                  完了 ({statusCounts.completed})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStatusFilterMode('pending')}
+                  style={{
+                    padding: '2px 8px',
+                    fontSize: '11px',
+                    borderRadius: '4px',
+                    border: 'none',
+                    cursor: 'pointer',
+                    background: statusFilterMode === 'pending' ? 'rgba(228, 242, 34, 0.15)' : 'transparent',
+                    color: statusFilterMode === 'pending' ? 'var(--color-acid-lime)' : 'var(--color-fog)',
+                    fontWeight: statusFilterMode === 'pending' ? 600 : 400,
+                  }}
+                  title="未生成・エラーのセグメントのみを表示"
+                >
+                  未生成 ({statusCounts.pending})
+                </button>
+              </div>
+            )}
+
             {overlengthWarningCount > 0 && (
               <button
                 type="button"
@@ -2424,8 +2497,43 @@ export const TTSView: React.FC<TTSViewProps> = ({
             </div>
           )}
 
+          {statusFilterMode === 'completed' && statusCounts.completed === 0 && (
+            <div
+              style={{
+                textAlign: 'center',
+                padding: '32px 16px',
+                background: 'var(--color-obsidian)',
+                border: '1px dashed var(--color-graphite)',
+                borderRadius: 'var(--radius-inputs)',
+                color: 'var(--color-fog)',
+                fontSize: '13px',
+              }}
+            >
+              🎙️ まだ生成完了したセグメントがありません。「すべて生成」または各行の生成ボタンを押して音声を生成してください。
+            </div>
+          )}
+
+          {statusFilterMode === 'pending' && statusCounts.pending === 0 && (
+            <div
+              style={{
+                textAlign: 'center',
+                padding: '32px 16px',
+                background: 'var(--color-obsidian)',
+                border: '1px dashed var(--color-graphite)',
+                borderRadius: 'var(--radius-inputs)',
+                color: 'var(--color-signal-teal)',
+                fontSize: '13px',
+              }}
+            >
+              🎉 すべてのセグメントの音声生成が完了しています！通し試聴再生や一括エクスポートが可能です。
+            </div>
+          )}
+
           {segments.map((seg, idx) => {
             if (filterOverlengthOnly && !isSegmentOverlength(seg, OVERLENGTH_WARNING_THRESHOLD)) {
+              return null;
+            }
+            if (!matchSegmentStatusFilter(seg, statusFilterMode)) {
               return null;
             }
 

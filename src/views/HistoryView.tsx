@@ -24,6 +24,7 @@ import {
   Copy,
   Users,
   FileText,
+  ArrowUpDown,
 } from 'lucide-react';
 import { GenerationRecord, Character } from '../types';
 import { invoke } from '@tauri-apps/api/core';
@@ -38,6 +39,11 @@ import {
   filterUnfavoritedRecords,
   generateHistorySummaryText,
 } from '../utils/historyStats';
+import {
+  sortHistoryRecords,
+  HistorySortOption,
+  HISTORY_SORT_OPTIONS,
+} from '../utils/historySort';
 
 interface HistoryViewProps {
   history: GenerationRecord[];
@@ -67,6 +73,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   const [speakerFilter, setSpeakerFilter] = useState<string>('');
   const [activeFilter, setActiveFilter] = useState<'all' | 'favorite' | 'tts' | 'voicedesign'>('all');
   const [viewMode, setViewMode] = useState<'flat' | 'stacked'>('flat');
+  const [sortOption, setSortOption] = useState<HistorySortOption>('newest');
 
   // Multi-selection
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -399,8 +406,8 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     } else if (activeFilter === 'voicedesign') {
       result = result.filter((r) => r.mode === 'voicedesign');
     }
-    return result;
-  }, [history, searchQuery, speakerFilter, activeFilter]);
+    return sortHistoryRecords(result, sortOption);
+  }, [history, searchQuery, speakerFilter, activeFilter, sortOption]);
 
   // Grouped takes by text for Stacked View
   const groupedTakes = useMemo(() => {
@@ -517,6 +524,24 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
             <Star size={12} style={{ fill: activeFilter === 'favorite' ? 'currentColor' : 'none' }} />
             <span>お気に入り ({history.filter((h) => h.is_favorite).length})</span>
           </button>
+
+          {/* Sort Order Selector */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
+            <ArrowUpDown size={12} style={{ color: 'var(--color-fog)' }} />
+            <select
+              className="styled-select"
+              value={sortOption}
+              onChange={(e) => setSortOption(e.target.value as HistorySortOption)}
+              style={{ fontSize: '11.5px', height: '32px', padding: '0 8px', minWidth: '125px' }}
+              title="生成履歴の並び替え順序を変更"
+            >
+              {HISTORY_SORT_OPTIONS.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
 
           {/* View Mode Toggle: Flat / Stacked */}
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
