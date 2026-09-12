@@ -23,6 +23,7 @@ import {
   Plus,
   Copy,
   Users,
+  FileText,
 } from 'lucide-react';
 import { GenerationRecord, Character } from '../types';
 import { invoke } from '@tauri-apps/api/core';
@@ -32,6 +33,11 @@ import { WaveformPlayer } from '../components/WaveformPlayer';
 import { ABCompareModal } from '../components/ABCompareModal';
 import { AudioTrimModal } from '../components/AudioTrimModal';
 import { filterHistoryRecords } from '../utils/historyFilters';
+import {
+  calculateHistoryStats,
+  filterUnfavoritedRecords,
+  generateHistorySummaryText,
+} from '../utils/historyStats';
 
 interface HistoryViewProps {
   history: GenerationRecord[];
@@ -75,6 +81,9 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   const [selectedCharId, setSelectedCharId] = useState<string>('');
   const [newCharName, setNewCharName] = useState<string>('');
   const [processingId, setProcessingId] = useState<string | null>(null);
+
+  // Calculate history stats
+  const historyStats = useMemo(() => calculateHistoryStats(history), [history]);
 
   // Toggle selection
   const toggleSelect = (id: string) => {
@@ -210,6 +219,37 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     } finally {
       setIsMerging(false);
     }
+  };
+
+  // Cleanup unfavorited records
+  const handleCleanupUnfavorited = () => {
+    const unfavorited = filterUnfavoritedRecords(history);
+    if (unfavorited.length === 0) {
+      alert('削除対象の未お気に入り履歴はありません。');
+      return;
+    }
+    const keepCount = history.length - unfavorited.length;
+    if (window.confirm(`⭐ お気に入り ${keepCount} 件を残し、それ以外の ${unfavorited.length} 件のテイクを削除しますか？\n（この操作は取り消せません）`)) {
+      if (setHistory) {
+        setHistory((prev) => prev.filter((r) => r.is_favorite));
+      }
+      setSelectedIds(new Set());
+      alert(`${unfavorited.length} 件の未お気に入り履歴をクリーンアップしました。`);
+    }
+  };
+
+  // Copy history list text to clipboard
+  const handleCopyHistoryList = () => {
+    const targetRecords = selectedIds.size > 0
+      ? history.filter((r) => selectedIds.has(r.id))
+      : filteredRecords;
+    const summary = generateHistorySummaryText(targetRecords, characters);
+    if (!summary) {
+      alert('コピーする履歴がありません。');
+      return;
+    }
+    navigator.clipboard.writeText(summary);
+    alert(`${targetRecords.length} 件の履歴テキストをクリップボードにコピーしました！`);
   };
 
   // Show in Explorer
@@ -515,11 +555,23 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
               </button>
             </div>
 
+            {/* 未お気に入りを一括クリーンアップ */}
+            <button
+              type="button"
+              className="btn-secondary"
+              style={{ fontSize: '11.5px', padding: '5px 10px', color: '#f59e0b', borderColor: 'rgba(245, 158, 11, 0.3)', display: 'flex', alignItems: 'center', gap: '4px' }}
+              onClick={handleCleanupUnfavorited}
+              title="⭐お気に入り以外の履歴を一括削除してストレージを整理"
+            >
+              <Trash2 size={13} />
+              <span>未お気に入りを整理</span>
+            </button>
+
             {/* Clear All Button */}
             <button
               type="button"
               className="btn-secondary"
-              style={{ fontSize: '11.5px', padding: '5px 10px', color: 'var(--color-coral-red)', borderColor: 'rgba(235, 87, 87, 0.3)' }}
+              style={{ fontSize: '11.5px', padding: '5px 10px', color: 'var(--color-coral-red)', borderColor: 'rgba(235, 87, 87, 0.3)', display: 'flex', alignItems: 'center', gap: '4px' }}
               onClick={() => {
                 if (window.confirm('生成履歴をすべて削除しますか？この操作は元に戻せません。')) {
                   onClear();
@@ -562,8 +614,10 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
             ))}
           </div>
 
-          <div style={{ fontSize: '12px', color: 'var(--color-mist)' }}>
-            該当: <span style={{ color: 'var(--color-paper)', fontWeight: 600 }}>{filteredRecords.length}</span> 件
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '11.5px', color: 'var(--color-fog)' }}>
+            <span>総再生時間: <strong style={{ color: 'var(--color-acid-lime)', fontFamily: 'var(--font-mono)' }}>{historyStats.formattedDuration}</strong></span>
+            <span>｜</span>
+            <span>該当: <strong style={{ color: 'var(--color-paper)' }}>{filteredRecords.length}</strong> 件</span>
           </div>
         </div>
       </div>
@@ -661,6 +715,17 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
             >
               <Download size={13} />
               <span>まとめて保存</span>
+            </button>
+
+            <button
+              type="button"
+              className="btn-secondary"
+              style={{ fontSize: '11.5px', padding: '3px 10px', color: 'var(--color-mist)', display: 'flex', alignItems: 'center', gap: '4px' }}
+              onClick={handleCopyHistoryList}
+              title="選択したテイクのセリフと話者リストをクリップボードにコピー"
+            >
+              <Copy size={13} />
+              <span>リストをコピー</span>
             </button>
 
             <button

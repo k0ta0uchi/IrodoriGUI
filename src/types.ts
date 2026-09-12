@@ -134,4 +134,6 @@ export interface GenerationRecord {
   params_json: string;
   is_favorite?: boolean;
   tags?: string;
+  duration_sec?: number;
+  speaker_id?: number;
 }
