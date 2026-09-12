@@ -82,6 +82,11 @@ import {
   matchSegmentStatusFilter,
   countSegmentStatuses,
 } from '../utils/segmentStatusFilter';
+import { cleanRubyFromSegments, RubyCleanMode } from '../utils/rubyCleaner';
+import {
+  applyDurationScaleToSegments,
+  applyVolumeToSegments,
+} from '../utils/batchParamApply';
 
 const STORAGE_KEY_PROMPT_HISTORY = 'irodori_prompt_history';
 
@@ -965,6 +970,57 @@ export const TTSView: React.FC<TTSViewProps> = ({
       alert(`${modifiedCount} 件のセグメントをかぎ括弧（「」）で囲みました！`);
     } else {
       alert('すべてのセグメントが既にかぎ括弧等で囲まれています。');
+    }
+  };
+
+  // Clean furigana / ruby annotations from segments
+  const handleCleanRuby = (mode: RubyCleanMode = 'keep_kanji') => {
+    const isTargeted = selectedSegmentIds.size > 0;
+    const { updatedSegments, modifiedCount } = cleanRubyFromSegments(
+      segments,
+      mode,
+      isTargeted ? selectedSegmentIds : undefined
+    );
+    if (modifiedCount > 0) {
+      pushSegmentsSnapshot(segments);
+      setSegments(updatedSegments);
+      alert(
+        mode === 'keep_kanji'
+          ? `${modifiedCount} 件のセグメントからルビ・読み仮名記号を除去し、漢字表記に統一しました！`
+          : `${modifiedCount} 件のセグメントの漢字をルビ（読み仮名）に置き換えました！`
+      );
+    } else {
+      alert('整形対象となるルビ記法（青空文庫形式《》や丸括弧（）など）は見つかりませんでした。');
+    }
+  };
+
+  // Bulk apply durationScale override to selected segments
+  const handleBulkApplyDurationScale = (durationScale: number) => {
+    if (selectedSegmentIds.size === 0) return;
+    const { updatedSegments, modifiedCount } = applyDurationScaleToSegments(
+      segments,
+      durationScale,
+      selectedSegmentIds
+    );
+    if (modifiedCount > 0) {
+      pushSegmentsSnapshot(segments);
+      setSegments(updatedSegments);
+      alert(`選択した ${modifiedCount} 行の話速を ${durationScale}x に一括変更しました。`);
+    }
+  };
+
+  // Bulk apply volume override to selected segments
+  const handleBulkApplyVolume = (volume: number) => {
+    if (selectedSegmentIds.size === 0) return;
+    const { updatedSegments, modifiedCount } = applyVolumeToSegments(
+      segments,
+      volume,
+      selectedSegmentIds
+    );
+    if (modifiedCount > 0) {
+      pushSegmentsSnapshot(segments);
+      setSegments(updatedSegments);
+      alert(`選択した ${modifiedCount} 行の音量を ${Math.round(volume * 100)}% に一括変更しました。`);
     }
   };
 
@@ -2205,6 +2261,17 @@ export const TTSView: React.FC<TTSViewProps> = ({
               type="button"
               className="btn-secondary"
               style={{ fontSize: '12px', padding: '4px 10px', display: 'flex', alignItems: 'center', gap: '4px' }}
+              onClick={(e) => handleCleanRuby(e.shiftKey ? 'keep_reading' : 'keep_kanji')}
+              title="台本のルビ記法（《》や（）等）をクリーンアップ（通常クリック: ルビを除去して漢字を残す / Shift+クリック: 漢字をルビ(読み仮名)に置換）"
+            >
+              <BookOpen size={13} style={{ color: 'var(--color-signal-teal)' }} />
+              <span>ルビ整形</span>
+            </button>
+
+            <button
+              type="button"
+              className="btn-secondary"
+              style={{ fontSize: '12px', padding: '4px 10px', display: 'flex', alignItems: 'center', gap: '4px' }}
               onClick={() => setShowGotoLineModal(true)}
               title="指定した行番号へジャンプ (Ctrl+G)"
             >
@@ -2398,6 +2465,61 @@ export const TTSView: React.FC<TTSViewProps> = ({
                     <Trash2 size={12} />
                     <span>一括削除</span>
                   </button>
+
+                  {/* 話速一括設定 */}
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: '3px', marginLeft: '6px' }}>
+                    <span style={{ fontSize: '10.5px', color: 'var(--color-fog)' }}>話速:</span>
+                    {[0.8, 1.0, 1.2].map((spd) => (
+                      <button
+                        key={spd}
+                        type="button"
+                        className="btn-ghost"
+                        style={{
+                          fontSize: '10px',
+                          padding: '1px 5px',
+                          borderRadius: '3px',
+                          border: '1px solid var(--color-graphite)',
+                          background: 'rgba(0, 245, 212, 0.08)',
+                          color: 'var(--color-signal-teal)',
+                          cursor: 'pointer',
+                        }}
+                        onClick={() => handleBulkApplyDurationScale(spd)}
+                        title={`選択した${selectedSegmentIds.size}行の話速を ${spd}x に一括変更`}
+                      >
+                        {spd}x
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* 音量一括設定 */}
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: '3px', marginLeft: '4px' }}>
+                    <span style={{ fontSize: '10.5px', color: 'var(--color-fog)' }}>音量:</span>
+                    {[
+                      { val: 0.8, label: '80%' },
+                      { val: 1.0, label: '100%' },
+                      { val: 1.2, label: '120%' },
+                      { val: 1.5, label: '150%' },
+                    ].map((item) => (
+                      <button
+                        key={item.val}
+                        type="button"
+                        className="btn-ghost"
+                        style={{
+                          fontSize: '10px',
+                          padding: '1px 5px',
+                          borderRadius: '3px',
+                          border: '1px solid var(--color-graphite)',
+                          background: 'rgba(228, 242, 34, 0.08)',
+                          color: 'var(--color-acid-lime)',
+                          cursor: 'pointer',
+                        }}
+                        onClick={() => handleBulkApplyVolume(item.val)}
+                        title={`選択した${selectedSegmentIds.size}行の音量を ${item.label} に一括変更`}
+                      >
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
                 </>
               )}
             </div>
