@@ -22,6 +22,7 @@
 | [12_cycle4_batch_export_and_fine_control.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/12_cycle4_batch_export_and_fine_control.md) | **サイクル4 連番一括エクスポート・精密操作仕様** | 連番WAV一括出力、台本リスト自動生成、セグメントスキップ(Mute)、クイック話速切替 |
 | [13_cycle5_dnd_reorder_and_retake.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/13_cycle5_dnd_reorder_and_retake.md) | **サイクル5 D&D並び替え・話者バッジ・別テイク生成仕様** | セグメントD&D並び替え、話者バッジ、別テイク(新シード)生成、行追従スクロール |
 | [14_cycle6_history_integration_and_duration_estimation.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/14_cycle6_history_integration_and_duration_estimation.md) | **サイクル6 話速連動再生時間予測・履歴テキストコピー・台本追加仕様** | 話速連動の推定時間、履歴セリフ即座コピー、履歴から台本への行追加 |
+| [15_cycle7_search_replace_and_smart_split.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/15_cycle7_search_replace_and_smart_split.md) | **サイクル7 台本一括検索置換・長文自動分割・再生速度切替仕様** | 台本一括検索・置換モーダル、256文字超過のスマート自動分割、再生速度(1.0x-2.0x)切替 |
 
 ---
 

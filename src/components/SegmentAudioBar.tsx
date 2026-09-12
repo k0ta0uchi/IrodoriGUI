@@ -11,6 +11,7 @@ export const SegmentAudioBar: React.FC<SegmentAudioBarProps> = ({ filePath, onNo
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
+  const [playbackRate, setPlaybackRate] = useState<number>(1.0);
   const [isNormalizing, setIsNormalizing] = useState(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
@@ -49,7 +50,18 @@ export const SegmentAudioBar: React.FC<SegmentAudioBarProps> = ({ filePath, onNo
       audioRef.current.pause();
       setIsPlaying(false);
     } else {
+      audioRef.current.playbackRate = playbackRate;
       audioRef.current.play().then(() => setIsPlaying(true)).catch(() => setIsPlaying(false));
+    }
+  };
+
+  const togglePlaybackRate = () => {
+    const rates = [1.0, 1.25, 1.5, 2.0];
+    const nextIdx = (rates.indexOf(playbackRate) + 1) % rates.length;
+    const nextRate = rates[nextIdx];
+    setPlaybackRate(nextRate);
+    if (audioRef.current) {
+      audioRef.current.playbackRate = nextRate;
     }
   };
 
@@ -171,6 +183,26 @@ export const SegmentAudioBar: React.FC<SegmentAudioBarProps> = ({ filePath, onNo
       <span style={{ fontSize: '10.5px', color: 'var(--color-fog)', fontFamily: 'var(--font-mono)', minWidth: '45px' }}>
         {formatSec(currentTime)} / {formatSec(duration)}
       </span>
+
+      <button
+        type="button"
+        onClick={togglePlaybackRate}
+        style={{
+          background: playbackRate === 1.0 ? 'transparent' : 'rgba(228, 242, 34, 0.1)',
+          border: '1px solid ' + (playbackRate === 1.0 ? 'rgba(255, 255, 255, 0.08)' : 'rgba(228, 242, 34, 0.3)'),
+          borderRadius: '3px',
+          color: playbackRate === 1.0 ? 'var(--color-fog)' : 'var(--color-acid-lime)',
+          cursor: 'pointer',
+          padding: '0 4px',
+          fontSize: '9.5px',
+          fontWeight: 600,
+          fontFamily: 'var(--font-mono)',
+          lineHeight: '16px',
+        }}
+        title="再生速度を切り替え (1.0x -> 1.25x -> 1.5x -> 2.0x)"
+      >
+        {playbackRate}x
+      </button>
 
       <button
         type="button"

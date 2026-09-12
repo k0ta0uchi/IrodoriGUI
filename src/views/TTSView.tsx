@@ -28,6 +28,7 @@ import {
   FolderDown,
   GripVertical,
   Dices,
+  Search,
 } from 'lucide-react';
 import { EmojiPalette } from '../components/EmojiPalette';
 import { DropZone } from '../components/DropZone';
@@ -35,6 +36,7 @@ import { AudioPlayer } from '../components/AudioPlayer';
 import { QuickSettingsBar } from '../components/QuickSettingsBar';
 import { DictionaryModal } from '../components/DictionaryModal';
 import { SegmentAudioBar } from '../components/SegmentAudioBar';
+import { SearchReplaceModal } from '../components/SearchReplaceModal';
 import { CandidateAudio, Character, GenerationParams, TextSegment } from '../types';
 import { openFileDialog, saveFileDialog } from '../utils/dialog';
 import { splitTextIntoSegments } from '../utils/textSplitter';
@@ -45,6 +47,7 @@ import { cleanScriptText } from '../utils/textCleaner';
 import { buildBatchExportPlan, generateScriptTextSummary } from '../utils/batchExportAudio';
 import { reorderArray } from '../utils/reorder';
 import { estimateSpokenDuration } from '../utils/durationEstimator';
+import { autoSplitOverlengthSegments } from '../utils/splitOverlength';
 
 const STORAGE_KEY_PROMPT_HISTORY = 'irodori_prompt_history';
 
@@ -131,44 +134,6 @@ export const TTSView: React.FC<TTSViewProps> = ({
   const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
   const [autoScrollFollow, setAutoScrollFollow] = useState<boolean>(true);
-
-  // Handle restoreData from history
-  useEffect(() => {
-    if (restoreData) {
-      setSegments((prev) => {
-        if (prev.length === 0) {
-          return [{ id: 'seg_' + Date.now(), text: restoreData.text, status: 'idle', caption: restoreData.caption }];
-        }
-        return prev.map((s) => (s.id === activeSegmentId ? { ...s, text: restoreData.text, caption: restoreData.caption } : s));
-      });
-      if (restoreData.caption) {
-        setCaption(restoreData.caption);
-        setShowCaptionSection(true);
-      }
-      onClearRestoreData?.();
-    }
-  }, [restoreData, activeSegmentId, onClearRestoreData]);
-
-  // Handle appendData from history
-  useEffect(() => {
-    if (appendData) {
-      const newId = 'seg_' + Date.now();
-      const newSegment: TextSegment = {
-        id: newId,
-        text: appendData.text,
-        caption: appendData.caption,
-        speakerId: appendData.speakerId,
-        status: 'idle',
-      };
-      setSegments((prev) => [...prev, newSegment]);
-      setActiveSegmentId(newId);
-      if (appendData.caption) {
-        setCaption(appendData.caption);
-        setShowCaptionSection(true);
-      }
-      onClearAppendData?.();
-    }
-  }, [appendData, onClearAppendData]);
 
   // Acting & Voice Design Caption Prompt State
   const [caption, setCaption] = useState<string>('');
@@ -276,6 +241,27 @@ export const TTSView: React.FC<TTSViewProps> = ({
     }
   }, [restoreData, restoreText]);
 
+  // Handle appendData from history (add to script end)
+  useEffect(() => {
+    if (appendData) {
+      const newId = 'seg_' + Date.now();
+      const newSegment: TextSegment = {
+        id: newId,
+        text: appendData.text,
+        caption: appendData.caption,
+        speakerId: appendData.speakerId,
+        status: 'idle',
+      };
+      setSegments((prev) => [...prev, newSegment]);
+      setActiveSegmentId(newId);
+      if (appendData.caption) {
+        setCaption(appendData.caption);
+        setShowCaptionSection(true);
+      }
+      if (onClearAppendData) onClearAppendData();
+    }
+  }, [appendData, onClearAppendData]);
+
   // Segment Selection & Continuous Playback & Audio Merge
   const [selectedSegmentIds, setSelectedSegmentIds] = useState<Set<string>>(new Set());
   const [isPlayingAll, setIsPlayingAll] = useState<boolean>(false);
@@ -332,6 +318,26 @@ export const TTSView: React.FC<TTSViewProps> = ({
 
   const totalCharacters = segments.reduce((acc, s) => acc + s.text.replace(/[\s\n\r]/g, '').length, 0);
   const totalEstimatedSeconds = segments.reduce((acc, s) => acc + estimateSpokenDuration(s.text, params.duration_scale), 0).toFixed(1);
+
+  // Search & Replace Modal State
+  const [showSearchReplaceModal, setShowSearchReplaceModal] = useState<boolean>(false);
+
+  const handleApplySearchReplace = (updated: TextSegment[], count: number) => {
+    setSegments(updated);
+    alert(`${count} 箇所のテキストを一括置換しました。`);
+  };
+
+  const hasOverlengthSegments = segments.some((s) => s.text.length > 256);
+
+  const handleAutoSplitOverlength = () => {
+    const { updatedSegments, splitCount } = autoSplitOverlengthSegments(segments, 250);
+    if (splitCount > 0) {
+      setSegments(updatedSegments);
+      alert(`${splitCount} 件の長文セグメントを自然な文章単位に自動分割しました。`);
+    } else {
+      alert('256文字を超えているセグメントはありません。');
+    }
+  };
 
   // Import script from .txt, .md, .csv, .tsv
   const handleImportTextFile = async () => {
@@ -1436,6 +1442,39 @@ export const TTSView: React.FC<TTSViewProps> = ({
             <button
               type="button"
               className="btn-secondary"
+              style={{ fontSize: '12px', padding: '4px 10px', display: 'flex', alignItems: 'center', gap: '4px' }}
+              onClick={() => setShowSearchReplaceModal(true)}
+              title="台本テキストの一括検索・置換モーダルを開く"
+            >
+              <Search size={13} />
+              <span>検索・置換</span>
+            </button>
+
+            {hasOverlengthSegments && (
+              <button
+                type="button"
+                className="btn-secondary"
+                style={{
+                  fontSize: '12px',
+                  padding: '4px 10px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                  borderColor: '#f59e0b',
+                  color: '#f59e0b',
+                  background: 'rgba(245, 158, 11, 0.12)',
+                }}
+                onClick={handleAutoSplitOverlength}
+                title="256文字を超過しているセグメントを文境界（。！？改行）で250文字以内のセグメントに自動分割します"
+              >
+                <Scissors size={13} />
+                <span>⚡ 長文を自動分割</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              className="btn-secondary"
               style={{
                 fontSize: '12px',
                 padding: '4px 10px',
@@ -2262,6 +2301,14 @@ export const TTSView: React.FC<TTSViewProps> = ({
         onClose={() => setShowDictModal(false)}
         entries={dictionary}
         setEntries={setDictionary}
+      />
+
+      {/* 台本一括検索・置換モーダル */}
+      <SearchReplaceModal
+        isOpen={showSearchReplaceModal}
+        onClose={() => setShowSearchReplaceModal(false)}
+        segments={segments}
+        onApplyReplace={handleApplySearchReplace}
       />
     </div>
   );
