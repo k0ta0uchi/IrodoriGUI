@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Play, Pause, Download, Volume2, Wand2 } from 'lucide-react';
+import { Play, Pause, Download, Volume2, Wand2, Repeat } from 'lucide-react';
 import { saveFileDialog } from '../utils/dialog';
+import { formatAudioSec, getNextPlaybackRate } from '../utils/audioPlaybackHelpers';
 
 interface SegmentAudioBarProps {
   filePath: string;
@@ -13,6 +14,7 @@ export const SegmentAudioBar: React.FC<SegmentAudioBarProps> = ({ filePath, defa
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [playbackRate, setPlaybackRate] = useState<number>(1.0);
+  const [isLoop, setIsLoop] = useState<boolean>(false);
   const [isNormalizing, setIsNormalizing] = useState(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
@@ -22,6 +24,7 @@ export const SegmentAudioBar: React.FC<SegmentAudioBarProps> = ({ filePath, defa
 
   useEffect(() => {
     const audio = new Audio(audioUrl);
+    audio.loop = isLoop;
     audioRef.current = audio;
 
     audio.onloadedmetadata = () => {
@@ -33,8 +36,10 @@ export const SegmentAudioBar: React.FC<SegmentAudioBarProps> = ({ filePath, defa
     };
 
     audio.onended = () => {
-      setIsPlaying(false);
-      setCurrentTime(0);
+      if (!audio.loop) {
+        setIsPlaying(false);
+        setCurrentTime(0);
+      }
     };
 
     audio.onerror = () => {
@@ -54,14 +59,21 @@ export const SegmentAudioBar: React.FC<SegmentAudioBarProps> = ({ filePath, defa
       setIsPlaying(false);
     } else {
       audioRef.current.playbackRate = playbackRate;
+      audioRef.current.loop = isLoop;
       audioRef.current.play().then(() => setIsPlaying(true)).catch(() => setIsPlaying(false));
     }
   };
 
+  const toggleLoop = () => {
+    const next = !isLoop;
+    setIsLoop(next);
+    if (audioRef.current) {
+      audioRef.current.loop = next;
+    }
+  };
+
   const togglePlaybackRate = () => {
-    const rates = [1.0, 1.25, 1.5, 2.0];
-    const nextIdx = (rates.indexOf(playbackRate) + 1) % rates.length;
-    const nextRate = rates[nextIdx];
+    const nextRate = getNextPlaybackRate(playbackRate);
     setPlaybackRate(nextRate);
     if (audioRef.current) {
       audioRef.current.playbackRate = nextRate;
@@ -131,12 +143,6 @@ export const SegmentAudioBar: React.FC<SegmentAudioBarProps> = ({ filePath, defa
     }
   };
 
-  const formatSec = (sec: number) => {
-    const s = Math.floor(sec);
-    const ms = Math.floor((sec % 1) * 10);
-    return `${s}.${ms}s`;
-  };
-
   return (
     <div
       style={{
@@ -185,7 +191,7 @@ export const SegmentAudioBar: React.FC<SegmentAudioBarProps> = ({ filePath, defa
       />
 
       <span style={{ fontSize: '10.5px', color: 'var(--color-fog)', fontFamily: 'var(--font-mono)', minWidth: '45px' }}>
-        {formatSec(currentTime)} / {formatSec(duration)}
+        {formatAudioSec(currentTime)} / {formatAudioSec(duration)}
       </span>
 
       <button
@@ -203,9 +209,28 @@ export const SegmentAudioBar: React.FC<SegmentAudioBarProps> = ({ filePath, defa
           fontFamily: 'var(--font-mono)',
           lineHeight: '16px',
         }}
-        title="再生速度を切り替え (1.0x -> 1.25x -> 1.5x -> 2.0x)"
+        title="再生速度を切り替え (0.75x -> 1.0x -> 1.25x -> 1.5x -> 2.0x)"
       >
         {playbackRate}x
+      </button>
+
+      <button
+        type="button"
+        onClick={toggleLoop}
+        style={{
+          background: isLoop ? 'rgba(0, 245, 212, 0.15)' : 'transparent',
+          border: '1px solid ' + (isLoop ? 'rgba(0, 245, 212, 0.4)' : 'rgba(255, 255, 255, 0.08)'),
+          borderRadius: '3px',
+          color: isLoop ? 'var(--color-signal-teal)' : 'var(--color-fog)',
+          cursor: 'pointer',
+          padding: '2px 4px',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+        }}
+        title={isLoop ? 'ループ再生中（クリックで解除）' : 'ループ再生（繰り返し検聴）'}
+      >
+        <Repeat size={11} />
       </button>
 
       <button

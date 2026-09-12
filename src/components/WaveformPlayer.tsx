@@ -1,5 +1,6 @@
 import React, { useRef, useEffect, useState, useCallback } from 'react';
 import { Play, Pause, RotateCcw, Repeat, FastForward, Volume2, VolumeX } from 'lucide-react';
+import { getNextPlaybackRate } from '../utils/audioPlaybackHelpers';
 
 interface WaveformPlayerProps {
   audioUrl: string;
@@ -137,9 +138,7 @@ export const WaveformPlayer: React.FC<WaveformPlayerProps> = ({
 
   // Playback Rate cycle
   const cycleRate = () => {
-    const rates = [0.8, 1.0, 1.25, 1.5];
-    const nextIdx = (rates.indexOf(playbackRate) + 1) % rates.length;
-    const nextRate = rates[nextIdx];
+    const nextRate = getNextPlaybackRate(playbackRate);
     setPlaybackRate(nextRate);
     if (audioRef.current) {
       audioRef.current.playbackRate = nextRate;
@@ -378,10 +377,10 @@ export const WaveformPlayer: React.FC<WaveformPlayerProps> = ({
               alignItems: 'center',
               gap: '3px',
             }}
-            title="再生速度を変更"
+            title="再生速度を変更 (0.75x -> 1.0x -> 1.25x -> 1.5x -> 2.0x)"
           >
             <FastForward size={11} />
-            <span>{playbackRate.toFixed(2)}x</span>
+            <span>{playbackRate}x</span>
           </button>
         </div>
 

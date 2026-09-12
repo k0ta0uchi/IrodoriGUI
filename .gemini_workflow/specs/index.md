@@ -42,6 +42,7 @@
 | [32_cycle24_script_analytics_modal.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/32_cycle24_script_analytics_modal.md) | **サイクル24 台本アナリティクス & 配役構成モーダル仕様** | キャラクター別セリフ比率スタックバー、配役別文字数/推定尺/完了率、Markdownレポートコピー |
 | [33_cycle25_silence_pause_segment.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/33_cycle25_silence_pause_segment.md) | **サイクル25 無音・ポーズ（間）セグメント機能仕様** | セリフ間への沈黙・ポーズ挿入、Pure TS 24kHz無音WAV生成、秒数クイック切替、プレビュー・結合シームレス対応 |
 | [34_cycle26_script_speaker_filter.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/34_cycle26_script_speaker_filter.md) | **サイクル26 台本における話者別絞り込みフィルター仕様** | 台本内の登場話者を自動集計、話者別クイックチップ、特定キャラクターのセリフ抽出＆一括操作連動 |
+| [35_cycle27_audio_player_loop_and_audition.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/35_cycle27_audio_player_loop_and_audition.md) | **サイクル27 音声プレイヤー ループ再生 & 精密検聴機能仕様** | ワンクリック・ループ再生トグル、0.75xスロー検聴を含む統一再生速度サイクル、全プレイヤー連携 |
 
 ---
 
