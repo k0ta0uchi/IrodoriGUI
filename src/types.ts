@@ -90,6 +90,7 @@ export interface TextSegment {
   speakerId?: number;
   caption?: string;
   muted?: boolean;
+  skipped?: boolean;
 }
 
 export interface Character {

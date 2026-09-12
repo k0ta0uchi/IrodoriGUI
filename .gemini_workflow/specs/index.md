@@ -26,6 +26,7 @@
 | [16_cycle8_text_sanitizer_batch_selection_and_pinned_characters.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/16_cycle8_text_sanitizer_batch_selection_and_pinned_characters.md) | **サイクル8 台本表記ゆれ正規化・複数行一括操作・お気に入り話者ピン留め仕様** | 全角英数半角化・不要空白除去、選択行の一括削除＆ミュート切替、話者ピン留め(⭐) |
 | [17_cycle9_history_search_filter_and_batch_append.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/17_cycle9_history_search_filter_and_batch_append.md) | **サイクル9 履歴話者絞り込み・複数テイク一括台本追加仕様** | 履歴の話者別絞り込みフィルター、選択テイクの台本一括追加 |
 | [18_cycle10_quick_presets_and_script_clipboard.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/18_cycle10_quick_presets_and_script_clipboard.md) | **サイクル10 パラメータクイックプリセット・台本クリップボードエクスポート・スマート個別ダウンロード仕様** | 会話/ナレーション/感情強調プリセット＆上書き保存、台本テキスト(プレーン/話者付)コピー、スマート連番ファイル名保存 |
+| [19_cycle11_script_stats_and_continuous_playback.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/19_cycle11_script_stats_and_continuous_playback.md) | **サイクル11 台本統計・推定完成尺インジケーター & 通しプレビュー連続再生仕様** | 全文文字数・推定完成尺(MM:SS)・生成完了率のリアルタイム表示、台本上から順次再生する通し試聴・自動追従 |
 
 ---
 

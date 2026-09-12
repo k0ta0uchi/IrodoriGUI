@@ -51,6 +51,7 @@ import { autoSplitOverlengthSegments } from '../utils/splitOverlength';
 import { sanitizeAllSegments } from '../utils/textSanitizer';
 import { getPinnedCharacterIds, sortCharactersWithPins } from '../utils/characterFavorites';
 import { generatePlainScriptText, generateDialogueScriptText } from '../utils/scriptClipboard';
+import { calculateScriptStats } from '../utils/scriptStats';
 
 const STORAGE_KEY_PROMPT_HISTORY = 'irodori_prompt_history';
 
@@ -142,6 +143,11 @@ export const TTSView: React.FC<TTSViewProps> = ({
   const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
   const [autoScrollFollow, setAutoScrollFollow] = useState<boolean>(true);
+
+  // Continuous Sequence Playback State
+  const [isPlayingSequence, setIsPlayingSequence] = useState<boolean>(false);
+  const [sequenceIndex, setSequenceIndex] = useState<number | null>(null);
+  const sequenceAudioRef = useRef<HTMLAudioElement | null>(null);
 
   // Acting & Voice Design Caption Prompt State
   const [caption, setCaption] = useState<string>('');
@@ -328,8 +334,101 @@ export const TTSView: React.FC<TTSViewProps> = ({
     return estimateSpokenDuration(text, params.duration_scale);
   };
 
-  const totalCharacters = segments.reduce((acc, s) => acc + s.text.replace(/[\s\n\r]/g, '').length, 0);
-  const totalEstimatedSeconds = segments.reduce((acc, s) => acc + estimateSpokenDuration(s.text, params.duration_scale), 0).toFixed(1);
+  // Comprehensive script analytics (total characters, duration, progress)
+  const scriptStats = calculateScriptStats(segments, params.duration_scale || 1.0);
+  const totalCharacters = scriptStats.totalCharacters;
+  const totalEstimatedSeconds = scriptStats.totalEstimatedSeconds.toFixed(1);
+
+  // Stop continuous sequence playback
+  const handleStopSequencePlay = () => {
+    if (sequenceAudioRef.current) {
+      sequenceAudioRef.current.pause();
+      sequenceAudioRef.current.currentTime = 0;
+    }
+    setIsPlayingSequence(false);
+    setSequenceIndex(null);
+  };
+
+  // Play a specific segment in sequence
+  const playSegmentAtSequenceIndex = (index: number) => {
+    if (index >= segments.length) {
+      handleStopSequencePlay();
+      return;
+    }
+
+    const seg = segments[index];
+    if (seg.muted || seg.skipped || !seg.outputPath) {
+      // Find next playable
+      let nextIdx = -1;
+      for (let i = index + 1; i < segments.length; i++) {
+        if (!segments[i].muted && !segments[i].skipped && segments[i].outputPath) {
+          nextIdx = i;
+          break;
+        }
+      }
+      if (nextIdx !== -1) {
+        playSegmentAtSequenceIndex(nextIdx);
+      } else {
+        handleStopSequencePlay();
+      }
+      return;
+    }
+
+    setSequenceIndex(index);
+    setActiveSegmentId(seg.id);
+    setIsPlayingSequence(true);
+
+    if (sequenceAudioRef.current) {
+      sequenceAudioRef.current.src = `http://127.0.0.1:50021/api/file?path=${encodeURIComponent(seg.outputPath)}`;
+      sequenceAudioRef.current.play().catch((err) => {
+        console.warn('Playback error during sequence:', err);
+        handleStopSequencePlay();
+      });
+    }
+  };
+
+  // Start or toggle continuous sequence playback
+  const handleToggleSequencePlay = () => {
+    if (isPlayingSequence) {
+      handleStopSequencePlay();
+      return;
+    }
+
+    // Find the first playable segment
+    const firstPlayableIdx = segments.findIndex((s) => !s.muted && !s.skipped && !!s.outputPath);
+    if (firstPlayableIdx === -1) {
+      alert('連続再生できる生成完了セグメントがありません。先に音声を生成してください。');
+      return;
+    }
+
+    playSegmentAtSequenceIndex(firstPlayableIdx);
+  };
+
+  // Audio onEnded listener for sequence playback
+  const handleSequenceAudioEnded = () => {
+    if (sequenceIndex === null) return;
+    let nextIdx = -1;
+    for (let i = sequenceIndex + 1; i < segments.length; i++) {
+      if (!segments[i].muted && !segments[i].skipped && segments[i].outputPath) {
+        nextIdx = i;
+        break;
+      }
+    }
+    if (nextIdx !== -1) {
+      playSegmentAtSequenceIndex(nextIdx);
+    } else {
+      handleStopSequencePlay();
+    }
+  };
+
+  // Cleanup sequence audio on unmount
+  useEffect(() => {
+    return () => {
+      if (sequenceAudioRef.current) {
+        sequenceAudioRef.current.pause();
+      }
+    };
+  }, []);
 
   // Search & Replace Modal State
   const [showSearchReplaceModal, setShowSearchReplaceModal] = useState<boolean>(false);
@@ -1462,11 +1561,48 @@ export const TTSView: React.FC<TTSViewProps> = ({
       {/* Segments Header & Controls */}
       <div>
         <div className="input-label" style={{ marginBottom: '10px' }}>
-          <span style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px', color: 'var(--color-paper)', fontWeight: 510 }}>
+          <span style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px', color: 'var(--color-paper)', fontWeight: 510, flexWrap: 'wrap' }}>
             <Layers size={15} style={{ color: 'var(--color-fog)' }} />
-            読み上げテキスト ({segments.length} 行 / 計 {totalCharacters} 文字 / 推定 {totalEstimatedSeconds} 秒)
+            <span>台本 ({scriptStats.activeSegments} 行 / 計 {scriptStats.totalCharacters} 文字 / 推定尺 {scriptStats.formattedDuration})</span>
+            {scriptStats.completedSegments > 0 && (
+              <span
+                style={{
+                  fontSize: '11px',
+                  padding: '1px 7px',
+                  borderRadius: 'var(--radius-badges)',
+                  background: scriptStats.progressPercent === 100 ? 'rgba(0, 245, 212, 0.12)' : 'rgba(255, 255, 255, 0.06)',
+                  color: scriptStats.progressPercent === 100 ? 'var(--color-signal-teal)' : 'var(--color-fog)',
+                  border: `1px solid ${scriptStats.progressPercent === 100 ? 'rgba(0, 245, 212, 0.3)' : 'var(--color-graphite)'}`,
+                  fontWeight: 400,
+                  fontFamily: 'var(--font-mono)',
+                }}
+              >
+                生成 {scriptStats.completedSegments}/{scriptStats.activeSegments} ({scriptStats.progressPercent}%)
+              </span>
+            )}
           </span>
           <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+            {/* 通しプレビュー連続再生ボタン */}
+            <button
+              type="button"
+              className={isPlayingSequence ? 'btn-primary' : 'btn-secondary'}
+              style={{
+                fontSize: '12px',
+                padding: '4px 10px',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '5px',
+                borderColor: isPlayingSequence ? 'var(--color-acid-lime)' : undefined,
+                color: isPlayingSequence ? 'var(--color-void)' : undefined,
+                background: isPlayingSequence ? 'var(--color-acid-lime)' : undefined,
+                fontWeight: isPlayingSequence ? 600 : undefined,
+              }}
+              onClick={handleToggleSequencePlay}
+              title="生成完了しているセグメントを上から順番に通し再生します（もう一度押すと停止）"
+            >
+              {isPlayingSequence ? <Square size={13} fill="currentColor" /> : <Play size={13} fill="currentColor" />}
+              <span>{isPlayingSequence ? `通し再生中 (#${(sequenceIndex ?? 0) + 1})` : '通し再生'}</span>
+            </button>
             <label
               style={{
                 display: 'inline-flex',
@@ -1790,6 +1926,8 @@ export const TTSView: React.FC<TTSViewProps> = ({
         <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginTop: '10px' }}>
           {segments.map((seg, idx) => {
             const isCurrentPlaying = currentPlayingSegmentId === seg.id;
+            const isSequencePlayingThis = isPlayingSequence && sequenceIndex === idx;
+            const isAnyPlaying = isCurrentPlaying || isSequencePlayingThis;
             const isSelected = selectedSegmentIds.has(seg.id);
 
             return (
@@ -1819,14 +1957,14 @@ export const TTSView: React.FC<TTSViewProps> = ({
                   setDragOverIndex(null);
                 }}
                 style={{
-                  background: isCurrentPlaying
+                  background: isAnyPlaying
                     ? 'rgba(228, 242, 34, 0.05)'
                     : isSelected
                     ? 'rgba(255, 255, 255, 0.03)'
                     : activeSegmentId === seg.id
                     ? 'var(--color-obsidian)'
                     : 'rgba(255, 255, 255, 0.015)',
-                  border: isCurrentPlaying
+                  border: isAnyPlaying
                     ? '1px solid var(--color-acid-lime)'
                     : isSelected
                     ? '1px solid var(--color-smoke)'
@@ -1834,7 +1972,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
                     ? '1px solid var(--color-smoke)'
                     : '1px solid var(--color-graphite)',
                   borderTop: dragOverIndex === idx ? '2px solid var(--color-acid-lime)' : undefined,
-                  boxShadow: isCurrentPlaying
+                  boxShadow: isAnyPlaying
                     ? '0 0 14px rgba(228, 242, 34, 0.25)'
                     : activeSegmentId === seg.id
                     ? 'var(--shadow-inset-border)'
@@ -1893,7 +2031,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
                       style={{
                         fontWeight: 510,
                         fontSize: '12px',
-                        color: isCurrentPlaying ? 'var(--color-acid-lime)' : activeSegmentId === seg.id ? 'var(--color-paper)' : 'var(--color-fog)',
+                        color: isAnyPlaying ? 'var(--color-acid-lime)' : activeSegmentId === seg.id ? 'var(--color-paper)' : 'var(--color-fog)',
                         fontFamily: 'var(--font-mono)',
                       }}
                     >
@@ -2306,13 +2444,13 @@ export const TTSView: React.FC<TTSViewProps> = ({
         {/* 左側: 統計サマリー */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px', fontSize: '12px', color: 'var(--color-fog)' }}>
           <span>
-            全 <strong style={{ color: 'var(--color-paper)' }}>{segments.length}</strong> 行 ｜
-            計 <strong style={{ color: 'var(--color-paper)' }}>{totalCharacters}</strong> 文字 ｜
-            推定 <strong style={{ color: 'var(--color-acid-lime)' }}>{totalEstimatedSeconds}</strong> 秒
+            有効 <strong style={{ color: 'var(--color-paper)' }}>{scriptStats.activeSegments}</strong> 行{scriptStats.totalSegments !== scriptStats.activeSegments ? ` (全 ${scriptStats.totalSegments} 行)` : ''} ｜
+            計 <strong style={{ color: 'var(--color-paper)' }}>{scriptStats.totalCharacters}</strong> 文字 ｜
+            推定尺 <strong style={{ color: 'var(--color-acid-lime)' }}>{scriptStats.formattedDuration}</strong>
           </span>
-          {segments.some((s) => s.outputPath) && (
+          {scriptStats.completedSegments > 0 && (
             <span className="badge badge-green" style={{ fontSize: '10.5px' }}>
-              ✓ 生成済み: {segments.filter((s) => s.outputPath).length} 件
+              ✓ 生成済み: {scriptStats.completedSegments} / {scriptStats.activeSegments} 件 ({scriptStats.progressPercent}%)
             </span>
           )}
 
@@ -2425,6 +2563,13 @@ export const TTSView: React.FC<TTSViewProps> = ({
         onClose={() => setShowSearchReplaceModal(false)}
         segments={segments}
         onApplyReplace={handleApplySearchReplace}
+      />
+
+      {/* 連続通し再生用オーディオ要素 */}
+      <audio
+        ref={sequenceAudioRef}
+        onEnded={handleSequenceAudioEnded}
+        style={{ display: 'none' }}
       />
     </div>
   );
