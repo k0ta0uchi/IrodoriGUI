@@ -443,6 +443,23 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
             )}
           </div>
 
+          <button
+            type="button"
+            className="btn-secondary"
+            style={{
+              fontSize: '11.5px',
+              padding: '5px 10px',
+              borderColor: activeFilter === 'favorite' ? '#f59e0b' : 'var(--color-graphite)',
+              background: activeFilter === 'favorite' ? 'rgba(245, 158, 11, 0.15)' : 'transparent',
+              color: activeFilter === 'favorite' ? '#f59e0b' : 'var(--color-mist)',
+            }}
+            onClick={() => setActiveFilter(activeFilter === 'favorite' ? 'all' : 'favorite')}
+            title="お気に入りのみ表示 / すべて表示を切り替え"
+          >
+            <Star size={12} style={{ fill: activeFilter === 'favorite' ? 'currentColor' : 'none' }} />
+            <span>お気に入り ({history.filter((h) => h.is_favorite).length})</span>
+          </button>
+
           {/* View Mode Toggle: Flat / Stacked */}
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
             <div style={{ display: 'flex', background: 'var(--color-surface)', borderRadius: 'var(--radius-inputs)', padding: '2px', border: '1px solid var(--color-graphite)' }}>

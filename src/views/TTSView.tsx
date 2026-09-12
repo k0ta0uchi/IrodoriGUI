@@ -116,6 +116,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
     },
   ]);
   const [activeSegmentId, setActiveSegmentId] = useState<string>('seg_1');
+  const [batchProgress, setBatchProgress] = useState<{ current: number; total: number; activeText: string } | null>(null);
 
   // Acting & Voice Design Caption Prompt State
   const [caption, setCaption] = useState<string>('');
@@ -838,13 +839,36 @@ export const TTSView: React.FC<TTSViewProps> = ({
     }
   };
 
-  // Batch Synthesis All Segments
+  // Clear all segments to clean state
+  const handleClearAllSegments = () => {
+    if (segments.length === 1 && !segments[0].text.trim() && !segments[0].outputPath) return;
+    if (window.confirm('すべての台本セグメントを初期状態（1行）にリセットしますか？\n（入力した文章と生成結果はクリアされます）')) {
+      setSegments([
+        {
+          id: Math.random().toString(36).substring(2, 9),
+          text: '',
+          status: 'idle',
+        },
+      ]);
+      setSelectedSegmentIds(new Set());
+    }
+  };
+
+  // Batch Synthesis All Segments with Realtime Progress
   const handleSynthesizeAll = async () => {
-    for (let i = 0; i < segments.length; i++) {
-      const seg = segments[i];
-      if (!seg.text.trim()) continue;
+    const validSegs = segments.filter((s) => s.text.trim());
+    if (validSegs.length === 0) return;
+
+    for (let i = 0; i < validSegs.length; i++) {
+      const seg = validSegs[i];
+      setBatchProgress({
+        current: i + 1,
+        total: validSegs.length,
+        activeText: seg.text.slice(0, 24) + (seg.text.length > 24 ? '...' : ''),
+      });
       await handleSynthesizeSingle(seg.id);
     }
+    setBatchProgress(null);
   };
 
   return (
@@ -1361,6 +1385,16 @@ export const TTSView: React.FC<TTSViewProps> = ({
             >
               <Plus size={13} />
               <span>追加</span>
+            </button>
+            <button
+              type="button"
+              className="btn-secondary"
+              style={{ fontSize: '12px', padding: '4px 10px', color: 'var(--color-ash)' }}
+              onClick={handleClearAllSegments}
+              title="台本を初期化（全セグメントをクリア）"
+            >
+              <Trash2 size={13} />
+              <span>クリア</span>
             </button>
           </div>
         </div>
@@ -1886,6 +1920,15 @@ export const TTSView: React.FC<TTSViewProps> = ({
             <span className="badge badge-green" style={{ fontSize: '10.5px' }}>
               ✓ 生成済み: {segments.filter((s) => s.outputPath).length} 件
             </span>
+          )}
+
+          {batchProgress && (
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', background: 'rgba(228, 242, 34, 0.1)', border: '1px solid var(--color-acid-lime)', padding: '2px 10px', borderRadius: 'var(--radius-buttons)' }}>
+              <span className="animate-spin" style={{ display: 'inline-block', width: '8px', height: '8px', borderRadius: '50%', border: '2px solid var(--color-acid-lime)', borderTopColor: 'transparent' }} />
+              <span style={{ fontSize: '11.5px', color: 'var(--color-acid-lime)', fontWeight: 600 }}>
+                一括生成中 [{batchProgress.current} / {batchProgress.total}]: 「{batchProgress.activeText}」
+              </span>
+            </div>
           )}
 
           {selectedSegmentIds.size > 0 && characters.length > 0 && (

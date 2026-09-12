@@ -25,10 +25,14 @@ import {
   Bot,
   Copy,
   Check,
+  Download,
+  Upload,
+  Trash2,
 } from 'lucide-react';
 import { GenerationParams, ServerStatus } from '../types';
 import { invoke } from '@tauri-apps/api/core';
-import { openFileDialog } from '../utils/dialog';
+import { openFileDialog, saveFileDialog } from '../utils/dialog';
+import { exportSettingsToJson, importSettingsFromJson } from '../utils/settingsBackup';
 
 interface SettingsViewProps {
   params: GenerationParams;
@@ -193,6 +197,73 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
+  const [isPurgingVram, setIsPurgingVram] = useState<boolean>(false);
+
+  const handlePurgeVram = async () => {
+    if (isPurgingVram) return;
+    setIsPurgingVram(true);
+    try {
+      const res = await fetch('http://127.0.0.1:50021/api/purge_vram', { method: 'POST' });
+      const data = await res.json();
+      alert('GPUメモリとシステムキャッシュを解放しました。\n' + (data.message || ''));
+    } catch (e: any) {
+      alert('メモリ解放エラー: ' + e);
+    } finally {
+      setIsPurgingVram(false);
+    }
+  };
+
+  const handleExportSettings = async () => {
+    const targetPath = await saveFileDialog({
+      title: '設定ファイルをエクスポート',
+      defaultName: 'irodori_settings.json',
+      filterName: 'JSON Files',
+      extensions: ['json'],
+    });
+    if (!targetPath) return;
+
+    const content = exportSettingsToJson(params);
+    try {
+      const res = await fetch('http://127.0.0.1:50021/api/save_text_file', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ file_path: targetPath, content }),
+      });
+      const data = await res.json();
+      if (data.status === 'success') {
+        alert('設定を保存しました:\n' + targetPath);
+      } else {
+        alert('保存エラー: ' + (data.error || '不明なエラー'));
+      }
+    } catch (e: any) {
+      alert('通信エラー: ' + e);
+    }
+  };
+
+  const handleImportSettings = async () => {
+    const paths = await openFileDialog({
+      title: '設定ファイルをインポート',
+      filterName: 'JSON Files',
+      extensions: ['json'],
+      multiple: false,
+    });
+    if (!paths || paths.length === 0) return;
+
+    try {
+      const res = await fetch(`http://127.0.0.1:50021/api/file?path=${encodeURIComponent(paths[0])}`);
+      const content = await res.text();
+      const imported = importSettingsFromJson(content);
+      if (imported) {
+        setParams((prev) => ({ ...prev, ...imported }));
+        alert('設定をインポートしました:\n' + paths[0]);
+      } else {
+        alert('有効な設定JSONファイルではありません。');
+      }
+    } catch (e: any) {
+      alert('読み込みエラー: ' + e);
+    }
+  };
+
   const handleResetDefaults = () => {
     if (window.confirm('すべての推論パラメータを推奨デフォルト値に戻しますか？')) {
       setParams({
@@ -251,7 +322,41 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </div>
 
-        <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+        <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className="btn-secondary"
+            style={{ fontSize: '12px', padding: '6px 12px', borderColor: 'rgba(228, 242, 34, 0.3)', color: 'var(--color-acid-lime)' }}
+            onClick={handlePurgeVram}
+            disabled={isPurgingVram}
+            title="PyTorch GPUキャッシュとメモリを即座に全解放します"
+          >
+            <Zap size={13} className={isPurgingVram ? 'animate-spin' : ''} />
+            <span>{isPurgingVram ? '解放中...' : 'GPUメモリ解放'}</span>
+          </button>
+
+          <button
+            type="button"
+            className="btn-secondary"
+            style={{ fontSize: '12px', padding: '6px 12px' }}
+            onClick={handleExportSettings}
+            title="現在の全パラメータをJSONファイルとして書き出します"
+          >
+            <Download size={13} />
+            <span>設定書出</span>
+          </button>
+
+          <button
+            type="button"
+            className="btn-secondary"
+            style={{ fontSize: '12px', padding: '6px 12px' }}
+            onClick={handleImportSettings}
+            title="保存した設定JSONファイルを読み込みます"
+          >
+            <Upload size={13} />
+            <span>設定読込</span>
+          </button>
+
           <button
             type="button"
             className="btn-secondary"
@@ -260,9 +365,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             title="すべてのパラメータを初期推奨値に戻します"
           >
             <RotateCcw size={13} />
-            <span>デフォルトに戻す</span>
+            <span>初期値</span>
           </button>
-          <span className="badge badge-green">✓ 設定は自動保存されます</span>
+          <span className="badge badge-green">✓ 自動保存</span>
         </div>
       </div>
 
