@@ -52,6 +52,7 @@ import { sanitizeAllSegments } from '../utils/textSanitizer';
 import { getPinnedCharacterIds, sortCharactersWithPins } from '../utils/characterFavorites';
 import { generatePlainScriptText, generateDialogueScriptText } from '../utils/scriptClipboard';
 import { calculateScriptStats } from '../utils/scriptStats';
+import { EMOTION_CHIPS, applyEmotionChip, resolveSegmentGenerationParams } from '../utils/emotionChips';
 
 const STORAGE_KEY_PROMPT_HISTORY = 'irodori_prompt_history';
 
@@ -148,6 +149,20 @@ export const TTSView: React.FC<TTSViewProps> = ({
   const [isPlayingSequence, setIsPlayingSequence] = useState<boolean>(false);
   const [sequenceIndex, setSequenceIndex] = useState<number | null>(null);
   const sequenceAudioRef = useRef<HTMLAudioElement | null>(null);
+
+  // Segment-level individual caption & acting instruction accordion state
+  const [expandedCaptionSegIds, setExpandedCaptionSegIds] = useState<Set<string>>(new Set());
+  const handleToggleSegmentCaption = (id: string) => {
+    setExpandedCaptionSegIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  };
 
   // Acting & Voice Design Caption Prompt State
   const [caption, setCaption] = useState<string>('');
@@ -1022,9 +1037,14 @@ export const TTSView: React.FC<TTSViewProps> = ({
     // 単語読み替え辞書を適用（台本の文字は保持したまま、推論入力のみ変換）
     const textToSynthesize = applyDictionary(seg.text, dictionary);
 
+    // セグメント固有の指示プロンプトおよび話速スケールの優先解決
+    const finalCaption = (seg.caption && seg.caption.trim()) ? seg.caption.trim() : (caption.trim() ? caption.trim() : undefined);
+    const finalDurationScale = (typeof seg.durationScale === 'number' && seg.durationScale > 0) ? seg.durationScale : params.duration_scale;
+
     const candidates = await onGenerate({
       text: textToSynthesize,
-      caption: caption.trim() ? caption.trim() : undefined,
+      caption: finalCaption,
+      duration_scale: finalDurationScale,
       ref_wavs: refWavs.length > 0 ? refWavs : undefined,
       speaker_embed: speakerEmbed ? speakerEmbed : undefined,
       lora_adapter: loraAdapter ? loraAdapter : undefined,
@@ -2125,6 +2145,22 @@ export const TTSView: React.FC<TTSViewProps> = ({
                     <button
                       type="button"
                       className="btn-secondary"
+                      style={{
+                        padding: '2px 8px',
+                        fontSize: '11px',
+                        color: (seg.caption || seg.durationScale) ? 'var(--color-signal-teal)' : undefined,
+                        borderColor: (seg.caption || seg.durationScale) ? 'rgba(0, 245, 212, 0.4)' : undefined,
+                        background: (seg.caption || seg.durationScale) ? 'rgba(0, 245, 212, 0.1)' : undefined,
+                      }}
+                      onClick={() => handleToggleSegmentCaption(seg.id)}
+                      title="この行固有の演技指示・感情チップ・話速を設定"
+                    >
+                      <span>🎭 {seg.caption ? '演技指定' : '演技指示'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      className="btn-secondary"
                       style={{ padding: '2px 8px', fontSize: '11px' }}
                       onClick={() => handleDuplicateSegment(idx)}
                       title="この行を複製"
@@ -2241,6 +2277,119 @@ export const TTSView: React.FC<TTSViewProps> = ({
                     <kbd style={{ background: 'rgba(255,255,255,0.06)', padding: '1px 4px', borderRadius: '3px', border: '1px solid rgba(255,255,255,0.1)' }}>Ctrl+Enter</kbd> で生成
                   </div>
                 </div>
+
+                {/* Individual Acting & Voice Design Accordion Panel */}
+                {expandedCaptionSegIds.has(seg.id) && (
+                  <div
+                    style={{
+                      background: 'rgba(168, 85, 247, 0.04)',
+                      border: '1px solid rgba(168, 85, 247, 0.25)',
+                      borderRadius: 'var(--radius-inputs)',
+                      padding: '10px 12px',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '8px',
+                      animation: 'fadeIn 0.15s ease-out',
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <span style={{ fontSize: '11.5px', color: 'var(--color-signal-teal)', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '5px' }}>
+                        🎭 この行固有の演技・声質指示プロンプト
+                      </span>
+                      {(seg.caption || seg.durationScale) && (
+                        <button
+                          type="button"
+                          style={{ background: 'none', border: 'none', color: 'var(--color-ash)', fontSize: '11px', cursor: 'pointer', padding: '1px 4px' }}
+                          onClick={() => {
+                            setSegments((prev) =>
+                              prev.map((s) => (s.id === seg.id ? { ...s, caption: undefined, durationScale: undefined } : s))
+                            );
+                          }}
+                          title="この行の個別演技指示と話速をリセット"
+                        >
+                          クリア
+                        </button>
+                      )}
+                    </div>
+
+                    {/* クイック感情チップ */}
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px' }}>
+                      {EMOTION_CHIPS.map((chip, cIdx) => (
+                        <button
+                          key={cIdx}
+                          type="button"
+                          className="btn-secondary"
+                          style={{
+                            fontSize: '10.5px',
+                            padding: '2px 7px',
+                            borderRadius: '12px',
+                            background: seg.caption?.includes(chip.prompt) ? 'rgba(0, 245, 212, 0.15)' : 'rgba(255, 255, 255, 0.03)',
+                            borderColor: seg.caption?.includes(chip.prompt) ? 'var(--color-signal-teal)' : 'var(--color-graphite)',
+                            color: seg.caption?.includes(chip.prompt) ? 'var(--color-signal-teal)' : 'var(--color-mist)',
+                          }}
+                          onClick={() => {
+                            const nextCaption = applyEmotionChip(seg.caption || '', chip.prompt);
+                            setSegments((prev) =>
+                              prev.map((s) => (s.id === seg.id ? { ...s, caption: nextCaption } : s))
+                            );
+                          }}
+                        >
+                          {chip.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {/* 個別プロンプト入力欄 */}
+                    <input
+                      type="text"
+                      className="styled-input"
+                      style={{ fontSize: '12px', padding: '6px 10px' }}
+                      placeholder="例: 明るく元気な声で、嬉しそうに微笑みながら（空欄時は全体指示を使用）"
+                      value={seg.caption || ''}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setSegments((prev) =>
+                          prev.map((s) => (s.id === seg.id ? { ...s, caption: val } : s))
+                        );
+                      }}
+                    />
+
+                    {/* 個別話速スケール調整 */}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', fontSize: '11px', color: 'var(--color-fog)' }}>
+                      <span>話速微調整:</span>
+                      {[
+                        { label: '標準 (全体に従う)', scale: undefined },
+                        { label: '早口 (x0.75)', scale: 0.75 },
+                        { label: '少し速め (x0.88)', scale: 0.88 },
+                        { label: '少し遅め (x1.12)', scale: 1.12 },
+                        { label: 'ゆったり (x1.25)', scale: 1.25 },
+                      ].map((opt, oIdx) => {
+                        const isSelected = seg.durationScale === opt.scale;
+                        return (
+                          <button
+                            key={oIdx}
+                            type="button"
+                            className="btn-secondary"
+                            style={{
+                              fontSize: '10px',
+                              padding: '1px 6px',
+                              background: isSelected ? 'rgba(0, 245, 212, 0.15)' : 'transparent',
+                              borderColor: isSelected ? 'var(--color-signal-teal)' : 'var(--color-graphite)',
+                              color: isSelected ? 'var(--color-signal-teal)' : 'var(--color-fog)',
+                            }}
+                            onClick={() => {
+                              setSegments((prev) =>
+                                prev.map((s) => (s.id === seg.id ? { ...s, durationScale: opt.scale } : s))
+                              );
+                            }}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
 
                 {/* Segment Result / Single Synthesize Action */}
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>

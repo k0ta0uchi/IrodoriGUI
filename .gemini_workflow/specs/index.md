@@ -27,6 +27,7 @@
 | [17_cycle9_history_search_filter_and_batch_append.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/17_cycle9_history_search_filter_and_batch_append.md) | **サイクル9 履歴話者絞り込み・複数テイク一括台本追加仕様** | 履歴の話者別絞り込みフィルター、選択テイクの台本一括追加 |
 | [18_cycle10_quick_presets_and_script_clipboard.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/18_cycle10_quick_presets_and_script_clipboard.md) | **サイクル10 パラメータクイックプリセット・台本クリップボードエクスポート・スマート個別ダウンロード仕様** | 会話/ナレーション/感情強調プリセット＆上書き保存、台本テキスト(プレーン/話者付)コピー、スマート連番ファイル名保存 |
 | [19_cycle11_script_stats_and_continuous_playback.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/19_cycle11_script_stats_and_continuous_playback.md) | **サイクル11 台本統計・推定完成尺インジケーター & 通しプレビュー連続再生仕様** | 全文文字数・推定完成尺(MM:SS)・生成完了率のリアルタイム表示、台本上から順次再生する通し試聴・自動追従 |
+| [20_cycle12_segment_individual_acting_and_speed.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/20_cycle12_segment_individual_acting_and_speed.md) | **サイクル12 セグメント個別演技指示・感情クイックチップ・個別話速微調整仕様** | セリフ単位の感情アコーディオン、喜怒哀楽囁き叫びクイックチップ、行ごとの話速スケール微調整 |
 
 ---
 
