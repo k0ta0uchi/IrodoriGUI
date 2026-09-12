@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { X, Plus, Trash2, BookOpen, Check, HelpCircle } from 'lucide-react';
 import { DictEntry, saveDictionary } from '../utils/dictionary';
 
@@ -7,6 +7,7 @@ interface DictionaryModalProps {
   onClose: () => void;
   entries: DictEntry[];
   setEntries: React.Dispatch<React.SetStateAction<DictEntry[]>>;
+  initialWord?: string;
 }
 
 export const DictionaryModal: React.FC<DictionaryModalProps> = ({
@@ -14,9 +15,16 @@ export const DictionaryModal: React.FC<DictionaryModalProps> = ({
   onClose,
   entries,
   setEntries,
+  initialWord,
 }) => {
   const [newWord, setNewWord] = useState('');
   const [newReading, setNewReading] = useState('');
+
+  useEffect(() => {
+    if (isOpen && initialWord) {
+      setNewWord(initialWord);
+    }
+  }, [isOpen, initialWord]);
 
   if (!isOpen) return null;
 

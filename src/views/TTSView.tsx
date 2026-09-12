@@ -54,6 +54,7 @@ import { SearchReplaceModal } from '../components/SearchReplaceModal';
 import { GotoLineModal } from '../components/GotoLineModal';
 import { SpeakerSwapModal } from '../components/SpeakerSwapModal';
 import { ScriptAnalyticsModal } from '../components/ScriptAnalyticsModal';
+import { TextContextMenu, ContextMenuTarget } from '../components/TextContextMenu';
 import { CandidateAudio, Character, GenerationParams, TextSegment } from '../types';
 import { openFileDialog, saveFileDialog } from '../utils/dialog';
 import { splitTextIntoSegments } from '../utils/textSplitter';
@@ -229,6 +230,9 @@ export const TTSView: React.FC<TTSViewProps> = ({
   const [statusFilterMode, setStatusFilterMode] = useState<SegmentStatusFilterMode>('all');
   const [speakerFilter, setSpeakerFilter] = useState<SpeakerFilterValue>('all');
   const [showScriptAnalyticsModal, setShowScriptAnalyticsModal] = useState<boolean>(false);
+  // Text Context Menu State
+  const [contextMenuTarget, setContextMenuTarget] = useState<ContextMenuTarget | null>(null);
+  const [dictInitialWord, setDictInitialWord] = useState<string>('');
 
   // Keyboard shortcut listener for Undo/Redo and Go to line
   useEffect(() => {
@@ -1994,6 +1998,23 @@ export const TTSView: React.FC<TTSViewProps> = ({
               style={{ minHeight: '65px', fontSize: '12.5px' }}
               value={caption}
               onChange={(e) => setCaption(e.target.value)}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                const textarea = e.currentTarget;
+                const start = textarea.selectionStart;
+                const end = textarea.selectionEnd;
+                const selected = textarea.value.substring(start, end);
+                setContextMenuTarget({
+                  x: e.clientX,
+                  y: e.clientY,
+                  field: 'globalCaption',
+                  selectedText: selected,
+                  selectionStart: start,
+                  selectionEnd: end,
+                  fullText: caption,
+                  textareaRef: textarea,
+                });
+              }}
               placeholder="例: 低く落ち着いた大人の男性の声。深みのあるトーンで、穏やかに語りかける。（空欄の場合は通常のTTS読み上げになります）"
             />
           </div>
@@ -3491,6 +3512,28 @@ export const TTSView: React.FC<TTSViewProps> = ({
                       value={seg.text}
                       onChange={(e) => handleUpdateSegment(seg.id, e.target.value)}
                       onPaste={(e) => handlePasteOnSegment(seg.id, e)}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        const textarea = e.currentTarget;
+                        const start = textarea.selectionStart;
+                        const end = textarea.selectionEnd;
+                        const selected = textarea.value.substring(start, end);
+                        setContextMenuTarget({
+                          x: e.clientX,
+                          y: e.clientY,
+                          field: 'text',
+                          segmentId: seg.id,
+                          segmentIndex: idx,
+                          selectedText: selected,
+                          selectionStart: start,
+                          selectionEnd: end,
+                          fullText: seg.text,
+                          textareaRef: textarea,
+                          hasAudio: !!seg.outputPath,
+                          isMuted: !!seg.muted,
+                          isLastSegment: idx === segments.length - 1,
+                        });
+                      }}
                       onKeyDown={(e) => {
                         if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === 'Enter') {
                           e.preventDefault();
@@ -3609,6 +3652,25 @@ export const TTSView: React.FC<TTSViewProps> = ({
                         setSegments((prev) =>
                           prev.map((s) => (s.id === seg.id ? { ...s, caption: val } : s))
                         );
+                      }}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        const inputEl = e.currentTarget;
+                        const start = inputEl.selectionStart || 0;
+                        const end = inputEl.selectionEnd || 0;
+                        const selected = inputEl.value.substring(start, end);
+                        setContextMenuTarget({
+                          x: e.clientX,
+                          y: e.clientY,
+                          field: 'caption',
+                          segmentId: seg.id,
+                          segmentIndex: idx,
+                          selectedText: selected,
+                          selectionStart: start,
+                          selectionEnd: end,
+                          fullText: seg.caption || '',
+                          textareaRef: inputEl,
+                        });
                       }}
                     />
 
@@ -3996,9 +4058,45 @@ export const TTSView: React.FC<TTSViewProps> = ({
       {/* 単語読み替え辞書モーダル */}
       <DictionaryModal
         isOpen={showDictModal}
-        onClose={() => setShowDictModal(false)}
+        onClose={() => {
+          setShowDictModal(false);
+          setDictInitialWord('');
+        }}
         entries={dictionary}
         setEntries={setDictionary}
+        initialWord={dictInitialWord}
+      />
+
+      {/* 右クリック テキストコンテキストメニュー */}
+      <TextContextMenu
+        target={contextMenuTarget}
+        onClose={() => setContextMenuTarget(null)}
+        onUpdateText={(newText, t) => {
+          if (t.field === 'text' && t.segmentId) {
+            handleUpdateSegment(t.segmentId, newText);
+          } else if (t.field === 'caption' && t.segmentId) {
+            setSegments((prev) =>
+              prev.map((s) => (s.id === t.segmentId ? { ...s, caption: newText } : s))
+            );
+          } else if (t.field === 'globalCaption') {
+            setCaption(newText);
+          } else if (t.segmentId) {
+            handleUpdateSegment(t.segmentId, newText);
+          }
+        }}
+        onSynthesize={(id) => handleSynthesizeSingle(id)}
+        onSynthesizeNewSeed={(id) => handleSynthesizeSingleWithNewSeed(id)}
+        onSplitSegment={(id) => handleAutoSplitSegment(id)}
+        onMergeWithNext={(idx) => handleMergeSegmentWithNext(idx)}
+        onDuplicateSegment={(idx) => handleDuplicateSegment(idx)}
+        onInsertSegmentBelow={(idx) => handleInsertSegmentBelow(idx)}
+        onInsertSilenceBelow={(idx) => handleInsertSilenceSegmentBelow(idx, 0.5)}
+        onToggleMute={(id) => handleToggleMuteSegment(id)}
+        onRemoveSegment={(id) => handleRemoveSegment(id)}
+        onOpenDictionaryWithWord={(word) => {
+          setDictInitialWord(word);
+          setShowDictModal(true);
+        }}
       />
 
       {/* 台本一括検索・置換モーダル */}
