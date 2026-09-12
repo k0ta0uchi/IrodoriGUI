@@ -41,6 +41,7 @@
 | [31_cycle23_ruby_cleaner_and_batch_param_apply.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/31_cycle23_ruby_cleaner_and_batch_param_apply.md) | **サイクル23 ルビ・読み仮名記号整形 & 選択行への話速・音量一括適用仕様** | 青空文庫/括弧ルビ除去・読み置換(ルビ整形)、選択行への話速・音量一括クイックチップ |
 | [32_cycle24_script_analytics_modal.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/32_cycle24_script_analytics_modal.md) | **サイクル24 台本アナリティクス & 配役構成モーダル仕様** | キャラクター別セリフ比率スタックバー、配役別文字数/推定尺/完了率、Markdownレポートコピー |
 | [33_cycle25_silence_pause_segment.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/33_cycle25_silence_pause_segment.md) | **サイクル25 無音・ポーズ（間）セグメント機能仕様** | セリフ間への沈黙・ポーズ挿入、Pure TS 24kHz無音WAV生成、秒数クイック切替、プレビュー・結合シームレス対応 |
+| [34_cycle26_script_speaker_filter.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/34_cycle26_script_speaker_filter.md) | **サイクル26 台本における話者別絞り込みフィルター仕様** | 台本内の登場話者を自動集計、話者別クイックチップ、特定キャラクターのセリフ抽出＆一括操作連動 |
 
 ---
 

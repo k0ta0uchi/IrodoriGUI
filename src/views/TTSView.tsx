@@ -91,6 +91,11 @@ import {
   applyVolumeToSegments,
 } from '../utils/batchParamApply';
 import { generateSilenceWavDataUrl } from '../utils/silenceWavGenerator';
+import {
+  getSpeakerCountsInSegments,
+  isSegmentMatchingSpeaker,
+  SpeakerFilterValue,
+} from '../utils/speakerFilter';
 
 const STORAGE_KEY_PROMPT_HISTORY = 'irodori_prompt_history';
 
@@ -219,6 +224,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
   const [showSpeakerSwapModal, setShowSpeakerSwapModal] = useState<boolean>(false);
   const [filterOverlengthOnly, setFilterOverlengthOnly] = useState<boolean>(false);
   const [statusFilterMode, setStatusFilterMode] = useState<SegmentStatusFilterMode>('all');
+  const [speakerFilter, setSpeakerFilter] = useState<SpeakerFilterValue>('all');
   const [showScriptAnalyticsModal, setShowScriptAnalyticsModal] = useState<boolean>(false);
 
   // Keyboard shortcut listener for Undo/Redo and Go to line
@@ -647,6 +653,10 @@ export const TTSView: React.FC<TTSViewProps> = ({
   const hasOverlengthSegments = segments.some((s) => s.text.length > 256);
   const overlengthWarningCount = countOverlengthSegments(segments, OVERLENGTH_WARNING_THRESHOLD);
   const statusCounts = countSegmentStatuses(segments);
+  const speakerStats = getSpeakerCountsInSegments(segments);
+  const speakerIdsInScript = Object.keys(speakerStats.bySpeaker).map((k) => Number(k)).sort((a, b) => a - b);
+  const hasMultipleSpeakers =
+    speakerIdsInScript.length > 1 || (speakerIdsInScript.length === 1 && speakerStats.unassigned > 0);
 
   const handleAutoSplitOverlength = () => {
     const { updatedSegments, splitCount } = autoSplitOverlengthSegments(segments, 250);
@@ -2209,6 +2219,87 @@ export const TTSView: React.FC<TTSViewProps> = ({
               </div>
             )}
 
+            {hasMultipleSpeakers && (
+              <div
+                style={{
+                  display: 'inline-flex',
+                  background: 'var(--color-obsidian)',
+                  borderRadius: 'var(--radius-inputs)',
+                  padding: '2px',
+                  border: '1px solid var(--color-graphite)',
+                  alignItems: 'center',
+                  gap: '2px',
+                }}
+              >
+                <span style={{ fontSize: '11px', color: 'var(--color-ash)', padding: '0 6px', display: 'flex', alignItems: 'center', gap: '3px' }}>
+                  <Users size={12} />
+                  <span>話者:</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSpeakerFilter('all')}
+                  style={{
+                    padding: '2px 8px',
+                    fontSize: '11px',
+                    borderRadius: '4px',
+                    border: 'none',
+                    cursor: 'pointer',
+                    background: speakerFilter === 'all' ? 'var(--color-surface)' : 'transparent',
+                    color: speakerFilter === 'all' ? 'var(--color-paper)' : 'var(--color-fog)',
+                    fontWeight: speakerFilter === 'all' ? 600 : 400,
+                  }}
+                  title="すべての話者のセグメントを表示"
+                >
+                  全員 ({speakerStats.all})
+                </button>
+                {speakerStats.unassigned > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setSpeakerFilter('unassigned')}
+                    style={{
+                      padding: '2px 8px',
+                      fontSize: '11px',
+                      borderRadius: '4px',
+                      border: 'none',
+                      cursor: 'pointer',
+                      background: speakerFilter === 'unassigned' ? 'rgba(255, 255, 255, 0.15)' : 'transparent',
+                      color: speakerFilter === 'unassigned' ? 'var(--color-paper)' : 'var(--color-fog)',
+                      fontWeight: speakerFilter === 'unassigned' ? 600 : 400,
+                    }}
+                    title="話者が未割り当てのセグメントを表示"
+                  >
+                    未割当 ({speakerStats.unassigned})
+                  </button>
+                )}
+                {speakerIdsInScript.map((spId) => {
+                  const char = characters.find((c) => c.speaker_id === spId);
+                  const name = char?.name || `話者 ${spId}`;
+                  const count = speakerStats.bySpeaker[spId];
+                  const isSelected = speakerFilter === spId;
+                  return (
+                    <button
+                      key={spId}
+                      type="button"
+                      onClick={() => setSpeakerFilter(spId)}
+                      style={{
+                        padding: '2px 8px',
+                        fontSize: '11px',
+                        borderRadius: '4px',
+                        border: 'none',
+                        cursor: 'pointer',
+                        background: isSelected ? 'rgba(0, 245, 212, 0.18)' : 'transparent',
+                        color: isSelected ? 'var(--color-signal-teal)' : 'var(--color-fog)',
+                        fontWeight: isSelected ? 600 : 400,
+                      }}
+                      title={`${name} のセグメントのみを表示`}
+                    >
+                      {name} ({count})
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
             {overlengthWarningCount > 0 && (
               <button
                 type="button"
@@ -2706,11 +2797,30 @@ export const TTSView: React.FC<TTSViewProps> = ({
             </div>
           )}
 
+          {speakerFilter !== 'all' && (speakerFilter === 'unassigned' ? speakerStats.unassigned === 0 : (speakerStats.bySpeaker[speakerFilter] || 0) === 0) && (
+            <div
+              style={{
+                textAlign: 'center',
+                padding: '32px 16px',
+                background: 'var(--color-obsidian)',
+                border: '1px dashed var(--color-graphite)',
+                borderRadius: 'var(--radius-inputs)',
+                color: 'var(--color-fog)',
+                fontSize: '13px',
+              }}
+            >
+              🔍 該当する話者のセグメントはありません。「全員」を選択して台本全体を表示してください。
+            </div>
+          )}
+
           {segments.map((seg, idx) => {
             if (filterOverlengthOnly && !isSegmentOverlength(seg, OVERLENGTH_WARNING_THRESHOLD)) {
               return null;
             }
             if (!matchSegmentStatusFilter(seg, statusFilterMode)) {
+              return null;
+            }
+            if (!isSegmentMatchingSpeaker(seg, speakerFilter)) {
               return null;
             }
 
