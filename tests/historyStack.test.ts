@@ -59,8 +59,14 @@ describe('HistoryStack utility', () => {
     stack.push('C');
     stack.undo(); // present = B, future = [C]
 
-    stack.push('D'); // should clear future [C]
+    stack.push('D'); // future should be cleared
     expect(stack.canRedo()).toBe(false);
     expect(stack.getPresent()).toBe('D');
+
+    // Test clear with new present
+    stack.clear('Reset');
+    expect(stack.canUndo()).toBe(false);
+    expect(stack.canRedo()).toBe(false);
+    expect(stack.getPresent()).toBe('Reset');
   });
 });

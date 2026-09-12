@@ -32,6 +32,7 @@ import {
   ClipboardPaste,
   Undo2,
   Redo2,
+  Wind,
 } from 'lucide-react';
 import { EmojiPalette } from '../components/EmojiPalette';
 import { DropZone } from '../components/DropZone';
@@ -58,6 +59,8 @@ import { calculateScriptStats } from '../utils/scriptStats';
 import { EMOTION_CHIPS, applyEmotionChip, resolveSegmentGenerationParams } from '../utils/emotionChips';
 import { parseClipboardTextToSegments } from '../utils/clipboardImport';
 import { HistoryStack } from '../utils/historyStack';
+import { saveScriptDraft, loadScriptDraft, clearScriptDraft } from '../utils/draftStorage';
+import { assistSegmentsPunctuation } from '../utils/punctuationAssist';
 
 const STORAGE_KEY_PROMPT_HISTORY = 'irodori_prompt_history';
 
@@ -206,6 +209,49 @@ export const TTSView: React.FC<TTSViewProps> = ({
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
+
+  // Script Draft Auto-Save & Recovery State
+  const [lastSavedTime, setLastSavedTime] = useState<string | null>(null);
+  const isInitialMount = useRef<boolean>(true);
+
+  // Restore script draft on mount if available
+  useEffect(() => {
+    const draft = loadScriptDraft();
+    if (draft && Array.isArray(draft.segments) && draft.segments.length > 0) {
+      const hasMeaningfulText = draft.segments.some((s) => s.text.trim().length > 0);
+      if (hasMeaningfulText) {
+        setSegments(draft.segments);
+        if (draft.selectedCharId) setSelectedCharId(draft.selectedCharId);
+        if (draft.activeSegmentId) setActiveSegmentId(draft.activeSegmentId);
+        const timeStr = new Date(draft.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        setLastSavedTime(timeStr);
+        historyStackRef.current.clear(draft.segments);
+        syncHistoryFlags();
+      }
+    }
+  }, []);
+
+  // Auto-save script draft with 1000ms debounce
+  useEffect(() => {
+    if (isInitialMount.current) {
+      isInitialMount.current = false;
+      return;
+    }
+    const hasMeaningfulText = segments.some((s) => s.text.trim().length > 0);
+    if (!hasMeaningfulText) return;
+
+    const timer = setTimeout(() => {
+      saveScriptDraft({
+        segments,
+        selectedCharId,
+        activeSegmentId,
+      });
+      const nowStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      setLastSavedTime(nowStr);
+    }, 1000);
+
+    return () => clearTimeout(timer);
+  }, [segments, selectedCharId, activeSegmentId]);
 
   const [batchProgress, setBatchProgress] = useState<{ current: number; total: number; activeText: string } | null>(null);
   const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
@@ -796,6 +842,18 @@ export const TTSView: React.FC<TTSViewProps> = ({
     }
   };
 
+  // Natural phrasing and breath punctuation assist
+  const handleAssistPunctuation = () => {
+    const { updatedSegments, totalInserted, modifiedCount } = assistSegmentsPunctuation(segments);
+    if (totalInserted > 0) {
+      pushSegmentsSnapshot(segments);
+      setSegments(updatedSegments);
+      alert(`${modifiedCount} 件のセグメントに合計 ${totalInserted} 箇所の読点（、）を補正挿入しました。\n発話の息継ぎとリズムが向上します。`);
+    } else {
+      alert('すべてのセグメントで適切な読点・区切りが設定されています。');
+    }
+  };
+
   // Continuous Sequential Playback
   const handlePlayAll = () => {
     const generatedSegs = segments.filter((s) => s.outputPath);
@@ -1200,6 +1258,8 @@ export const TTSView: React.FC<TTSViewProps> = ({
     if (segments.length === 1 && !segments[0].text.trim() && !segments[0].outputPath) return;
     if (window.confirm('すべての台本セグメントを初期状態（1行）にリセットしますか？\n（入力した文章と生成結果はクリアされます）')) {
       pushSegmentsSnapshot(segments);
+      clearScriptDraft();
+      setLastSavedTime(null);
       setSegments([
         {
           id: Math.random().toString(36).substring(2, 9),
@@ -1717,6 +1777,21 @@ export const TTSView: React.FC<TTSViewProps> = ({
                 生成 {scriptStats.completedSegments}/{scriptStats.activeSegments} ({scriptStats.progressPercent}%)
               </span>
             )}
+            {lastSavedTime && (
+              <span
+                style={{
+                  fontSize: '11px',
+                  color: 'var(--color-ash)',
+                  fontFamily: 'var(--font-mono)',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '3px',
+                }}
+                title={`台本は自動保存されています（最終保存: ${lastSavedTime}）`}
+              >
+                <span>💾 {lastSavedTime}</span>
+              </span>
+            )}
           </span>
           <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
             {/* 通しプレビュー連続再生ボタン */}
@@ -1884,6 +1959,17 @@ export const TTSView: React.FC<TTSViewProps> = ({
             >
               <Sparkles size={13} style={{ color: 'var(--color-signal-teal)' }} />
               <span>表記クリーン</span>
+            </button>
+
+            <button
+              type="button"
+              className="btn-secondary"
+              style={{ fontSize: '12px', padding: '4px 10px', display: 'flex', alignItems: 'center', gap: '4px' }}
+              onClick={handleAssistPunctuation}
+              title="長文や句読点のない箇所に、助詞や接続詞に応じた自然な読点（、）を自動挿入し、TTSの息継ぎと抑揚を向上させます"
+            >
+              <Wind size={13} style={{ color: 'var(--color-signal-teal)' }} />
+              <span>読点補正</span>
             </button>
 
             <button
@@ -2258,9 +2344,31 @@ export const TTSView: React.FC<TTSViewProps> = ({
                       ) : null;
                     })()}
 
-                    <span style={{ fontSize: '10.5px', color: 'var(--color-ash)', fontFamily: 'var(--font-mono)' }}>
-                      ({seg.text.replace(/[\s\n\r]/g, '').length} 文字 / 約 {estimateDuration(seg.text)} 秒)
-                    </span>
+                    {(() => {
+                      const charLen = seg.text.replace(/[\s\n\r]/g, '').length;
+                      const isOver256 = charLen > 256;
+                      const isWarning = charLen >= 200 && charLen <= 256;
+                      return (
+                        <span
+                          style={{
+                            fontSize: '10.5px',
+                            fontFamily: 'var(--font-mono)',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '3px',
+                            padding: isOver256 || isWarning ? '1px 6px' : undefined,
+                            borderRadius: isOver256 || isWarning ? 'var(--radius-badges)' : undefined,
+                            background: isOver256 ? 'rgba(235, 87, 87, 0.15)' : isWarning ? 'rgba(245, 158, 11, 0.12)' : 'transparent',
+                            color: isOver256 ? 'var(--color-coral-red)' : isWarning ? '#f59e0b' : 'var(--color-ash)',
+                            border: isOver256 ? '1px solid rgba(235, 87, 87, 0.3)' : isWarning ? '1px solid rgba(245, 158, 11, 0.3)' : 'none',
+                          }}
+                          title={isOver256 ? '256文字を超過しています。音声生成が途切れる可能性があるため長文分割を推奨します' : undefined}
+                        >
+                          <span>{charLen} 文字 / 約 {estimateDuration(seg.text)} 秒</span>
+                          {isOver256 && <span style={{ fontWeight: 600 }}>[256字超過!]</span>}
+                        </span>
+                      );
+                    })()}
 
                     {isCurrentPlaying && (
                       <span

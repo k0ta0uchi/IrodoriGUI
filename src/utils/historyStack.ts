@@ -64,7 +64,10 @@ export class HistoryStack<T> {
     return this.present;
   }
 
-  public clear(): void {
+  public clear(newPresent?: T): void {
+    if (newPresent !== undefined) {
+      this.present = newPresent;
+    }
     this.past = [];
     this.future = [];
   }
