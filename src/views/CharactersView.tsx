@@ -1,9 +1,16 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Plus, Trash2, UserCheck, FileAudio, Folder, ChevronUp, ChevronDown, Hash, Copy, Search, Star, Play, Square, Mic } from 'lucide-react';
+import { Plus, Trash2, UserCheck, FileAudio, Folder, ChevronUp, ChevronDown, Hash, Copy, Search, Star, Play, Square, Mic, Download, Upload, ArrowUpDown } from 'lucide-react';
 import { Character } from '../types';
 import { DropZone } from '../components/DropZone';
-import { openFileDialog } from '../utils/dialog';
-import { getPinnedCharacterIds, togglePinnedCharacterId, sortCharactersWithPins } from '../utils/characterFavorites';
+import { openFileDialog, saveFileDialog } from '../utils/dialog';
+import { getPinnedCharacterIds, togglePinnedCharacterId } from '../utils/characterFavorites';
+import {
+  exportCharactersToJson,
+  parseCharactersFromJson,
+  sortCharactersBy,
+  calculateCharacterStats,
+  CharacterSortMode,
+} from '../utils/characterExportImport';
 
 interface CharactersViewProps {
   characters: Character[];
@@ -17,6 +24,7 @@ export const CharactersView: React.FC<CharactersViewProps> = ({
   onSelectForTTS,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
+  const [sortMode, setSortMode] = useState<CharacterSortMode>('pins');
   const [pinnedIds, setPinnedIds] = useState<string[]>(() => getPinnedCharacterIds());
   const [playingWavPath, setPlayingWavPath] = useState<string | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -153,7 +161,84 @@ export const CharactersView: React.FC<CharactersViewProps> = ({
     }
   };
 
-  const filteredCharacters = sortCharactersWithPins(
+  // Export all characters as JSON backup
+  const handleExportCharacters = async () => {
+    if (characters.length === 0) return;
+    const jsonStr = exportCharactersToJson(characters);
+    const savePath = await saveFileDialog({
+      title: 'キャラクター設定をバックアップ保存',
+      defaultName: `characters_backup_${new Date().toISOString().slice(0, 10)}.json`,
+      filterName: 'JSON Files (*.json)',
+      extensions: ['json'],
+    });
+    if (!savePath) return;
+
+    try {
+      const res = await fetch('http://127.0.0.1:50021/api/save_text_file', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: savePath, content: jsonStr }),
+      });
+      const data = await res.json();
+      if (data.status === 'success') {
+        alert(`キャラクター設定 (${characters.length} 件) をバックアップしました！\n${data.path}`);
+      } else {
+        alert(`保存エラー: ${data.error || '不明なエラー'}`);
+      }
+    } catch (e: any) {
+      alert(`保存エラー: ${e.message || e}`);
+    }
+  };
+
+  // Import characters from JSON backup
+  const handleImportCharacters = async () => {
+    const paths = await openFileDialog({
+      title: 'キャラクター設定JSONファイルを開く',
+      filterName: 'JSON Files (*.json)',
+      extensions: ['json'],
+      multiple: false,
+    });
+    if (paths.length === 0) return;
+
+    try {
+      const res = await fetch(`http://127.0.0.1:50021/api/file?path=${encodeURIComponent(paths[0])}`);
+      const content = await res.text();
+      const result = parseCharactersFromJson(content);
+      if (result.success && result.characters && result.characters.length > 0) {
+        const shouldAppend = characters.length > 0 && window.confirm(
+          `インポートするキャラクター: ${result.characters.length} 件\n\n現在の ${characters.length} 件のキャラクターに追加しますか？\n（「キャンセル」を押すと現在のキャラクターを上書きします）`
+        );
+
+        if (shouldAppend) {
+          const existingIds = new Set(characters.map((c) => c.id));
+          let maxSpeakerId = characters.reduce((max, c) => Math.max(max, c.speaker_id ?? 0), -1);
+          const merged = [...characters];
+          for (const incoming of result.characters) {
+            maxSpeakerId++;
+            const finalId = existingIds.has(incoming.id) ? Math.random().toString(36).substring(2, 9) : incoming.id;
+            merged.push({
+              ...incoming,
+              id: finalId,
+              speaker_id: maxSpeakerId,
+            });
+          }
+          setCharacters(merged);
+          alert(`${result.characters.length} 件のキャラクターを追加インポートしました！`);
+        } else {
+          setCharacters(result.characters);
+          alert(`${result.characters.length} 件のキャラクターをインポート（上書き）しました！`);
+        }
+      } else {
+        alert('キャラクターの復元に失敗しました: ' + (result.error || 'データが無効です'));
+      }
+    } catch (e: any) {
+      alert(`読込エラー: ${e.message || e}`);
+    }
+  };
+
+  const stats = calculateCharacterStats(characters, pinnedIds);
+
+  const filteredCharacters = sortCharactersBy(
     characters.filter((c) => {
       if (!searchQuery.trim()) return true;
       const q = searchQuery.toLowerCase();
@@ -163,6 +248,7 @@ export const CharactersView: React.FC<CharactersViewProps> = ({
         String(c.speaker_id).includes(q)
       );
     }),
+    sortMode,
     pinnedIds
   );
 
@@ -170,28 +256,85 @@ export const CharactersView: React.FC<CharactersViewProps> = ({
     <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
         <div>
-          <h3 style={{ fontSize: '15px', fontWeight: 510, letterSpacing: '-0.012em', color: 'var(--color-paper)' }}>
-            キャラクター管理 (VOICEVOX 話者設定)
-          </h3>
-          <div style={{ fontSize: '12px', color: 'var(--color-fog)' }}>
+          <div style={{ display: 'flex', alignItems: 'baseline', gap: '10px', flexWrap: 'wrap' }}>
+            <h3 style={{ fontSize: '15px', fontWeight: 510, letterSpacing: '-0.012em', color: 'var(--color-paper)' }}>
+              キャラクター管理 (VOICEVOX 話者設定)
+            </h3>
+            <span style={{ fontSize: '11px', color: 'var(--color-fog)', fontFamily: 'var(--font-mono)' }}>
+              登録: <strong style={{ color: 'var(--color-paper)' }}>{stats.totalCount}</strong> 人 ｜
+              ⭐ ピン留め: <strong style={{ color: 'var(--color-acid-lime)' }}>{stats.pinnedCount}</strong> 人 ｜
+              🎙️ 参照音声設定済: <strong style={{ color: 'var(--color-signal-teal)' }}>{stats.withAudioCount}</strong> 人
+              {searchQuery.trim() && (
+                <span style={{ color: 'var(--color-signal-teal)', marginLeft: '6px' }}>
+                  (該当: {filteredCharacters.length} 人)
+                </span>
+              )}
+            </span>
+          </div>
+          <div style={{ fontSize: '12px', color: 'var(--color-fog)', marginTop: '2px' }}>
             登録したキャラクターは VOICEVOX 話者として YMM4 や わんコメ から直接呼び出せます。
           </div>
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-          <div style={{ position: 'relative', width: '220px' }}>
-            <Search size={14} style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)', color: 'var(--color-ash)', pointerEvents: 'none' }} />
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+          {/* ソートセレクター */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+            <ArrowUpDown size={13} style={{ color: 'var(--color-ash)' }} />
+            <select
+              className="styled-select"
+              style={{ fontSize: '11.5px', height: '32px', padding: '0 8px' }}
+              value={sortMode}
+              onChange={(e) => setSortMode(e.target.value as CharacterSortMode)}
+              title="キャラクター一覧の並び順を変更"
+            >
+              <option value="pins">⭐ ピン留め優先</option>
+              <option value="name">🔤 名前昇順 (A-Z/あ-ん)</option>
+              <option value="id">🔢 話者ID順 (#0, #1...)</option>
+              <option value="hasAudio">🎙️ 参照音声あり優先</option>
+            </select>
+          </div>
+
+          {/* 検索入力欄 */}
+          <div style={{ position: 'relative', width: '180px' }}>
+            <Search size={13} style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)', color: 'var(--color-ash)', pointerEvents: 'none' }} />
             <input
               type="text"
               className="styled-input"
-              style={{ paddingLeft: '32px', fontSize: '12px', height: '32px' }}
-              placeholder="キャラクターを検索..."
+              style={{ paddingLeft: '30px', fontSize: '12px', height: '32px' }}
+              placeholder="話者名・ID検索..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
             />
           </div>
-          <button type="button" className="btn-primary" onClick={handleAddCharacter}>
+
+          {/* バックアップ保存ボタン */}
+          <button
+            type="button"
+            className="btn-secondary"
+            style={{ fontSize: '12px', height: '32px', padding: '0 10px', display: 'flex', alignItems: 'center', gap: '4px' }}
+            onClick={handleExportCharacters}
+            disabled={characters.length === 0}
+            title="全キャラクターの設定をJSONファイルとしてバックアップ保存"
+          >
+            <Download size={13} />
+            <span>バックアップ</span>
+          </button>
+
+          {/* 復元ボタン */}
+          <button
+            type="button"
+            className="btn-secondary"
+            style={{ fontSize: '12px', height: '32px', padding: '0 10px', display: 'flex', alignItems: 'center', gap: '4px' }}
+            onClick={handleImportCharacters}
+            title="バックアップしたJSONファイルからキャラクター設定を復元（追加/上書き）"
+          >
+            <Upload size={13} />
+            <span>復元</span>
+          </button>
+
+          <button type="button" className="btn-primary" style={{ height: '32px', padding: '0 12px' }} onClick={handleAddCharacter}>
             <Plus size={15} />
-            <span>新しいキャラクターを追加</span>
+            <span>新規追加</span>
           </button>
         </div>
       </div>

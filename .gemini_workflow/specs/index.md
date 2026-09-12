@@ -32,6 +32,7 @@
 | [22_cycle14_history_analytics_cleanup_and_export.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/22_cycle14_history_analytics_cleanup_and_export.md) | **サイクル14 履歴統計サマリー・未お気に入り一括整理 & 履歴テキストエクスポート仕様** | 履歴総再生時間・件数メーター、未お気に入りテイク一括整理、履歴セリフ・話者リストのコピー書き出し |
 | [23_cycle15_undo_redo_and_shortcuts_guide.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/23_cycle15_undo_redo_and_shortcuts_guide.md) | **サイクル15 台本編集の Undo/Redo 履歴スタック & キーボードショートカット一覧ガイド仕様** | 台本操作(追加/削除/D&D/分割/置換等)のUndo/Redo(Ctrl+Z/Ctrl+Y)、操作一覧モーダル(?) |
 | [24_cycle16_auto_save_draft_and_punctuation_assist.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/24_cycle16_auto_save_draft_and_punctuation_assist.md) | **サイクル16 台本自動下書き保存（オートセーブ＆復元） & 読点アシスト（息継ぎ・ブレス挿入）仕様** | 台本自動下書き保存/復元(debounce)、読点自動補正(息継ぎ)、文字数・上限超過警告バッジ |
+| [25_cycle17_character_management_sort_and_backup.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/25_cycle17_character_management_sort_and_backup.md) | **サイクル17 キャラクター管理のソート切替・統計サマリー & JSONバックアップ・復元仕様** | キャラ一覧ソート(⭐/名前/ID/音声有無)、統計サマリー、JSONバックアップ・復元 |
 
 ---
 
