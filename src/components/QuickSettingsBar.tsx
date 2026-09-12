@@ -124,8 +124,35 @@ export const QuickSettingsBar: React.FC<QuickSettingsBarProps> = ({
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--color-fog)' }}>
+          {/* Quick Speed Switcher */}
+          <div
+            style={{ display: 'flex', alignItems: 'center', gap: '4px', marginRight: '6px' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            {[0.85, 1.0, 1.15].map((spd) => (
+              <button
+                key={spd}
+                type="button"
+                style={{
+                  fontSize: '10.5px',
+                  padding: '2px 7px',
+                  borderRadius: '4px',
+                  border: Math.abs(durationScale - spd) < 0.05 ? '1px solid var(--accent-purple)' : '1px solid var(--color-graphite)',
+                  background: Math.abs(durationScale - spd) < 0.05 ? 'rgba(168, 85, 247, 0.25)' : 'rgba(255, 255, 255, 0.04)',
+                  color: Math.abs(durationScale - spd) < 0.05 ? 'var(--color-paper)' : 'var(--color-mist)',
+                  cursor: 'pointer',
+                  fontWeight: Math.abs(durationScale - spd) < 0.05 ? 600 : 400,
+                }}
+                onClick={() => updateParam('duration_scale', spd)}
+                title={`話速を ${spd}x に設定`}
+              >
+                {spd}x
+              </button>
+            ))}
+          </div>
+
           <span style={{ fontSize: '11px', color: 'var(--color-mist)' }}>
-            {isExpanded ? '折りたたむ' : '調整する'}
+            {isExpanded ? '折りたたむ' : '詳細調整'}
           </span>
           {isExpanded ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
         </div>

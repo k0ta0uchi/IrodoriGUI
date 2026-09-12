@@ -24,6 +24,8 @@ import {
   Save,
   FolderOpen,
   Copy,
+  VolumeX,
+  FolderDown,
 } from 'lucide-react';
 import { EmojiPalette } from '../components/EmojiPalette';
 import { DropZone } from '../components/DropZone';
@@ -38,6 +40,7 @@ import { loadDictionary, applyDictionary, DictEntry } from '../utils/dictionary'
 import { exportProjectSession, importProjectSession } from '../utils/projectSession';
 import { parseCsvOrTsvScript, generateSrtSubtitles } from '../utils/scriptExportImport';
 import { cleanScriptText } from '../utils/textCleaner';
+import { buildBatchExportPlan, generateScriptTextSummary } from '../utils/batchExportAudio';
 
 const STORAGE_KEY_PROMPT_HISTORY = 'irodori_prompt_history';
 
@@ -854,9 +857,62 @@ export const TTSView: React.FC<TTSViewProps> = ({
     }
   };
 
+  // Toggle segment mute (skip generation)
+  const handleToggleMuteSegment = (id: string) => {
+    setSegments((prev) =>
+      prev.map((s) => (s.id === id ? { ...s, muted: !s.muted } : s))
+    );
+  };
+
+  // Batch Export all generated WAVs sequentially into chosen folder
+  const handleBatchExportWavs = async () => {
+    const validItems = buildBatchExportPlan(segments);
+    if (validItems.length === 0) {
+      alert('書き出し可能な生成済み音声がありません。');
+      return;
+    }
+
+    const targetDir = await openFileDialog({
+      title: '連番音声の保存先フォルダを選択',
+      directory: true,
+      multiple: false,
+    });
+    if (!targetDir || targetDir.length === 0) return;
+
+    const destDir = targetDir[0];
+    const scriptSummary = generateScriptTextSummary(validItems);
+
+    try {
+      const payload = {
+        destination_dir: destDir,
+        items: validItems.map((item) => ({
+          source_path: item.sourcePath,
+          target_name: item.targetFileName,
+        })),
+        script_text: scriptSummary,
+      };
+
+      const res = await fetch('http://127.0.0.1:50021/api/batch_export_audio', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (data.status === 'success') {
+        alert(
+          `全 ${data.copied_count} 件の連番WAVと台本リストを保存しました！\n保存先: ${destDir}`
+        );
+      } else {
+        alert('書き出しエラー: ' + (data.error || '不明なエラー'));
+      }
+    } catch (e: any) {
+      alert('通信エラー: ' + e);
+    }
+  };
+
   // Batch Synthesis All Segments with Realtime Progress
   const handleSynthesizeAll = async () => {
-    const validSegs = segments.filter((s) => s.text.trim());
+    const validSegs = segments.filter((s) => s.text.trim() && !s.muted);
     if (validSegs.length === 0) return;
 
     for (let i = 0; i < validSegs.length; i++) {
@@ -1369,6 +1425,23 @@ export const TTSView: React.FC<TTSViewProps> = ({
                 <span>SRT字幕出力</span>
               </button>
             )}
+            {segments.some((s) => s.outputPath) && (
+              <button
+                type="button"
+                className="btn-secondary"
+                style={{
+                  fontSize: '12px',
+                  padding: '4px 10px',
+                  borderColor: 'rgba(228, 242, 34, 0.3)',
+                  color: 'var(--color-acid-lime)',
+                }}
+                onClick={handleBatchExportWavs}
+                title="生成済み全セグメントを連番ファイル（001_〜.wav）として指定フォルダに一括保存"
+              >
+                <FolderDown size={13} />
+                <span>連番WAV出力</span>
+              </button>
+            )}
             <button
               type="button"
               className="btn-secondary"
@@ -1528,6 +1601,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
                   display: 'flex',
                   flexDirection: 'column',
                   gap: '8px',
+                  opacity: seg.muted ? 0.55 : 1,
                   transition: 'all var(--transition-fast)',
                 }}
               >
@@ -1596,6 +1670,23 @@ export const TTSView: React.FC<TTSViewProps> = ({
                   </div>
 
                   <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      style={{
+                        padding: '2px 8px',
+                        fontSize: '11px',
+                        color: seg.muted ? 'var(--color-coral-red)' : 'var(--color-fog)',
+                        borderColor: seg.muted ? 'rgba(235, 87, 87, 0.4)' : undefined,
+                        background: seg.muted ? 'rgba(235, 87, 87, 0.12)' : undefined,
+                      }}
+                      onClick={() => handleToggleMuteSegment(seg.id)}
+                      title={seg.muted ? 'この行はスキップ中（クリックで解除）' : '一括生成から一時スキップ'}
+                    >
+                      <VolumeX size={12} />
+                      <span>{seg.muted ? 'スキップ中' : 'スキップ'}</span>
+                    </button>
+
                     <button
                       type="button"
                       className="btn-secondary"

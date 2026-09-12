@@ -932,6 +932,34 @@ class IrodoriBridgeHandler(BaseHTTPRequestHandler):
             except Exception as e:
                 self._send_json(500, {"error": str(e)})
             return
+        elif path == "/api/batch_export_audio":
+            try:
+                req_json = json.loads(raw_data.decode("utf-8"))
+                dest_dir = req_json.get("destination_dir")
+                items = req_json.get("items", [])
+                script_text = req_json.get("script_text", "")
+                if not dest_dir or not items:
+                    self._send_json(400, {"error": "Missing destination_dir or items"})
+                    return
+                dest_p = Path(dest_dir)
+                dest_p.mkdir(parents=True, exist_ok=True)
+                copied_count = 0
+                for item in items:
+                    src = item.get("source_path")
+                    t_name = item.get("target_name")
+                    if src and t_name and os.path.exists(src):
+                        shutil.copyfile(src, dest_p / t_name)
+                        copied_count += 1
+                if script_text:
+                    (dest_p / "script_list.txt").write_text(script_text, encoding="utf-8")
+                self._send_json(200, {
+                    "status": "success",
+                    "copied_count": copied_count,
+                    "destination_dir": str(dest_p.resolve()),
+                })
+            except Exception as e:
+                self._send_json(500, {"error": str(e)})
+            return
         elif path in ("/api/purge_vram", "/api/clean_memory"):
             purge_gpu_memory()
             stats = get_system_stats()

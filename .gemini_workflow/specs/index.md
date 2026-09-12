@@ -19,6 +19,7 @@
 | [09_cycle1_workflow_innovations.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/09_cycle1_workflow_innovations.md) | **サイクル1 ワークフロー刷新・実用拡張仕様** | ショートカット、非同期トースト、スティッキーフッター、辞書、スマート無音パディング、プロジェクト保存、SRT字幕、MCP一括演出 |
 | [10_cycle2_editing_and_character_enhancements.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/10_cycle2_editing_and_character_enhancements.md) | **サイクル2 台本編集・キャラクター管理・音響最適化仕様** | セグメント複製・行挿入、話者一括割当、キャラ複製・検索、オーディオノーマライズ、リズム整形 |
 | [11_cycle3_settings_backup_and_progress_monitoring.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/11_cycle3_settings_backup_and_progress_monitoring.md) | **サイクル3 設定バックアップ・メモリ解放・進捗モニタリング仕様** | 設定JSON保存・読込、GPUメモリ解放、台本一括クリア、一括生成進捗モニタ、お気に入りトグル |
+| [12_cycle4_batch_export_and_fine_control.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/12_cycle4_batch_export_and_fine_control.md) | **サイクル4 連番一括エクスポート・精密操作仕様** | 連番WAV一括出力、台本リスト自動生成、セグメントスキップ(Mute)、クイック話速切替 |
 
 ---
 

@@ -89,6 +89,7 @@ export interface TextSegment {
   outputPath?: string;
   speakerId?: number;
   caption?: string;
+  muted?: boolean;
 }
 
 export interface Character {
