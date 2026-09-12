@@ -40,6 +40,9 @@ import {
   AlertTriangle,
   BarChart2,
   Clock,
+  Wrench,
+  Folder,
+  MoreHorizontal,
 } from 'lucide-react';
 import { EmojiPalette } from '../components/EmojiPalette';
 import { DropZone } from '../components/DropZone';
@@ -357,6 +360,31 @@ export const TTSView: React.FC<TTSViewProps> = ({
       document.removeEventListener('mousedown', handleClickOutside);
     };
   }, [showHistoryMenu]);
+
+  // Script Toolbar Dropdown Menu State
+  const [openToolbarMenu, setOpenToolbarMenu] = useState<'textTools' | 'fileExport' | 'more' | null>(null);
+  const toolbarMenusRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const handleClickOutside = (e: MouseEvent) => {
+      if (toolbarMenusRef.current && !toolbarMenusRef.current.contains(e.target as Node)) {
+        setOpenToolbarMenu(null);
+      }
+    };
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setOpenToolbarMenu(null);
+      }
+    };
+    if (openToolbarMenu) {
+      document.addEventListener('mousedown', handleClickOutside);
+      document.addEventListener('keydown', handleEscape);
+    }
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [openToolbarMenu]);
 
   const savePromptToHistory = (promptText: string) => {
     const trimmed = promptText.trim();
@@ -1981,11 +2009,19 @@ export const TTSView: React.FC<TTSViewProps> = ({
       />
 
       {/* Segments Header & Controls */}
-      <div>
-        <div className="input-label" style={{ marginBottom: '10px' }}>
-          <span style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px', color: 'var(--color-paper)', fontWeight: 510, flexWrap: 'wrap' }}>
-            <Layers size={15} style={{ color: 'var(--color-fog)' }} />
-            <span>台本 ({scriptStats.activeSegments} 行 / 計 {scriptStats.totalCharacters} 文字 / 推定尺 {scriptStats.formattedDuration})</span>
+      {/* Segments Header & Controls */}
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '12px' }}>
+        {/* 上段: 台本ステータス & メインアクション */}
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+          {/* 左: 台本タイトル・行数・文字数・推定尺・進捗 */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            <span style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '13.5px', color: 'var(--color-paper)', fontWeight: 600 }}>
+              <Layers size={15} style={{ color: 'var(--color-signal-teal)' }} />
+              <span>台本</span>
+            </span>
+            <span style={{ fontSize: '12px', color: 'var(--color-fog)', fontFamily: 'var(--font-mono)' }}>
+              ({scriptStats.activeSegments}行 / {scriptStats.totalCharacters}文字 / 尺 {scriptStats.formattedDuration})
+            </span>
             {scriptStats.completedSegments > 0 && (
               <span
                 style={{
@@ -1995,7 +2031,6 @@ export const TTSView: React.FC<TTSViewProps> = ({
                   background: scriptStats.progressPercent === 100 ? 'rgba(0, 245, 212, 0.12)' : 'rgba(255, 255, 255, 0.06)',
                   color: scriptStats.progressPercent === 100 ? 'var(--color-signal-teal)' : 'var(--color-fog)',
                   border: `1px solid ${scriptStats.progressPercent === 100 ? 'rgba(0, 245, 212, 0.3)' : 'var(--color-graphite)'}`,
-                  fontWeight: 400,
                   fontFamily: 'var(--font-mono)',
                 }}
               >
@@ -2005,7 +2040,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
             {lastSavedTime && (
               <span
                 style={{
-                  fontSize: '11px',
+                  fontSize: '10.5px',
                   color: 'var(--color-ash)',
                   fontFamily: 'var(--font-mono)',
                   display: 'inline-flex',
@@ -2014,11 +2049,13 @@ export const TTSView: React.FC<TTSViewProps> = ({
                 }}
                 title={`台本は自動保存されています（最終保存: ${lastSavedTime}）`}
               >
-                <span>💾 {lastSavedTime}</span>
+                💾 {lastSavedTime}
               </span>
             )}
-          </span>
-          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+          </div>
+
+          {/* 右: プライマリアクション (通し再生, 自動再生, Undo/Redo, +行追加) */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
             {/* 通しプレビュー連続再生ボタン */}
             <button
               type="button"
@@ -2040,6 +2077,8 @@ export const TTSView: React.FC<TTSViewProps> = ({
               {isPlayingSequence ? <Square size={13} fill="currentColor" /> : <Play size={13} fill="currentColor" />}
               <span>{isPlayingSequence ? `通し再生中 (#${(sequenceIndex ?? 0) + 1})` : '通し再生'}</span>
             </button>
+
+            {/* 自動再生トグル */}
             <label
               style={{
                 display: 'inline-flex',
@@ -2068,92 +2107,85 @@ export const TTSView: React.FC<TTSViewProps> = ({
               <span>⚡ 自動再生</span>
             </label>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: '2px' }}>
+            {/* Undo / Redo ミニグループ */}
+            <div style={{ display: 'inline-flex', borderRadius: 'var(--radius-buttons)', border: '1px solid var(--color-graphite)', overflow: 'hidden' }}>
               <button
                 type="button"
-                className="btn-secondary"
                 disabled={!canUndo}
                 style={{
-                  fontSize: '12px',
-                  padding: '4px 8px',
+                  background: 'transparent',
+                  border: 'none',
+                  color: canUndo ? 'var(--color-fog)' : 'rgba(255, 255, 255, 0.2)',
+                  padding: '4px 7px',
+                  cursor: canUndo ? 'pointer' : 'not-allowed',
                   display: 'flex',
                   alignItems: 'center',
-                  gap: '3px',
-                  opacity: canUndo ? 1 : 0.4,
-                  cursor: canUndo ? 'pointer' : 'not-allowed',
                 }}
                 onClick={handleUndo}
                 title="台本操作を元に戻す (Ctrl+Z)"
               >
                 <Undo2 size={13} />
-                <span>戻す</span>
               </button>
               <button
                 type="button"
-                className="btn-secondary"
                 disabled={!canRedo}
                 style={{
-                  fontSize: '12px',
-                  padding: '4px 8px',
+                  background: 'transparent',
+                  border: 'none',
+                  borderLeft: '1px solid var(--color-graphite)',
+                  color: canRedo ? 'var(--color-fog)' : 'rgba(255, 255, 255, 0.2)',
+                  padding: '4px 7px',
+                  cursor: canRedo ? 'pointer' : 'not-allowed',
                   display: 'flex',
                   alignItems: 'center',
-                  gap: '3px',
-                  opacity: canRedo ? 1 : 0.4,
-                  cursor: canRedo ? 'pointer' : 'not-allowed',
                 }}
                 onClick={handleRedo}
                 title="台本操作をやり直す (Ctrl+Y / Ctrl+Shift+Z)"
               >
                 <Redo2 size={13} />
-                <span>進む</span>
               </button>
             </div>
 
+            {/* 行追加ボタン */}
             <button
               type="button"
               className="btn-secondary"
-              style={{ fontSize: '12px', padding: '4px 10px', display: 'flex', alignItems: 'center', gap: '4px' }}
-              onClick={handleImportTextFile}
-              title="テキスト・CSV・TSVファイルから台本を読み込み、自動分割展開"
+              style={{
+                fontSize: '12px',
+                padding: '4px 10px',
+                borderColor: 'rgba(0, 245, 212, 0.35)',
+                color: 'var(--color-signal-teal)',
+                background: 'rgba(0, 245, 212, 0.08)',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '4px',
+                fontWeight: 600,
+              }}
+              onClick={() => handleAddSegment('')}
+              title="台本の末尾に新しい行を追加"
             >
-              <FileText size={13} />
-              <span>台本読込 (.txt/.csv)</span>
+              <Plus size={13} />
+              <span>行追加</span>
             </button>
+          </div>
+        </div>
 
-            <button
-              type="button"
-              className="btn-secondary"
-              style={{ fontSize: '12px', padding: '4px 10px', display: 'flex', alignItems: 'center', gap: '4px' }}
-              onClick={handlePasteScriptFromClipboard}
-              title="クリップボードにコピーしたテキストを貼り付け、文末・改行で台本セグメントに自動展開"
-            >
-              <ClipboardPaste size={13} style={{ color: 'var(--color-signal-teal)' }} />
-              <span>貼付展開</span>
-            </button>
-
-            <button
-              type="button"
-              className="btn-secondary"
-              style={{ fontSize: '12px', padding: '4px 10px', display: 'flex', alignItems: 'center', gap: '4px' }}
-              onClick={(e) => handleCopyScriptText(e.shiftKey)}
-              title="台本全セグメントをクリップボードにコピー（Shift+クリックで【話者名】付きでコピー）"
-            >
-              <Copy size={13} />
-              <span>台本コピー</span>
-            </button>
-
-            <button
-              type="button"
-              className="btn-secondary"
-              style={{ fontSize: '12px', padding: '4px 10px', display: 'flex', alignItems: 'center', gap: '4px' }}
-              onClick={() => setShowSearchReplaceModal(true)}
-              title="台本テキストの一括検索・置換モーダルを開く"
-            >
-              <Search size={13} />
-              <span>検索・置換</span>
-            </button>
-
-            {/* Generation Status Filter Group */}
+        {/* 下段: フィルタリング & ドロップダウンメニューバー */}
+        <div
+          ref={toolbarMenusRef}
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: '8px',
+            padding: '4px 0',
+            borderTop: '1px solid rgba(255, 255, 255, 0.05)',
+          }}
+        >
+          {/* 左: フィルター群 (状態, 話者, 長文) */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+            {/* 生成ステータスフィルター */}
             {segments.length > 0 && (
               <div
                 style={{
@@ -2219,6 +2251,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
               </div>
             )}
 
+            {/* 話者フィルター */}
             {hasMultipleSpeakers && (
               <div
                 style={{
@@ -2300,13 +2333,14 @@ export const TTSView: React.FC<TTSViewProps> = ({
               </div>
             )}
 
+            {/* 長文警告絞込 */}
             {overlengthWarningCount > 0 && (
               <button
                 type="button"
                 className="btn-secondary"
                 style={{
-                  fontSize: '12px',
-                  padding: '4px 10px',
+                  fontSize: '11.5px',
+                  padding: '2px 8px',
                   display: 'flex',
                   alignItems: 'center',
                   gap: '4px',
@@ -2322,224 +2356,434 @@ export const TTSView: React.FC<TTSViewProps> = ({
                     : `200文字以上の長文セグメント (${overlengthWarningCount}件) を絞り込み表示`
                 }
               >
-                <Filter size={13} />
+                <Filter size={12} />
                 <span>{filterOverlengthOnly ? `長文表示中 (${overlengthWarningCount})` : `長文絞込 (${overlengthWarningCount})`}</span>
               </button>
             )}
+          </div>
 
-            {hasOverlengthSegments && (
+          {/* 右: カテゴリ別ドロップダウン & 検索 */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+            {/* 検索・置換ボタン */}
+            <button
+              type="button"
+              className="btn-secondary"
+              style={{ fontSize: '11.5px', padding: '3px 9px', display: 'flex', alignItems: 'center', gap: '4px' }}
+              onClick={() => setShowSearchReplaceModal(true)}
+              title="台本テキストの一括検索・置換 (Ctrl+F)"
+            >
+              <Search size={12} />
+              <span>検索・置換</span>
+            </button>
+
+            {/* 🛠️ テキスト整形ドロップダウン */}
+            <div style={{ position: 'relative' }}>
               <button
                 type="button"
                 className="btn-secondary"
                 style={{
-                  fontSize: '12px',
-                  padding: '4px 10px',
+                  fontSize: '11.5px',
+                  padding: '3px 8px',
                   display: 'flex',
                   alignItems: 'center',
                   gap: '4px',
-                  borderColor: '#f59e0b',
-                  color: '#f59e0b',
-                  background: 'rgba(245, 158, 11, 0.12)',
+                  borderColor: openToolbarMenu === 'textTools' ? 'var(--color-signal-teal)' : undefined,
+                  color: openToolbarMenu === 'textTools' ? 'var(--color-signal-teal)' : undefined,
+                  background: openToolbarMenu === 'textTools' ? 'rgba(0, 245, 212, 0.1)' : undefined,
                 }}
-                onClick={handleAutoSplitOverlength}
-                title="256文字を超過しているセグメントを文境界（。！？改行）で250文字以内のセグメントに自動分割します"
+                onClick={() => setOpenToolbarMenu(openToolbarMenu === 'textTools' ? null : 'textTools')}
+                title="全角半角正規化、句読点、括弧、ルビ整形など"
               >
-                <Scissors size={13} />
-                <span>⚡ 長文を自動分割</span>
+                <Sparkles size={12} />
+                <span>テキスト整形</span>
+                <ChevronDown size={11} style={{ opacity: 0.7 }} />
               </button>
-            )}
 
-            <button
-              type="button"
-              className="btn-secondary"
-              style={{ fontSize: '12px', padding: '4px 10px', display: 'flex', alignItems: 'center', gap: '4px' }}
-              onClick={handleSanitizeScript}
-              title="台本全体の全角英数（０-９、Ａ-Ｚ）を半角に統一し、不要な空白や不可視制御文字を自動クリーンアップします"
-            >
-              <Sparkles size={13} style={{ color: 'var(--color-signal-teal)' }} />
-              <span>表記クリーン</span>
-            </button>
+              {openToolbarMenu === 'textTools' && (
+                <div
+                  style={{
+                    position: 'absolute',
+                    top: 'calc(100% + 4px)',
+                    right: 0,
+                    zIndex: 60,
+                    minWidth: '220px',
+                    background: 'var(--color-obsidian)',
+                    border: '1px solid var(--color-graphite)',
+                    borderRadius: 'var(--radius-inputs)',
+                    boxShadow: '0 8px 24px rgba(0,0,0,0.5)',
+                    padding: '4px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '2px',
+                  }}
+                >
+                  <button
+                    type="button"
+                    className="menu-item-btn"
+                    onClick={() => { setOpenToolbarMenu(null); handleSanitizeScript(); }}
+                    title="台本全体の全角英数を半角化、不要空白・不可視文字を除去"
+                  >
+                    <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <Sparkles size={12} style={{ color: 'var(--color-signal-teal)' }} />
+                      <span>表記クリーン (英数半角化)</span>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="menu-item-btn"
+                    onClick={() => { setOpenToolbarMenu(null); handleAssistPunctuation(); }}
+                    title="助詞や接続詞に応じた自然な読点（、）を自動補正挿入"
+                  >
+                    <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <Wind size={12} style={{ color: 'var(--color-signal-teal)' }} />
+                      <span>読点補正 (息継ぎアシスト)</span>
+                    </span>
+                  </button>
+                  <div style={{ height: '1px', background: 'rgba(255,255,255,0.06)', margin: '2px 0' }} />
+                  <button
+                    type="button"
+                    className="menu-item-btn"
+                    onClick={() => { setOpenToolbarMenu(null); handleAddPeriods(); }}
+                    title="文末に句点（。）を一括付与"
+                  >
+                    <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <span style={{ fontWeight: 700 }}>。</span>
+                      <span>文末に句点（。）を付与</span>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="menu-item-btn"
+                    onClick={() => { setOpenToolbarMenu(null); handleRemovePeriods(); }}
+                    title="文末の句点（。）を一括除去"
+                  >
+                    <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <span style={{ opacity: 0.5 }}>。</span>
+                      <span>文末の句点（。）を除去</span>
+                    </span>
+                  </button>
+                  <div style={{ height: '1px', background: 'rgba(255,255,255,0.06)', margin: '2px 0' }} />
+                  <button
+                    type="button"
+                    className="menu-item-btn"
+                    onClick={() => { setOpenToolbarMenu(null); handleWrapQuotes(); }}
+                    title="各セグメントを「」かぎ括弧で囲む"
+                  >
+                    <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <Quote size={12} style={{ color: 'var(--color-signal-teal)' }} />
+                      <span>「」 かぎ括弧で囲む</span>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="menu-item-btn"
+                    onClick={() => { setOpenToolbarMenu(null); handleStripQuotes(); }}
+                    title="セリフ外側の括弧（「」『』等）を除去"
+                  >
+                    <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <Quote size={12} style={{ opacity: 0.5 }} />
+                      <span>「」 かぎ括弧を除去</span>
+                    </span>
+                  </button>
+                  <div style={{ height: '1px', background: 'rgba(255,255,255,0.06)', margin: '2px 0' }} />
+                  <button
+                    type="button"
+                    className="menu-item-btn"
+                    onClick={() => { setOpenToolbarMenu(null); handleCleanRuby('keep_kanji'); }}
+                    title="ルビ記法を除去して漢字表記を残す"
+                  >
+                    <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <BookOpen size={12} style={{ color: 'var(--color-signal-teal)' }} />
+                      <span>ルビ除去 (漢字を残す)</span>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="menu-item-btn"
+                    onClick={() => { setOpenToolbarMenu(null); handleCleanRuby('keep_reading'); }}
+                    title="漢字をルビ（読み仮名）に置き換える"
+                  >
+                    <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <BookOpen size={12} style={{ opacity: 0.7 }} />
+                      <span>漢字をルビ(読み仮名)に置換</span>
+                    </span>
+                  </button>
+                  {hasOverlengthSegments && (
+                    <>
+                      <div style={{ height: '1px', background: 'rgba(255,255,255,0.06)', margin: '2px 0' }} />
+                      <button
+                        type="button"
+                        className="menu-item-btn"
+                        onClick={() => { setOpenToolbarMenu(null); handleAutoSplitOverlength(); }}
+                        style={{ color: '#f59e0b' }}
+                        title="256文字超過セグメントを文境界で自動分割"
+                      >
+                        <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                          <Scissors size={12} />
+                          <span>長文セグメントを自動分割</span>
+                        </span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
 
-            <button
-              type="button"
-              className="btn-secondary"
-              style={{ fontSize: '12px', padding: '4px 10px', display: 'flex', alignItems: 'center', gap: '4px' }}
-              onClick={handleAssistPunctuation}
-              title="長文や句読点のない箇所に、助詞や接続詞に応じた自然な読点（、）を自動挿入し、TTSの息継ぎと抑揚を向上させます"
-            >
-              <Wind size={13} style={{ color: 'var(--color-signal-teal)' }} />
-              <span>読点補正</span>
-            </button>
-
-            <button
-              type="button"
-              className="btn-secondary"
-              style={{ fontSize: '12px', padding: '4px 10px', display: 'flex', alignItems: 'center', gap: '4px' }}
-              onClick={(e) => (e.shiftKey ? handleRemovePeriods() : handleAddPeriods())}
-              title="文末に句点（。）を一括付与（Shift+クリックで末尾の句点を一括除去）"
-            >
-              <span>。句点</span>
-            </button>
-
-            <button
-              type="button"
-              className="btn-secondary"
-              style={{ fontSize: '12px', padding: '4px 10px', display: 'flex', alignItems: 'center', gap: '4px' }}
-              onClick={(e) => (e.shiftKey ? handleWrapQuotes() : handleStripQuotes())}
-              title="セリフ外側の括弧（「」『』等）を一括除去してTTSに最適化（Shift+クリックでかぎ括弧を付与）"
-            >
-              <Quote size={13} style={{ color: 'var(--color-signal-teal)' }} />
-              <span>「」括弧</span>
-            </button>
-
-            <button
-              type="button"
-              className="btn-secondary"
-              style={{ fontSize: '12px', padding: '4px 10px', display: 'flex', alignItems: 'center', gap: '4px' }}
-              onClick={(e) => handleCleanRuby(e.shiftKey ? 'keep_reading' : 'keep_kanji')}
-              title="台本のルビ記法（《》や（）等）をクリーンアップ（通常クリック: ルビを除去して漢字を残す / Shift+クリック: 漢字をルビ(読み仮名)に置換）"
-            >
-              <BookOpen size={13} style={{ color: 'var(--color-signal-teal)' }} />
-              <span>ルビ整形</span>
-            </button>
-
-            <button
-              type="button"
-              className="btn-secondary"
-              style={{ fontSize: '12px', padding: '4px 10px', display: 'flex', alignItems: 'center', gap: '4px' }}
-              onClick={() => setShowGotoLineModal(true)}
-              title="指定した行番号へジャンプ (Ctrl+G)"
-            >
-              <Hash size={13} style={{ color: 'var(--color-acid-lime)' }} />
-              <span>行ジャンプ</span>
-            </button>
-
-            <button
-              type="button"
-              className="btn-secondary"
-              style={{ fontSize: '12px', padding: '4px 10px', display: 'flex', alignItems: 'center', gap: '4px' }}
-              onClick={() => setShowSpeakerSwapModal(true)}
-              title="台本内の特定の話者を別のキャラクターへ一括置換 (配役変更)"
-            >
-              <Users size={13} style={{ color: 'var(--color-signal-teal)' }} />
-              <span>話者置換</span>
-            </button>
-
-            <button
-              type="button"
-              className="btn-secondary"
-              style={{ fontSize: '12px', padding: '4px 10px', display: 'flex', alignItems: 'center', gap: '4px' }}
-              onClick={() => setShowScriptAnalyticsModal(true)}
-              title="台本の配役比率・文字数・推定完成尺の詳細アナリティクスを表示"
-            >
-              <BarChart2 size={13} style={{ color: 'var(--color-acid-lime)' }} />
-              <span>台本分析</span>
-            </button>
-
-            <button
-              type="button"
-              className="btn-secondary"
-              style={{
-                fontSize: '12px',
-                padding: '4px 10px',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '4px',
-                borderColor: dictionary.some((d) => d.enabled) ? 'rgba(228, 242, 34, 0.4)' : undefined,
-              }}
-              onClick={() => setShowDictModal(true)}
-              title="固有名詞や略語の読み替え辞書を編集"
-            >
-              <BookOpen size={13} style={{ color: dictionary.some((d) => d.enabled) ? 'var(--color-acid-lime)' : undefined }} />
-              <span>単語辞書 ({dictionary.filter((d) => d.enabled).length})</span>
-            </button>
-
-            <button
-              type="button"
-              className="btn-secondary"
-              style={{ fontSize: '12px', padding: '4px 10px', display: 'flex', alignItems: 'center', gap: '4px' }}
-              onClick={handleSaveProject}
-              title="現在のセグメントと設定をプロジェクトファイル (.irodori) として保存"
-            >
-              <Save size={13} />
-              <span>プロジェクト保存</span>
-            </button>
-
-            <button
-              type="button"
-              className="btn-secondary"
-              style={{ fontSize: '12px', padding: '4px 10px', display: 'flex', alignItems: 'center', gap: '4px' }}
-              onClick={handleLoadProject}
-              title="過去に保存したプロジェクトファイル (.irodori) を復元"
-            >
-              <FolderOpen size={13} />
-              <span>開く</span>
-            </button>
-
-            {segments.some((s) => s.outputPath) && (
+            {/* 📁 ファイル・入出力ドロップダウン */}
+            <div style={{ position: 'relative' }}>
               <button
                 type="button"
                 className="btn-secondary"
                 style={{
-                  fontSize: '12px',
-                  padding: '4px 10px',
+                  fontSize: '11.5px',
+                  padding: '3px 8px',
                   display: 'flex',
                   alignItems: 'center',
                   gap: '4px',
-                  borderColor: 'var(--color-signal-teal)',
-                  color: 'var(--color-signal-teal)',
+                  borderColor: openToolbarMenu === 'fileExport' ? 'var(--color-signal-teal)' : undefined,
+                  color: openToolbarMenu === 'fileExport' ? 'var(--color-signal-teal)' : undefined,
+                  background: openToolbarMenu === 'fileExport' ? 'rgba(0, 245, 212, 0.1)' : undefined,
                 }}
-                onClick={handleExportSrt}
-                title="動画編集ソフト用 字幕ファイル (.srt) を生成して保存"
+                onClick={() => setOpenToolbarMenu(openToolbarMenu === 'fileExport' ? null : 'fileExport')}
+                title="台本の読込・貼付、プロジェクト保存、WAV/SRT一括出力、コピー"
               >
-                <Download size={13} />
-                <span>SRT字幕出力</span>
+                <Folder size={12} />
+                <span>ファイル・出力</span>
+                <ChevronDown size={11} style={{ opacity: 0.7 }} />
               </button>
-            )}
-            {segments.some((s) => s.outputPath) && (
+
+              {openToolbarMenu === 'fileExport' && (
+                <div
+                  style={{
+                    position: 'absolute',
+                    top: 'calc(100% + 4px)',
+                    right: 0,
+                    zIndex: 60,
+                    minWidth: '220px',
+                    background: 'var(--color-obsidian)',
+                    border: '1px solid var(--color-graphite)',
+                    borderRadius: 'var(--radius-inputs)',
+                    boxShadow: '0 8px 24px rgba(0,0,0,0.5)',
+                    padding: '4px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '2px',
+                  }}
+                >
+                  <button
+                    type="button"
+                    className="menu-item-btn"
+                    onClick={() => { setOpenToolbarMenu(null); handleImportTextFile(); }}
+                    title="テキスト・CSV・TSVファイルから台本を読込"
+                  >
+                    <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <FileText size={12} />
+                      <span>台本ファイルを読込 (.txt/.csv)</span>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="menu-item-btn"
+                    onClick={() => { setOpenToolbarMenu(null); handlePasteScriptFromClipboard(); }}
+                    title="クリップボードから台本を展開"
+                  >
+                    <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <ClipboardPaste size={12} style={{ color: 'var(--color-signal-teal)' }} />
+                      <span>クリップボードから展開</span>
+                    </span>
+                  </button>
+                  <div style={{ height: '1px', background: 'rgba(255,255,255,0.06)', margin: '2px 0' }} />
+                  <button
+                    type="button"
+                    className="menu-item-btn"
+                    onClick={() => { setOpenToolbarMenu(null); handleSaveProject(); }}
+                    title="プロジェクト (.irodori) として保存"
+                  >
+                    <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <Save size={12} />
+                      <span>プロジェクト保存 (.irodori)</span>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="menu-item-btn"
+                    onClick={() => { setOpenToolbarMenu(null); handleLoadProject(); }}
+                    title="プロジェクト (.irodori) を開く"
+                  >
+                    <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <FolderOpen size={12} />
+                      <span>プロジェクトを開く</span>
+                    </span>
+                  </button>
+                  <div style={{ height: '1px', background: 'rgba(255,255,255,0.06)', margin: '2px 0' }} />
+                  <button
+                    type="button"
+                    className="menu-item-btn"
+                    onClick={() => { setOpenToolbarMenu(null); handleCopyScriptText(false); }}
+                    title="台本テキストをコピー"
+                  >
+                    <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <Copy size={12} />
+                      <span>台本テキストをコピー</span>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="menu-item-btn"
+                    onClick={() => { setOpenToolbarMenu(null); handleCopyScriptText(true); }}
+                    title="話者名付きで台本をコピー"
+                  >
+                    <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <Copy size={12} style={{ color: 'var(--color-signal-teal)' }} />
+                      <span>話者名付きでコピー</span>
+                    </span>
+                  </button>
+                  {segments.some((s) => s.outputPath) && (
+                    <>
+                      <div style={{ height: '1px', background: 'rgba(255,255,255,0.06)', margin: '2px 0' }} />
+                      <button
+                        type="button"
+                        className="menu-item-btn"
+                        onClick={() => { setOpenToolbarMenu(null); handleBatchExportWavs(); }}
+                        style={{ color: 'var(--color-acid-lime)' }}
+                        title="連番WAVファイルとして一括保存"
+                      >
+                        <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                          <FolderDown size={12} />
+                          <span>連番WAV一括出力 (001_〜)</span>
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        className="menu-item-btn"
+                        onClick={() => { setOpenToolbarMenu(null); handleExportSrt(); }}
+                        style={{ color: 'var(--color-signal-teal)' }}
+                        title="SRT字幕ファイルを生成して保存"
+                      >
+                        <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                          <Download size={12} />
+                          <span>SRT字幕ファイル出力</span>
+                        </span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* ⋯ その他のツール ドロップダウン */}
+            <div style={{ position: 'relative' }}>
               <button
                 type="button"
                 className="btn-secondary"
                 style={{
-                  fontSize: '12px',
-                  padding: '4px 10px',
-                  borderColor: 'rgba(228, 242, 34, 0.3)',
-                  color: 'var(--color-acid-lime)',
+                  fontSize: '11.5px',
+                  padding: '3px 8px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                  borderColor: openToolbarMenu === 'more' ? 'var(--color-signal-teal)' : undefined,
+                  color: openToolbarMenu === 'more' ? 'var(--color-signal-teal)' : undefined,
+                  background: openToolbarMenu === 'more' ? 'rgba(0, 245, 212, 0.1)' : undefined,
                 }}
-                onClick={handleBatchExportWavs}
-                title="生成済み全セグメントを連番ファイル（001_〜.wav）として指定フォルダに一括保存"
+                onClick={() => setOpenToolbarMenu(openToolbarMenu === 'more' ? null : 'more')}
+                title="行ジャンプ、話者置換、台本分析、辞書、絵文字、クリア"
               >
-                <FolderDown size={13} />
-                <span>連番WAV出力</span>
+                <MoreHorizontal size={13} />
+                <span>ツール</span>
+                <ChevronDown size={11} style={{ opacity: 0.7 }} />
               </button>
-            )}
-            <button
-              type="button"
-              className="btn-secondary"
-              style={{ fontSize: '12px', padding: '4px 10px' }}
-              onClick={() => setShowEmoji(!showEmoji)}
-            >
-              {showEmoji ? '絵文字非表示' : '絵文字パレット'}
-            </button>
-            <button
-              type="button"
-              className="btn-secondary"
-              style={{ fontSize: '12px', padding: '4px 10px' }}
-              onClick={() => handleAddSegment('')}
-            >
-              <Plus size={13} />
-              <span>追加</span>
-            </button>
-            <button
-              type="button"
-              className="btn-secondary"
-              style={{ fontSize: '12px', padding: '4px 10px', color: 'var(--color-ash)' }}
-              onClick={handleClearAllSegments}
-              title="台本を初期化（全セグメントをクリア）"
-            >
-              <Trash2 size={13} />
-              <span>クリア</span>
-            </button>
+
+              {openToolbarMenu === 'more' && (
+                <div
+                  style={{
+                    position: 'absolute',
+                    top: 'calc(100% + 4px)',
+                    right: 0,
+                    zIndex: 60,
+                    minWidth: '200px',
+                    background: 'var(--color-obsidian)',
+                    border: '1px solid var(--color-graphite)',
+                    borderRadius: 'var(--radius-inputs)',
+                    boxShadow: '0 8px 24px rgba(0,0,0,0.5)',
+                    padding: '4px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '2px',
+                  }}
+                >
+                  <button
+                    type="button"
+                    className="menu-item-btn"
+                    onClick={() => { setOpenToolbarMenu(null); setShowGotoLineModal(true); }}
+                    title="指定した行番号へジャンプ"
+                  >
+                    <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <Hash size={12} style={{ color: 'var(--color-acid-lime)' }} />
+                      <span>指定行ジャンプ</span>
+                    </span>
+                    <span style={{ fontSize: '10px', color: 'var(--color-ash)', fontFamily: 'var(--font-mono)' }}>Ctrl+G</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="menu-item-btn"
+                    onClick={() => { setOpenToolbarMenu(null); setShowSpeakerSwapModal(true); }}
+                    title="話者を別キャラクターへ一括置換"
+                  >
+                    <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <Users size={12} style={{ color: 'var(--color-signal-teal)' }} />
+                      <span>話者一括置換 (配役変更)</span>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="menu-item-btn"
+                    onClick={() => { setOpenToolbarMenu(null); setShowScriptAnalyticsModal(true); }}
+                    title="台本の配役比率・文字数・推定尺の詳細アナリティクス"
+                  >
+                    <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <BarChart2 size={12} style={{ color: 'var(--color-acid-lime)' }} />
+                      <span>台本アナリティクス</span>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="menu-item-btn"
+                    onClick={() => { setOpenToolbarMenu(null); setShowDictModal(true); }}
+                    title="固有名詞や略語の読み替え辞書"
+                  >
+                    <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <BookOpen size={12} style={{ color: dictionary.some((d) => d.enabled) ? 'var(--color-acid-lime)' : undefined }} />
+                      <span>単語辞書 ({dictionary.filter((d) => d.enabled).length})</span>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="menu-item-btn"
+                    onClick={() => { setOpenToolbarMenu(null); setShowEmoji(!showEmoji); }}
+                    title="感情表現絵文字パレットの表示/非表示"
+                  >
+                    <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <span>😀</span>
+                      <span>絵文字パレット {showEmoji ? '非表示' : '表示'}</span>
+                    </span>
+                  </button>
+                  <div style={{ height: '1px', background: 'rgba(255,255,255,0.06)', margin: '2px 0' }} />
+                  <button
+                    type="button"
+                    className="menu-item-btn"
+                    onClick={() => { setOpenToolbarMenu(null); handleClearAllSegments(); }}
+                    style={{ color: 'var(--color-coral-red)' }}
+                    title="台本を初期化（全セグメントをクリア）"
+                  >
+                    <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <Trash2 size={12} />
+                      <span>台本を全クリア</span>
+                    </span>
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         </div>
 
