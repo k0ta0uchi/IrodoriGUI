@@ -33,6 +33,13 @@ import { GenerationParams, ServerStatus } from '../types';
 import { invoke } from '@tauri-apps/api/core';
 import { openFileDialog, saveFileDialog } from '../utils/dialog';
 import { exportSettingsToJson, importSettingsFromJson } from '../utils/settingsBackup';
+import {
+  DEFAULT_GENERATION_PARAMS,
+  isParamModified,
+  getModifiedParamKeys,
+  resetSingleParam,
+  formatDefaultValue,
+} from '../utils/paramsDiff';
 
 interface SettingsViewProps {
   params: GenerationParams;
@@ -42,47 +49,7 @@ interface SettingsViewProps {
   onOpenIntegrationGuide?: () => void;
 }
 
-const DEFAULT_SETTINGS_PARAMS: GenerationParams = {
-  checkpoint: 'Irodori-TTS-v4.1-Small-int8-convrot.safetensors',
-  model_device: 'cuda',
-  model_precision: 'int8-convrot',
-  codec_device: 'cuda',
-  codec_precision: 'bf16',
-  text: '',
-  num_candidates: 1,
-  num_steps: 20,
-  cfg_scale_text: 3.0,
-  cfg_scale_caption: 3.5,
-  cfg_scale_speaker: 5.0,
-  cfg_guidance_mode: 'independent',
-  cfg_min_t: 0.5,
-  cfg_max_t: 1.0,
-  t_schedule_mode: 'linear',
-  sway_coeff: -1.0,
-  duration_scale: 1.0,
-  seconds: 0,
-  max_ref_seconds: 30.0,
-  ref_normalize_db: -16.0,
-  ref_ensure_max: true,
-  trim_tail: true,
-  tail_window_size: 20,
-  tail_std_threshold: 0.05,
-  tail_mean_threshold: 0.1,
-  decode_mode: 'sequential',
-  context_kv_cache: true,
-  max_text_len: 256,
-  max_caption_len: 512,
-  debug_logs: false,
-  preload_model_on_startup: true,
-  compile_model: false,
-  compile_dynamic: false,
-  tea_cache_strength: 0.7,
-  tea_cache_cosine_threshold: 0.0,
-  tea_cache_warmup_steps: 2,
-  tea_cache_max_skip_ratio: 0.5,
-  pad_start_ms: 50,
-  pad_end_ms: 150,
-};
+const DEFAULT_SETTINGS_PARAMS = DEFAULT_GENERATION_PARAMS;
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   params,
@@ -98,6 +65,38 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     return localStorage.getItem('irodori_gui_output_dir') || '';
   });
   const [mcpCopied, setMcpCopied] = useState<string | null>(null);
+
+  // Parameter modification tracking and quick resets
+  const modifiedParamKeys = getModifiedParamKeys(params);
+
+  const renderParamResetBadge = (key: keyof GenerationParams) => {
+    if (!isParamModified(key, params)) return null;
+    const defVal = formatDefaultValue(key);
+    return (
+      <button
+        type="button"
+        className="btn-ghost"
+        onClick={() => setParams((prev) => resetSingleParam(prev, key))}
+        title={`初期値 (${defVal}) に戻す`}
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: '3px',
+          fontSize: '10px',
+          padding: '1px 6px',
+          borderRadius: '4px',
+          background: 'rgba(0, 245, 212, 0.12)',
+          color: 'var(--color-signal-teal)',
+          border: '1px solid rgba(0, 245, 212, 0.3)',
+          cursor: 'pointer',
+          marginLeft: '6px',
+        }}
+      >
+        <RotateCcw size={9} />
+        <span>初期値: {defVal}</span>
+      </button>
+    );
+  };
 
   const handleCopyMcpConfig = (clientType: 'claude' | 'cursor' | 'antigravity') => {
     // Determine path to mcp_server.py
@@ -368,6 +367,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <span>初期値</span>
           </button>
           <span className="badge badge-green">✓ 自動保存</span>
+          {modifiedParamKeys.length > 0 && (
+            <span
+              style={{
+                fontSize: '11px',
+                padding: '3px 8px',
+                borderRadius: '4px',
+                background: 'rgba(0, 245, 212, 0.12)',
+                color: 'var(--color-signal-teal)',
+                border: '1px solid rgba(0, 245, 212, 0.25)',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '4px',
+              }}
+              title={`デフォルト設定から変更されているパラメータ数: ${modifiedParamKeys.length}件`}
+            >
+              <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: 'var(--color-signal-teal)' }} />
+              <span>{modifiedParamKeys.length} 項目変更中</span>
+            </span>
+          )}
         </div>
       </div>
 
@@ -839,11 +857,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         {/* 話速 (Duration Scale) */}
         <div style={{ background: 'var(--color-obsidian)', padding: '12px 14px', borderRadius: 'var(--radius-inputs)', border: '1px solid var(--color-graphite)' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
-            <div className="input-label" style={{ margin: 0, fontSize: '12px', color: 'var(--color-paper)' }}>
-              話速倍率 (Speed / Duration Scale):{' '}
-              <span style={{ color: 'var(--color-acid-lime)', fontWeight: 600 }}>
+            <div className="input-label" style={{ margin: 0, fontSize: '12px', color: 'var(--color-paper)', display: 'flex', alignItems: 'center' }}>
+              <span>話速倍率 (Speed / Duration Scale): </span>
+              <span style={{ color: 'var(--color-acid-lime)', fontWeight: 600, marginLeft: '4px' }}>
                 {Number(params.duration_scale ?? 1.0).toFixed(2)}x
               </span>
+              {renderParamResetBadge('duration_scale')}
             </div>
             <div style={{ display: 'flex', gap: '4px' }}>
               <button
@@ -902,8 +921,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
           <div className="grid-2">
             <div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', color: 'var(--color-mist)', marginBottom: '3px' }}>
-                <span>文頭余白 (Start Margin):</span>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '11px', color: 'var(--color-mist)', marginBottom: '3px' }}>
+                <div style={{ display: 'flex', alignItems: 'center' }}>
+                  <span>文頭余白 (Start Margin):</span>
+                  {renderParamResetBadge('pad_start_ms')}
+                </div>
                 <span style={{ color: 'var(--color-acid-lime)', fontWeight: 600 }}>{params.pad_start_ms ?? 50} ms</span>
               </div>
               <input
@@ -918,8 +940,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
 
             <div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', color: 'var(--color-mist)', marginBottom: '3px' }}>
-                <span>文末余白 (End Margin):</span>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '11px', color: 'var(--color-mist)', marginBottom: '3px' }}>
+                <div style={{ display: 'flex', alignItems: 'center' }}>
+                  <span>文末余白 (End Margin):</span>
+                  {renderParamResetBadge('pad_end_ms')}
+                </div>
                 <span style={{ color: 'var(--color-acid-lime)', fontWeight: 600 }}>{params.pad_end_ms ?? 150} ms</span>
               </div>
               <input
@@ -940,11 +965,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           {/* 話者類似度 (Speaker CFG) */}
           <div style={{ background: 'var(--color-obsidian)', padding: '12px 14px', borderRadius: 'var(--radius-inputs)', border: '1px solid var(--color-graphite)' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '2px' }}>
-              <div className="input-label" style={{ margin: 0, fontSize: '12px' }}>
-                話者類似度 (Speaker CFG):{' '}
-                <span style={{ color: 'var(--color-signal-teal)', fontWeight: 600 }}>
+              <div className="input-label" style={{ margin: 0, fontSize: '12px', display: 'flex', alignItems: 'center' }}>
+                <span>話者類似度 (Speaker CFG): </span>
+                <span style={{ color: 'var(--color-signal-teal)', fontWeight: 600, marginLeft: '4px' }}>
                   {params.cfg_scale_speaker ?? 5.0}
                 </span>
+                {renderParamResetBadge('cfg_scale_speaker')}
               </div>
             </div>
             <div style={{ fontSize: '11px', color: 'var(--color-fog)', marginBottom: '6px' }}>
@@ -964,11 +990,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           {/* 滑舌・発音の強さ (Text CFG) */}
           <div style={{ background: 'var(--color-obsidian)', padding: '12px 14px', borderRadius: 'var(--radius-inputs)', border: '1px solid var(--color-graphite)' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '2px' }}>
-              <div className="input-label" style={{ margin: 0, fontSize: '12px' }}>
-                滑舌・発音追従度 (Text CFG):{' '}
-                <span style={{ color: 'var(--color-acid-lime)', fontWeight: 600 }}>
+              <div className="input-label" style={{ margin: 0, fontSize: '12px', display: 'flex', alignItems: 'center' }}>
+                <span>滑舌・発音追従度 (Text CFG): </span>
+                <span style={{ color: 'var(--color-acid-lime)', fontWeight: 600, marginLeft: '4px' }}>
                   {params.cfg_scale_text ?? 3.0}
                 </span>
+                {renderParamResetBadge('cfg_scale_text')}
               </div>
             </div>
             <div style={{ fontSize: '11px', color: 'var(--color-fog)', marginBottom: '6px' }}>
@@ -991,11 +1018,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           {/* 演技指示追従度 (Caption CFG) */}
           <div style={{ background: 'var(--color-obsidian)', padding: '12px 14px', borderRadius: 'var(--radius-inputs)', border: '1px solid var(--color-graphite)' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '2px' }}>
-              <div className="input-label" style={{ margin: 0, fontSize: '12px' }}>
-                演技プロンプト追従度 (Caption CFG):{' '}
-                <span style={{ color: 'var(--color-lavender)', fontWeight: 600 }}>
+              <div className="input-label" style={{ margin: 0, fontSize: '12px', display: 'flex', alignItems: 'center' }}>
+                <span>演技プロンプト追従度 (Caption CFG): </span>
+                <span style={{ color: 'var(--color-lavender)', fontWeight: 600, marginLeft: '4px' }}>
                   {params.cfg_scale_caption ?? 3.5}
                 </span>
+                {renderParamResetBadge('cfg_scale_caption')}
               </div>
             </div>
             <div style={{ fontSize: '11px', color: 'var(--color-fog)', marginBottom: '6px' }}>
@@ -1015,11 +1043,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           {/* 推論ステップ数 */}
           <div style={{ background: 'var(--color-obsidian)', padding: '12px 14px', borderRadius: 'var(--radius-inputs)', border: '1px solid var(--color-graphite)' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '2px' }}>
-              <div className="input-label" style={{ margin: 0, fontSize: '12px' }}>
-                推論ステップ数 (Sampling Steps):{' '}
-                <span style={{ color: 'var(--color-acid-lime)', fontWeight: 600 }}>
+              <div className="input-label" style={{ margin: 0, fontSize: '12px', display: 'flex', alignItems: 'center' }}>
+                <span>推論ステップ数 (Sampling Steps): </span>
+                <span style={{ color: 'var(--color-acid-lime)', fontWeight: 600, marginLeft: '4px' }}>
                   {params.num_steps}
                 </span>
+                {renderParamResetBadge('num_steps')}
               </div>
               <span style={{ fontSize: '10.5px', color: 'var(--color-fog)' }}>
                 {params.num_steps <= 15 ? '⚡ 超高速' : params.num_steps <= 25 ? '🚀 バランス' : '💎 高品質'}
@@ -1353,7 +1382,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     </span>
                   </div>
                   <div>
-                    <div className="input-label" style={{ fontSize: '11px' }}>音量正規化目標 (ref_normalize_db)</div>
+                    <div className="input-label" style={{ fontSize: '11px', display: 'flex', alignItems: 'center' }}>
+                      <span>音量正規化目標 (ref_normalize_db)</span>
+                      {renderParamResetBadge('ref_normalize_db')}
+                    </div>
                     <input
                       type="number"
                       className="styled-input"
@@ -1371,39 +1403,54 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               {/* 末尾無音トリミング (Tail Trimming) */}
               <div style={{ background: 'var(--color-obsidian)', padding: '12px', borderRadius: 'var(--radius-inputs)', border: '1px solid var(--color-graphite)' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
-                  <div style={{ fontSize: '12px', fontWeight: 590, color: 'var(--color-paper)' }}>
+                  <span style={{ fontSize: '12px', fontWeight: 590, color: 'var(--color-paper)' }}>
                     末尾無音トリミング (Tail Trimming)
-                  </div>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '11.5px', color: 'var(--color-acid-lime)', cursor: 'pointer' }}>
+                  </span>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '11px', cursor: 'pointer' }}>
                     <input
                       type="checkbox"
-                      checked={params.trim_tail !== false}
+                      checked={params.trim_tail ?? true}
                       onChange={(e) => handleChange('trim_tail', e.target.checked)}
                     />
-                    有効
+                    <span>有効化</span>
                   </label>
                 </div>
-                <div style={{ fontSize: '10.5px', color: 'var(--color-fog)', marginBottom: '8px' }}>
-                  発話終了後の無音・フラットな末尾領域をヒューリスティックに自動除去します。
+                <div style={{ fontSize: '11px', color: 'var(--color-fog)', marginBottom: '8px' }}>
+                  音声末尾の無音・ブレスノイズ区間を自動検出しカットします。
                 </div>
-                <div className="grid-2">
+
+                <div className="grid-3">
                   <div>
-                    <div className="input-label" style={{ fontSize: '10.5px' }}>Window Size</div>
+                    <div className="input-label" style={{ fontSize: '10px' }}>窓サイズ (Window)</div>
                     <input
                       type="number"
                       className="styled-input"
+                      step={5}
+                      min={5}
                       value={params.tail_window_size ?? 20}
                       onChange={(e) => handleChange('tail_window_size', parseInt(e.target.value))}
                     />
                   </div>
                   <div>
-                    <div className="input-label" style={{ fontSize: '10.5px' }}>Std Threshold</div>
+                    <div className="input-label" style={{ fontSize: '10px' }}>標準偏差閾値</div>
                     <input
                       type="number"
                       className="styled-input"
                       step={0.01}
+                      min={0.01}
                       value={params.tail_std_threshold ?? 0.05}
                       onChange={(e) => handleChange('tail_std_threshold', parseFloat(e.target.value))}
+                    />
+                  </div>
+                  <div>
+                    <div className="input-label" style={{ fontSize: '10px' }}>平均振幅閾値</div>
+                    <input
+                      type="number"
+                      className="styled-input"
+                      step={0.01}
+                      min={0.01}
+                      value={params.tail_mean_threshold ?? 0.1}
+                      onChange={(e) => handleChange('tail_mean_threshold', parseFloat(e.target.value))}
                     />
                   </div>
                 </div>
@@ -1424,7 +1471,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </select>
               </div>
               <div>
-                <div className="input-label" style={{ fontSize: '11px' }}>Sway サンプリング係数 (sway_coeff)</div>
+                <div className="input-label" style={{ fontSize: '11px', display: 'flex', alignItems: 'center' }}>
+                  <span>Sway サンプリング係数 (sway_coeff)</span>
+                  {renderParamResetBadge('sway_coeff')}
+                </div>
                 <input
                   type="number"
                   className="styled-input"
@@ -1438,11 +1488,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             {/* F. TeaCache 高速化設定 */}
             <div style={{ background: 'var(--color-obsidian)', padding: '12px', borderRadius: 'var(--radius-inputs)', border: '1px solid var(--color-graphite)' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <div className="input-label" style={{ margin: 0, fontSize: '12px', color: 'var(--color-paper)' }}>
-                  TeaCache スキップ強度:{' '}
-                  <span style={{ color: 'var(--color-acid-lime)', fontWeight: 590 }}>
+                <div className="input-label" style={{ margin: 0, fontSize: '12px', color: 'var(--color-paper)', display: 'flex', alignItems: 'center' }}>
+                  <span>TeaCache スキップ強度: </span>
+                  <span style={{ color: 'var(--color-acid-lime)', fontWeight: 590, marginLeft: '4px' }}>
                     {params.tea_cache_strength ?? 0}
                   </span>
+                  {renderParamResetBadge('tea_cache_strength')}
                 </div>
                 <span style={{ fontSize: '11px', color: (params.tea_cache_strength ?? 0) > 0 ? 'var(--color-acid-lime)' : 'var(--color-fog)' }}>
                   {(params.tea_cache_strength ?? 0) > 0 ? '⚡ 約 1.3〜1.6倍 高速化中' : 'OFF'}

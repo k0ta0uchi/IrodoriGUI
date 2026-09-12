@@ -36,6 +36,8 @@ import {
   Hash,
   Combine,
   Quote,
+  Filter,
+  AlertTriangle,
 } from 'lucide-react';
 import { EmojiPalette } from '../components/EmojiPalette';
 import { DropZone } from '../components/DropZone';
@@ -70,6 +72,11 @@ import { addPeriodsToSegments, removePeriodsFromSegments } from '../utils/period
 import { swapSpeakerInSegments } from '../utils/speakerSwap';
 import { mergeAdjacentSegments } from '../utils/segmentMerge';
 import { stripQuotesFromSegments, wrapQuotesOnSegments } from '../utils/quoteNormalizer';
+import {
+  isSegmentOverlength,
+  countOverlengthSegments,
+  OVERLENGTH_WARNING_THRESHOLD,
+} from '../utils/overlengthFilter';
 
 const STORAGE_KEY_PROMPT_HISTORY = 'irodori_prompt_history';
 
@@ -196,6 +203,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
   // Go to Line Modal State
   const [showGotoLineModal, setShowGotoLineModal] = useState<boolean>(false);
   const [showSpeakerSwapModal, setShowSpeakerSwapModal] = useState<boolean>(false);
+  const [filterOverlengthOnly, setFilterOverlengthOnly] = useState<boolean>(false);
 
   // Keyboard shortcut listener for Undo/Redo and Go to line
   useEffect(() => {
@@ -619,6 +627,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
   };
 
   const hasOverlengthSegments = segments.some((s) => s.text.length > 256);
+  const overlengthWarningCount = countOverlengthSegments(segments, OVERLENGTH_WARNING_THRESHOLD);
 
   const handleAutoSplitOverlength = () => {
     const { updatedSegments, splitCount } = autoSplitOverlengthSegments(segments, 250);
@@ -2027,6 +2036,33 @@ export const TTSView: React.FC<TTSViewProps> = ({
               <span>検索・置換</span>
             </button>
 
+            {overlengthWarningCount > 0 && (
+              <button
+                type="button"
+                className="btn-secondary"
+                style={{
+                  fontSize: '12px',
+                  padding: '4px 10px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                  borderColor: filterOverlengthOnly ? 'var(--color-acid-lime)' : '#f59e0b',
+                  color: filterOverlengthOnly ? 'var(--color-void)' : '#f59e0b',
+                  background: filterOverlengthOnly ? 'var(--color-acid-lime)' : 'rgba(245, 158, 11, 0.12)',
+                  fontWeight: filterOverlengthOnly ? 600 : 500,
+                }}
+                onClick={() => setFilterOverlengthOnly((prev) => !prev)}
+                title={
+                  filterOverlengthOnly
+                    ? '長文フィルターを解除して全セグメントを表示'
+                    : `200文字以上の長文セグメント (${overlengthWarningCount}件) を絞り込み表示`
+                }
+              >
+                <Filter size={13} />
+                <span>{filterOverlengthOnly ? `長文表示中 (${overlengthWarningCount})` : `長文絞込 (${overlengthWarningCount})`}</span>
+              </button>
+            )}
+
             {hasOverlengthSegments && (
               <button
                 type="button"
@@ -2341,7 +2377,58 @@ export const TTSView: React.FC<TTSViewProps> = ({
 
         {/* Segment Cards List */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginTop: '10px' }}>
+          {filterOverlengthOnly && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                padding: '8px 14px',
+                background: 'rgba(245, 158, 11, 0.1)',
+                border: '1px solid rgba(245, 158, 11, 0.3)',
+                borderRadius: 'var(--radius-inputs)',
+                color: '#f59e0b',
+                fontSize: '12px',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <AlertTriangle size={14} />
+                <span>
+                  長文フィルター適用中: 200文字以上のセグメントのみを表示しています（全 {segments.length} 行中 {overlengthWarningCount} 行）
+                </span>
+              </div>
+              <button
+                type="button"
+                className="btn-ghost"
+                style={{ fontSize: '11.5px', color: 'var(--color-paper)', textDecoration: 'underline', cursor: 'pointer' }}
+                onClick={() => setFilterOverlengthOnly(false)}
+              >
+                すべての行を表示
+              </button>
+            </div>
+          )}
+
+          {filterOverlengthOnly && overlengthWarningCount === 0 && (
+            <div
+              style={{
+                textAlign: 'center',
+                padding: '32px 16px',
+                background: 'var(--color-obsidian)',
+                border: '1px dashed var(--color-graphite)',
+                borderRadius: 'var(--radius-inputs)',
+                color: 'var(--color-fog)',
+                fontSize: '13px',
+              }}
+            >
+              🎉 200文字以上の長文セグメントはありません。すべてのセリフが安全な長さに収まっています。
+            </div>
+          )}
+
           {segments.map((seg, idx) => {
+            if (filterOverlengthOnly && !isSegmentOverlength(seg, OVERLENGTH_WARNING_THRESHOLD)) {
+              return null;
+            }
+
             const isCurrentPlaying = currentPlayingSegmentId === seg.id;
             const isSequencePlayingThis = isPlayingSequence && sequenceIndex === idx;
             const isAnyPlaying = isCurrentPlaying || isSequencePlayingThis;

@@ -36,6 +36,7 @@
 | [26_cycle18_goto_line_and_period_normalizer.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/26_cycle18_goto_line_and_period_normalizer.md) | **サイクル18 指定行ジャンプ (Ctrl+G) & 文末句点（。）一括付与・除去仕様** | 行ジャンプモーダル(Ctrl+G)、文末句点スマート付与・除去(Shift+クリック) |
 | [27_cycle19_speaker_swap_and_segment_merge.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/27_cycle19_speaker_swap_and_segment_merge.md) | **サイクル19 話者一括置換 (配役変更) & セグメント結合 (マージ)仕様** | 話者一括置換モーダル、下の行とのテキスト結合マージ(Combine) |
 | [28_cycle20_quote_normalizer_and_segment_volume.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/28_cycle20_quote_normalizer_and_segment_volume.md) | **サイクル20 セリフ括弧（「」）一括整形 & セグメント音量微調整倍率仕様** | かぎ括弧一括除去・付与(「」括弧ボタン)、各セグメントの音量倍率(50%-150%)オーバーライド |
+| [29_cycle21_params_diff_and_overlength_filter.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/29_cycle21_params_diff_and_overlength_filter.md) | **サイクル21 設定変更差分ハイライト・個別リセット & 長文行フィルタートグル仕様** | 設定項目別初期値復元ボタン、変更中パラメータ数バッジ、200文字以上セグメントの絞り込み表示 |
 
 ---
 
