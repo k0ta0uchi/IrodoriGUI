@@ -22,6 +22,7 @@ import {
   X,
   Plus,
   Copy,
+  Users,
 } from 'lucide-react';
 import { GenerationRecord, Character } from '../types';
 import { invoke } from '@tauri-apps/api/core';
@@ -30,6 +31,7 @@ import { openFileDialog, saveFileDialog } from '../utils/dialog';
 import { WaveformPlayer } from '../components/WaveformPlayer';
 import { ABCompareModal } from '../components/ABCompareModal';
 import { AudioTrimModal } from '../components/AudioTrimModal';
+import { filterHistoryRecords } from '../utils/historyFilters';
 
 interface HistoryViewProps {
   history: GenerationRecord[];
@@ -38,6 +40,7 @@ interface HistoryViewProps {
   onClear: () => void;
   onRestore?: (record: GenerationRecord) => void;
   onAppendToScript?: (record: GenerationRecord) => void;
+  onAppendMultipleToScript?: (records: GenerationRecord[]) => void;
   characters?: Character[];
   setCharacters?: React.Dispatch<React.SetStateAction<Character[]>>;
 }
@@ -49,11 +52,13 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   onClear,
   onRestore,
   onAppendToScript,
+  onAppendMultipleToScript,
   characters = [],
   setCharacters,
 }) => {
   // Filters & View Modes
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [speakerFilter, setSpeakerFilter] = useState<string>('');
   const [activeFilter, setActiveFilter] = useState<'all' | 'favorite' | 'tts' | 'voicedesign'>('all');
   const [viewMode, setViewMode] = useState<'flat' | 'stacked'>('flat');
 
@@ -348,24 +353,14 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
 
   // Filter & Search Logic
   const filteredRecords = useMemo(() => {
-    return history.filter((record) => {
-      // 1. Text Search query
-      if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase();
-        const matchText = record.text.toLowerCase().includes(q);
-        const matchCap = (record.caption || '').toLowerCase().includes(q);
-        const matchId = record.id.toLowerCase().includes(q);
-        if (!matchText && !matchCap && !matchId) return false;
-      }
-
-      // 2. Filter Tab
-      if (activeFilter === 'favorite' && !record.is_favorite) return false;
-      if (activeFilter === 'tts' && record.mode !== 'tts') return false;
-      if (activeFilter === 'voicedesign' && record.mode !== 'voicedesign') return false;
-
-      return true;
-    });
-  }, [history, searchQuery, activeFilter]);
+    let result = filterHistoryRecords(history, searchQuery, speakerFilter, activeFilter === 'favorite');
+    if (activeFilter === 'tts') {
+      result = result.filter((r) => r.mode === 'tts');
+    } else if (activeFilter === 'voicedesign') {
+      result = result.filter((r) => r.mode === 'voicedesign');
+    }
+    return result;
+  }, [history, searchQuery, speakerFilter, activeFilter]);
 
   // Grouped takes by text for Stacked View
   const groupedTakes = useMemo(() => {
@@ -445,6 +440,26 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
               </button>
             )}
           </div>
+
+          {/* Speaker Filter Dropdown */}
+          {characters.length > 0 && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <select
+                className="styled-select"
+                value={speakerFilter}
+                onChange={(e) => setSpeakerFilter(e.target.value)}
+                style={{ fontSize: '12px', height: '34px', padding: '0 10px', minWidth: '130px' }}
+                title="特定の話者キャラクターのテイクのみに絞り込み"
+              >
+                <option value="">全話者</option>
+                {characters.map((c) => (
+                  <option key={c.id} value={String(c.speaker_id)}>
+                    {c.name} (ID: {c.speaker_id})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
           <button
             type="button"
@@ -618,6 +633,22 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
               >
                 <Layers size={13} />
                 <span>1本に結合</span>
+              </button>
+            )}
+
+            {onAppendMultipleToScript && (
+              <button
+                type="button"
+                className="btn-secondary"
+                style={{ fontSize: '11.5px', padding: '3px 10px', color: '#38bdf8', borderColor: 'rgba(56, 189, 248, 0.4)' }}
+                onClick={() => {
+                  const selectedRecords = history.filter((r) => selectedIds.has(r.id));
+                  onAppendMultipleToScript(selectedRecords);
+                }}
+                title="選択したセリフと話者設定を現在の台本末尾に一括追加します"
+              >
+                <Plus size={13} />
+                <span>台本に追加 ({selectedIds.size}件)</span>
               </button>
             )}
 

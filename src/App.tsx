@@ -402,7 +402,9 @@ export const App: React.FC = () => {
 
   // Text & Settings Restoration state from History
   const [ttsRestoreData, setTtsRestoreData] = useState<{ text: string; caption?: string } | null>(null);
-  const [ttsAppendData, setTtsAppendData] = useState<{ text: string; caption?: string; speakerId?: number } | null>(null);
+  const [ttsAppendData, setTtsAppendData] = useState<
+    { text: string; caption?: string; speakerId?: number } | { text: string; caption?: string; speakerId?: number }[] | null
+  >(null);
 
   const handleRestoreFromHistory = useCallback((record: GenerationRecord) => {
     try {
@@ -440,6 +442,30 @@ export const App: React.FC = () => {
     });
     setActiveTab('tts');
     addLog(`履歴から台本にセリフを追加しました: "${record.text.substring(0, 15)}..."`, 'success');
+  }, []);
+
+  const handleAppendMultipleToScript = useCallback((records: GenerationRecord[]) => {
+    if (!records || records.length === 0) return;
+    const items = records.map((record) => {
+      let speakerId: number | undefined;
+      try {
+        if (record.params_json) {
+          const parsed = JSON.parse(record.params_json);
+          if (parsed.speaker_id !== undefined) speakerId = Number(parsed.speaker_id);
+        }
+      } catch (e) {
+        console.warn('Failed to parse params_json for speaker_id:', e);
+      }
+      return {
+        text: record.text,
+        caption: record.caption || undefined,
+        speakerId,
+      };
+    });
+
+    setTtsAppendData(items);
+    setActiveTab('tts');
+    addLog(`履歴から台本に ${items.length} 件のセリフを一括追加しました`, 'success');
   }, []);
 
   return (
@@ -499,6 +525,7 @@ export const App: React.FC = () => {
               onClear={handleClearHistory}
               onRestore={handleRestoreFromHistory}
               onAppendToScript={handleAppendToScript}
+              onAppendMultipleToScript={handleAppendMultipleToScript}
               characters={characters}
               setCharacters={setCharacters}
             />

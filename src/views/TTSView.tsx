@@ -103,7 +103,7 @@ interface TTSViewProps {
   onClearRestoreData?: () => void;
   restoreText?: string | null;
   onClearRestoreText?: () => void;
-  appendData?: { text: string; caption?: string; speakerId?: number } | null;
+  appendData?: { text: string; caption?: string; speakerId?: number } | { text: string; caption?: string; speakerId?: number }[] | null;
   onClearAppendData?: () => void;
 }
 
@@ -251,19 +251,23 @@ export const TTSView: React.FC<TTSViewProps> = ({
   // Handle appendData from history (add to script end)
   useEffect(() => {
     if (appendData) {
-      const newId = 'seg_' + Date.now();
-      const newSegment: TextSegment = {
-        id: newId,
-        text: appendData.text,
-        caption: appendData.caption,
-        speakerId: appendData.speakerId,
+      const items = Array.isArray(appendData) ? appendData : [appendData];
+      const newSegments: TextSegment[] = items.map((item, idx) => ({
+        id: `seg_${Date.now()}_${idx}_${Math.random().toString(36).substring(2, 6)}`,
+        text: item.text,
+        caption: item.caption,
+        speakerId: item.speakerId,
         status: 'idle',
-      };
-      setSegments((prev) => [...prev, newSegment]);
-      setActiveSegmentId(newId);
-      if (appendData.caption) {
-        setCaption(appendData.caption);
-        setShowCaptionSection(true);
+      }));
+
+      setSegments((prev) => [...prev, ...newSegments]);
+      if (newSegments.length > 0) {
+        setActiveSegmentId(newSegments[newSegments.length - 1].id);
+        const lastWithCaption = [...newSegments].reverse().find((s) => s.caption);
+        if (lastWithCaption?.caption) {
+          setCaption(lastWithCaption.caption);
+          setShowCaptionSection(true);
+        }
       }
       if (onClearAppendData) onClearAppendData();
     }
