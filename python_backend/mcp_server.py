@@ -412,6 +412,46 @@ def tool_split_text(args: Dict[str, Any]) -> Dict[str, Any]:
     return {"segments": segments, "count": len(segments)}
 
 
+def tool_batch_direct_dialogue(args: Dict[str, Any]) -> Dict[str, Any]:
+    """Synthesizes multiple dialogue lines in batch, ideal for AI dialogue directing."""
+    segments = args.get("segments", [])
+    if not isinstance(segments, list) or len(segments) == 0:
+        return {"success": False, "error": "segments must be a non-empty list of dialogue segments"}
+
+    merge_output = bool(args.get("merge_output", False))
+    results = []
+    generated_paths = []
+
+    for idx, seg in enumerate(segments):
+        if not isinstance(seg, dict) or not seg.get("text"):
+            continue
+        res = tool_generate_speech(seg)
+        item = {
+            "index": idx,
+            "text": seg.get("text", ""),
+            "caption": seg.get("caption", ""),
+            "speaker_id": seg.get("speaker_id", 0),
+            "result": res,
+        }
+        results.append(item)
+        if res.get("success") and res.get("audio_path"):
+            generated_paths.append(res["audio_path"])
+
+    merged_info = None
+    if merge_output and len(generated_paths) > 1:
+        merged_res = tool_merge_audios({"file_paths": generated_paths})
+        if merged_res.get("success"):
+            merged_info = merged_res
+
+    return {
+        "success": True,
+        "total_segments": len(segments),
+        "generated_count": len(generated_paths),
+        "results": results,
+        "merged": merged_info,
+    }
+
+
 # ---------------------------------------------------------------------------
 # MCP Tool Registry
 # ---------------------------------------------------------------------------
@@ -639,6 +679,34 @@ TOOLS: List[Dict[str, Any]] = [
             },
             "required": ["text"]
         }
+    },
+    {
+        "name": "batch_direct_dialogue",
+        "description": "Synthesizes an entire scene or conversation script consisting of multiple segments with individual acting/emotion prompts and characters in a single call. Can optionally merge results into a single audio file.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "segments": {
+                    "type": "array",
+                    "description": "List of speech segments to synthesize",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "text": {"type": "string", "description": "Text to speak"},
+                            "caption": {"type": "string", "description": "Acting/emotion prompt for this line"},
+                            "speaker_id": {"type": "integer", "description": "Speaker ID"},
+                            "speed": {"type": "number", "description": "Speech speed (0.5 to 2.0)"}
+                        },
+                        "required": ["text"]
+                    }
+                },
+                "merge_output": {
+                    "type": "boolean",
+                    "description": "If true, combines all generated audios into one track in sequence"
+                }
+            },
+            "required": ["segments"]
+        }
     }
 ]
 
@@ -658,6 +726,7 @@ TOOL_DISPATCH = {
     "update_settings": tool_update_settings,
     "get_system_logs": tool_get_system_logs,
     "split_text": tool_split_text,
+    "batch_direct_dialogue": tool_batch_direct_dialogue,
 }
 
 

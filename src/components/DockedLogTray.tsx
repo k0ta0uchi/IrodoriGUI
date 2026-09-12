@@ -294,6 +294,30 @@ export const DockedLogTray: React.FC<DockedLogTrayProps> = ({ logs, onClearLogs 
           )}
         </div>
 
+        {/* Center: Latest 1 Line Ticker when collapsed */}
+        {!isExpanded && logs.length > 0 && (
+          <div
+            style={{
+              flex: 1,
+              margin: '0 16px',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+              fontSize: '11px',
+              fontFamily: 'var(--font-mono)',
+              color: 'var(--color-ash)',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '6px',
+            }}
+          >
+            <span style={{ color: 'var(--color-fog)', flexShrink: 0 }}>最新:</span>
+            <span style={{ color: 'var(--color-mist)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {logs[logs.length - 1].message.replace(/[\r\n]+/g, ' ')}
+            </span>
+          </div>
+        )}
+
         {/* Right: Shortcut hint & Toggle Chevron Handle */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
           <span style={{ fontSize: '10.5px', color: 'var(--color-ash)', fontFamily: 'var(--font-mono)' }}>

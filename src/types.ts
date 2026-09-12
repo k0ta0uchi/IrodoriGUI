@@ -51,6 +51,8 @@ export interface GenerationParams {
   tea_cache_cosine_threshold?: number;
   tea_cache_warmup_steps?: number;
   tea_cache_max_skip_ratio?: number;
+  pad_start_ms?: number;
+  pad_end_ms?: number;
 }
 
 export interface SystemStats {

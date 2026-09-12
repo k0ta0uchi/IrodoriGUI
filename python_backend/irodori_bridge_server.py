@@ -254,10 +254,11 @@ def get_system_stats() -> dict[str, Any]:
         }
     }
 
-def save_pcm16_wav(filepath: Path, wav_tensor: Any, sample_rate: int) -> None:
+def save_pcm16_wav(filepath: Path, wav_tensor: Any, sample_rate: int, pad_start_ms: int = 0, pad_end_ms: int = 0) -> None:
     """
     Saves audio tensor as strict 16-bit Signed PCM RIFF WAV format
     compatible with all audio players (OneCome, Electron, WebAudio, YMM4).
+    Optionally prepends/appends silence padding in milliseconds for video timeline alignment.
     """
     try:
         if hasattr(wav_tensor, "detach"):
@@ -275,6 +276,14 @@ def save_pcm16_wav(filepath: Path, wav_tensor: Any, sample_rate: int) -> None:
 
         # Convert to 16-bit signed integer PCM [-32768, 32767]
         pcm16 = (audio * 32767.0).astype(np.int16)
+
+        # Apply start and end silence padding
+        start_pad_frames = int(sample_rate * (max(0, pad_start_ms) / 1000.0))
+        end_pad_frames = int(sample_rate * (max(0, pad_end_ms) / 1000.0))
+        if start_pad_frames > 0 or end_pad_frames > 0:
+            start_silence = np.zeros(start_pad_frames, dtype=np.int16)
+            end_silence = np.zeros(end_pad_frames, dtype=np.int16)
+            pcm16 = np.concatenate([start_silence, pcm16, end_silence])
 
         with wave.open(str(filepath), 'wb') as wf:
             wf.setnchannels(1)  # Mono
@@ -908,6 +917,21 @@ class IrodoriBridgeHandler(BaseHTTPRequestHandler):
                 self._send_json(400, {"error": f"Invalid JSON: {e}"})
                 return
             self.handle_normalize_wav(req_json)
+        elif path == "/api/save_text_file":
+            try:
+                req_json = json.loads(raw_data.decode("utf-8"))
+                target_path = req_json.get("path")
+                file_content = req_json.get("content", "")
+                if not target_path:
+                    self._send_json(400, {"error": "Missing target path"})
+                    return
+                p = Path(target_path)
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(file_content, encoding="utf-8")
+                self._send_json(200, {"status": "success", "path": str(p.resolve())})
+            except Exception as e:
+                self._send_json(500, {"error": str(e)})
+            return
         elif path in ("/api/purge_vram", "/api/clean_memory"):
             purge_gpu_memory()
             stats = get_system_stats()
@@ -1240,7 +1264,9 @@ class IrodoriBridgeHandler(BaseHTTPRequestHandler):
             out_file = OUTPUT_DIR / f"voicevox_synth_{int(time.time())}.wav"
             
             # Save strict 16-bit Signed PCM RIFF WAV format for 100% player/Electron/OneCome compatibility
-            save_pcm16_wav(out_file, wav_tensor, sample_rate=sample_rate)
+            pad_start = int(GLOBAL_SETTINGS.get("pad_start_ms", 50))
+            pad_end = int(GLOBAL_SETTINGS.get("pad_end_ms", 150))
+            save_pcm16_wav(out_file, wav_tensor, sample_rate=sample_rate, pad_start_ms=pad_start, pad_end_ms=pad_end)
 
             # Purge temporary GPU tensors immediately after saving
             del result, sample_req, wav_tensor, audios_list
@@ -1488,10 +1514,13 @@ class IrodoriBridgeHandler(BaseHTTPRequestHandler):
             output_paths: list[str] = []
             timestamp_str = time.strftime("%Y%m%d_%H%M%S")
 
+            pad_start_ms = int(params.get("pad_start_ms", GLOBAL_SETTINGS.get("pad_start_ms", 50)))
+            pad_end_ms = int(params.get("pad_end_ms", GLOBAL_SETTINGS.get("pad_end_ms", 150)))
+
             for idx, wav_tensor in enumerate(audios_list):
                 fn = f"irodori_{timestamp_str}_cand{idx+1}.wav"
                 out_path = OUTPUT_DIR / fn
-                save_pcm16_wav(out_path, wav_tensor, sample_rate=sample_rate)
+                save_pcm16_wav(out_path, wav_tensor, sample_rate=sample_rate, pad_start_ms=pad_start_ms, pad_end_ms=pad_end_ms)
                 output_paths.append(str(out_path))
 
             used_seed = getattr(result, "used_seed", seed)

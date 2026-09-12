@@ -13,6 +13,8 @@ import { TutorialModal } from './components/TutorialModal';
 import { IntegrationGuideModal } from './components/IntegrationGuideModal';
 import { CandidateAudio, Character, GenerationParams, GenerationRecord, LogMessage, ServerStatus } from './types';
 import { openFileDialog } from './utils/dialog';
+import { ToastContainer } from './components/Toast';
+import { showToast } from './utils/toast';
 
 const CHARACTERS_STORAGE_KEY = 'irodori_gui_characters';
 const SETTINGS_STORAGE_KEY = 'irodori_gui_settings';
@@ -55,6 +57,8 @@ const DEFAULT_PARAMS: GenerationParams = {
   tea_cache_cosine_threshold: 0.0,
   tea_cache_warmup_steps: 2,
   tea_cache_max_skip_ratio: 0.5,
+  pad_start_ms: 50,
+  pad_end_ms: 150,
 };
 
 export const App: React.FC = () => {
@@ -81,6 +85,15 @@ export const App: React.FC = () => {
         setTimeout(() => splash.remove(), 400);
       }, 100);
     }
+
+    // Override synchronous window.alert with smooth non-blocking Toast
+    const originalAlert = window.alert;
+    window.alert = (msg: string) => {
+      const str = String(msg || '');
+      const isError = str.includes('エラー') || str.includes('失敗') || str.includes('Error') || str.includes('警告');
+      const isSuccess = str.includes('保存しました') || str.includes('完了') || str.includes('適用しました') || str.includes('作成しました');
+      showToast(str, isError ? 'error' : isSuccess ? 'success' : 'info');
+    };
 
     const configured = localStorage.getItem('irodori_gui_root_configured');
     const tutorialCompleted = localStorage.getItem('irodori_tutorial_completed');
@@ -580,6 +593,9 @@ export const App: React.FC = () => {
         onClose={() => setShowIntegrationGuideModal(false)}
         isRunning={serverStatus.is_running}
       />
+
+      {/* 非同期トースト通知 */}
+      <ToastContainer />
     </div>
   );
 };

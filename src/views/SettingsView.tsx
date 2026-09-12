@@ -76,6 +76,8 @@ const DEFAULT_SETTINGS_PARAMS: GenerationParams = {
   tea_cache_cosine_threshold: 0.0,
   tea_cache_warmup_steps: 2,
   tea_cache_max_skip_ratio: 0.5,
+  pad_start_ms: 50,
+  pad_end_ms: 150,
 };
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
@@ -777,6 +779,55 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             onChange={(e) => handleChange('duration_scale', parseFloat(e.target.value))}
             style={{ width: '100%' }}
           />
+        </div>
+
+        {/* 文頭・文末のスマート無音パディング (Audio Margin Padding) */}
+        <div style={{ background: 'var(--color-obsidian)', padding: '12px 14px', borderRadius: 'var(--radius-inputs)', border: '1px solid var(--color-graphite)' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
+            <div className="input-label" style={{ margin: 0, fontSize: '12px', color: 'var(--color-paper)' }}>
+              動画・タイムライン用 無音パディング (Audio Margin Padding)
+            </div>
+            <span className="badge badge-green" style={{ fontSize: '10px' }}>
+              YMM4 / Premiere 最適化
+            </span>
+          </div>
+          <div style={{ fontSize: '11px', color: 'var(--color-fog)', marginBottom: '8px' }}>
+            出力WAVの文頭・文末に微小な無音を自動付加し、動画編集ソフト配置時のリップシンク遅れやセリフ被りを防ぎます（0で無効化）。
+          </div>
+
+          <div className="grid-2">
+            <div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', color: 'var(--color-mist)', marginBottom: '3px' }}>
+                <span>文頭余白 (Start Margin):</span>
+                <span style={{ color: 'var(--color-acid-lime)', fontWeight: 600 }}>{params.pad_start_ms ?? 50} ms</span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={500}
+                step={10}
+                value={params.pad_start_ms ?? 50}
+                onChange={(e) => handleChange('pad_start_ms', parseInt(e.target.value, 10))}
+                style={{ width: '100%' }}
+              />
+            </div>
+
+            <div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', color: 'var(--color-mist)', marginBottom: '3px' }}>
+                <span>文末余白 (End Margin):</span>
+                <span style={{ color: 'var(--color-acid-lime)', fontWeight: 600 }}>{params.pad_end_ms ?? 150} ms</span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={1000}
+                step={25}
+                value={params.pad_end_ms ?? 150}
+                onChange={(e) => handleChange('pad_end_ms', parseInt(e.target.value, 10))}
+                style={{ width: '100%' }}
+              />
+            </div>
+          </div>
         </div>
 
         {/* 2カラム: 話者類似度 (Speaker CFG) & 滑舌・発音 (Text CFG) */}

@@ -20,14 +20,22 @@ import {
   History,
   X,
   FileText,
+  BookOpen,
+  Save,
+  FolderOpen,
 } from 'lucide-react';
 import { EmojiPalette } from '../components/EmojiPalette';
 import { DropZone } from '../components/DropZone';
 import { AudioPlayer } from '../components/AudioPlayer';
 import { QuickSettingsBar } from '../components/QuickSettingsBar';
+import { DictionaryModal } from '../components/DictionaryModal';
+import { SegmentAudioBar } from '../components/SegmentAudioBar';
 import { CandidateAudio, Character, GenerationParams, TextSegment } from '../types';
 import { openFileDialog, saveFileDialog } from '../utils/dialog';
 import { splitTextIntoSegments } from '../utils/textSplitter';
+import { loadDictionary, applyDictionary, DictEntry } from '../utils/dictionary';
+import { exportProjectSession, importProjectSession } from '../utils/projectSession';
+import { parseCsvOrTsvScript, generateSrtSubtitles } from '../utils/scriptExportImport';
 
 const STORAGE_KEY_PROMPT_HISTORY = 'irodori_prompt_history';
 
@@ -239,6 +247,8 @@ export const TTSView: React.FC<TTSViewProps> = ({
   const [autoPreview, setAutoPreview] = useState<boolean>(() => {
     return localStorage.getItem('irodori_auto_preview') === 'true';
   });
+  const [dictionary, setDictionary] = useState<DictEntry[]>(() => loadDictionary());
+  const [showDictModal, setShowDictModal] = useState<boolean>(false);
 
   // Character selection auto-populates reference wavs, embed, lora, and acting prompt
   const handleSelectCharacter = (charId: string) => {
@@ -269,12 +279,12 @@ export const TTSView: React.FC<TTSViewProps> = ({
   const totalCharacters = segments.reduce((acc, s) => acc + s.text.replace(/[\s\n\r]/g, '').length, 0);
   const totalEstimatedSeconds = (totalCharacters / 6.0).toFixed(1);
 
-  // Import script from .txt or .md file
+  // Import script from .txt, .md, .csv, .tsv
   const handleImportTextFile = async () => {
     const paths = await openFileDialog({
-      title: 'テキストファイル (.txt / .md) をインポート',
-      filterName: 'Text Files',
-      extensions: ['txt', 'md', 'text'],
+      title: '台本ファイル (.txt / .md / .csv / .tsv) をインポート',
+      filterName: 'Script Files',
+      extensions: ['txt', 'md', 'csv', 'tsv', 'text'],
       multiple: false,
     });
     if (paths.length > 0) {
@@ -283,21 +293,139 @@ export const TTSView: React.FC<TTSViewProps> = ({
         const res = await fetch(`http://127.0.0.1:50021/api/file?path=${encodeURIComponent(filePath)}`);
         const content = await res.text();
         if (content && content.trim()) {
-          const splitStrings = splitTextIntoSegments(content);
-          if (splitStrings.length > 0) {
-            const newSegs: TextSegment[] = splitStrings.map((txt, idx) => ({
+          const isCsvOrTsv = filePath.endsWith('.csv') || filePath.endsWith('.tsv');
+          let newSegs: TextSegment[] = [];
+
+          if (isCsvOrTsv) {
+            const parsedRows = parseCsvOrTsvScript(content);
+            newSegs = parsedRows.map((row, idx) => ({
+              id: `seg_imported_${Date.now()}_${idx}`,
+              text: row.text,
+              status: 'idle',
+            }));
+            if (parsedRows[0]?.caption) {
+              setCaption(parsedRows[0].caption);
+              setShowCaptionSection(true);
+            }
+          } else {
+            const splitStrings = splitTextIntoSegments(content);
+            newSegs = splitStrings.map((txt, idx) => ({
               id: `seg_imported_${Date.now()}_${idx}`,
               text: txt,
               status: 'idle',
             }));
+          }
+
+          if (newSegs.length > 0) {
             setSegments(newSegs);
             setSelectedSegmentIds(new Set());
+            alert(`台本をインポートしました！ (${newSegs.length} 行)`);
           }
         }
-      } catch (err) {
+      } catch (err: any) {
         console.error('Failed reading text file:', err);
-        alert('テキストファイルの読み込みに失敗しました: ' + err);
+        alert('テキストファイルの読み込みに失敗しました: ' + (err.message || err));
       }
+    }
+  };
+
+  // Save project session (.irodori)
+  const handleSaveProject = async () => {
+    if (segments.length === 0) return;
+    const jsonStr = exportProjectSession(segments, caption, selectedCharId);
+    const savePath = await saveFileDialog({
+      title: 'Irodori プロジェクトを保存',
+      defaultName: `project_${new Date().toISOString().slice(0, 10)}.irodori`,
+      filterName: 'Irodori Project (*.irodori, *.json)',
+      extensions: ['irodori', 'json'],
+    });
+    if (!savePath) return;
+
+    try {
+      const res = await fetch('http://127.0.0.1:50021/api/save_text_file', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: savePath, content: jsonStr }),
+      });
+      const data = await res.json();
+      if (data.status === 'success') {
+        alert(`プロジェクトを保存しました！\n${data.path}`);
+      } else {
+        alert(`保存エラー: ${data.error || '不明なエラー'}`);
+      }
+    } catch (e: any) {
+      alert(`保存エラー: ${e.message || e}`);
+    }
+  };
+
+  // Load project session (.irodori)
+  const handleLoadProject = async () => {
+    const paths = await openFileDialog({
+      title: 'Irodori プロジェクトファイルを開く',
+      filterName: 'Irodori Project (*.irodori, *.json)',
+      extensions: ['irodori', 'json'],
+      multiple: false,
+    });
+    if (paths.length === 0) return;
+
+    try {
+      const res = await fetch(`http://127.0.0.1:50021/api/file?path=${encodeURIComponent(paths[0])}`);
+      const content = await res.text();
+      const session = importProjectSession(content);
+      if (session && session.segments.length > 0) {
+        setSegments(session.segments);
+        if (session.caption) {
+          setCaption(session.caption);
+          setShowCaptionSection(true);
+        }
+        if (session.selectedCharId) {
+          handleSelectCharacter(session.selectedCharId);
+        }
+        alert(`プロジェクト「${session.projectName}」を復元しました (${session.segments.length} 行)`);
+      } else {
+        alert('有効なプロジェクトデータが見つかりませんでした。');
+      }
+    } catch (e: any) {
+      alert(`プロジェクト読込エラー: ${e.message || e}`);
+    }
+  };
+
+  // Export SRT Subtitles
+  const handleExportSrt = async () => {
+    const generatedSegs = segments.filter((s) => s.outputPath);
+    if (generatedSegs.length === 0) {
+      alert('書き出す音声がありません。音声を生成してから実行してください。');
+      return;
+    }
+
+    const srtItems = generatedSegs.map((s) => ({
+      text: s.text,
+      durationSec: estimateDuration(s.text),
+    }));
+
+    const srtContent = generateSrtSubtitles(srtItems, 0.15);
+    const savePath = await saveFileDialog({
+      title: 'SRT 字幕ファイルを保存',
+      defaultName: `subtitles_${new Date().toISOString().slice(0, 10)}.srt`,
+      filterName: 'SRT Subtitle File (*.srt)',
+      extensions: ['srt'],
+    });
+    if (!savePath) return;
+
+    try {
+      const res = await fetch('http://127.0.0.1:50021/api/save_text_file', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: savePath, content: srtContent }),
+      });
+      const data = await res.json();
+      if (data.status === 'success') {
+        alert(`SRT 字幕ファイルを保存しました！ (${generatedSegs.length} 件)\n${data.path}`);
+      } else {
+        alert(`保存エラー: ${data.error || '不明なエラー'}`);
+      }
+    } catch (e: any) {
+      alert(`保存エラー: ${e.message || e}`);
     }
   };
 
@@ -621,8 +749,11 @@ export const TTSView: React.FC<TTSViewProps> = ({
       prev.map((s) => (s.id === segId ? { ...s, status: 'generating' } : s))
     );
 
+    // 単語読み替え辞書を適用（台本の文字は保持したまま、推論入力のみ変換）
+    const textToSynthesize = applyDictionary(seg.text, dictionary);
+
     const candidates = await onGenerate({
-      text: seg.text,
+      text: textToSynthesize,
       caption: caption.trim() ? caption.trim() : undefined,
       ref_wavs: refWavs.length > 0 ? refWavs : undefined,
       speaker_embed: speakerEmbed ? speakerEmbed : undefined,
@@ -1099,11 +1230,72 @@ export const TTSView: React.FC<TTSViewProps> = ({
               className="btn-secondary"
               style={{ fontSize: '12px', padding: '4px 10px', display: 'flex', alignItems: 'center', gap: '4px' }}
               onClick={handleImportTextFile}
-              title="テキストファイル (.txt / .md) から台本を読み込み、自動分割"
+              title="テキスト・CSV・TSVファイルから台本を読み込み、自動分割展開"
             >
               <FileText size={13} />
-              <span>台本読込 (.txt)</span>
+              <span>台本読込 (.txt/.csv)</span>
             </button>
+
+            <button
+              type="button"
+              className="btn-secondary"
+              style={{
+                fontSize: '12px',
+                padding: '4px 10px',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '4px',
+                borderColor: dictionary.some((d) => d.enabled) ? 'rgba(228, 242, 34, 0.4)' : undefined,
+              }}
+              onClick={() => setShowDictModal(true)}
+              title="固有名詞や略語の読み替え辞書を編集"
+            >
+              <BookOpen size={13} style={{ color: dictionary.some((d) => d.enabled) ? 'var(--color-acid-lime)' : undefined }} />
+              <span>単語辞書 ({dictionary.filter((d) => d.enabled).length})</span>
+            </button>
+
+            <button
+              type="button"
+              className="btn-secondary"
+              style={{ fontSize: '12px', padding: '4px 10px', display: 'flex', alignItems: 'center', gap: '4px' }}
+              onClick={handleSaveProject}
+              title="現在のセグメントと設定をプロジェクトファイル (.irodori) として保存"
+            >
+              <Save size={13} />
+              <span>プロジェクト保存</span>
+            </button>
+
+            <button
+              type="button"
+              className="btn-secondary"
+              style={{ fontSize: '12px', padding: '4px 10px', display: 'flex', alignItems: 'center', gap: '4px' }}
+              onClick={handleLoadProject}
+              title="過去に保存したプロジェクトファイル (.irodori) を復元"
+            >
+              <FolderOpen size={13} />
+              <span>開く</span>
+            </button>
+
+            {segments.some((s) => s.outputPath) && (
+              <button
+                type="button"
+                className="btn-secondary"
+                style={{
+                  fontSize: '12px',
+                  padding: '4px 10px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                  borderColor: 'var(--color-signal-teal)',
+                  color: 'var(--color-signal-teal)',
+                }}
+                onClick={handleExportSrt}
+                title="動画編集ソフト用 字幕ファイル (.srt) を生成して保存"
+              >
+                <Download size={13} />
+                <span>SRT字幕出力</span>
+              </button>
+            )}
             <button
               type="button"
               className="btn-secondary"
@@ -1365,22 +1557,46 @@ export const TTSView: React.FC<TTSViewProps> = ({
                 </div>
               </div>
 
-              <textarea
-                className="text-textarea"
-                style={{ minHeight: '65px' }}
-                value={seg.text}
-                onChange={(e) => handleUpdateSegment(seg.id, e.target.value)}
-                onPaste={(e) => handlePasteOnSegment(seg.id, e)}
-                placeholder="読み上げさせたい文章を入力（句点や改行で自動で区切られます）..."
-              />
+              <div style={{ position: 'relative' }}>
+                <textarea
+                  className="text-textarea"
+                  style={{
+                    minHeight: '65px',
+                    borderColor: seg.text.length >= 256 ? 'var(--color-coral-red)' : seg.text.length >= 200 ? '#f59e0b' : undefined,
+                  }}
+                  value={seg.text}
+                  onChange={(e) => handleUpdateSegment(seg.id, e.target.value)}
+                  onPaste={(e) => handlePasteOnSegment(seg.id, e)}
+                  onKeyDown={(e) => {
+                    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === 'Enter') {
+                      e.preventDefault();
+                      if (!isGenerating) handleSynthesizeAll();
+                    } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key === 'Enter') {
+                      e.preventDefault();
+                      if (!isGenerating && seg.text.trim()) handleSynthesizeSingle(seg.id);
+                    }
+                  }}
+                  placeholder="読み上げさせたい文章を入力（句点や改行で自動で区切られます）..."
+                />
+                <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '-2px', marginBottom: '4px' }}>
+                  <span style={{ fontSize: '10px', color: 'var(--color-ash)', fontFamily: 'var(--font-mono)' }}>
+                    {seg.text.length >= 256 ? (
+                      <strong style={{ color: 'var(--color-coral-red)' }}>⚠️ 256文字超過 (分割推奨) ｜ </strong>
+                    ) : seg.text.length >= 200 ? (
+                      <span style={{ color: '#f59e0b' }}>注意: 200文字超過 ｜ </span>
+                    ) : null}
+                    <kbd style={{ background: 'rgba(255,255,255,0.06)', padding: '1px 4px', borderRadius: '3px', border: '1px solid rgba(255,255,255,0.1)' }}>Ctrl+Enter</kbd> で生成
+                  </span>
+                </div>
+              </div>
 
               {/* Segment Result / Single Synthesize Action */}
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 {seg.outputPath ? (
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', color: 'var(--accent-emerald)' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12px', color: 'var(--accent-emerald)' }}>
                     <CheckCircle2 size={15} />
                     <span>生成完了</span>
-                    <audio controls src={`http://127.0.0.1:50021/api/file?path=${encodeURIComponent(seg.outputPath)}`} style={{ height: '28px', width: '220px', marginLeft: '10px' }} />
+                    <SegmentAudioBar filePath={seg.outputPath} />
                   </div>
                 ) : (
                   <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
@@ -1394,6 +1610,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
                   style={{ fontSize: '12px', padding: '4px 12px' }}
                   disabled={isGenerating || !seg.text.trim()}
                   onClick={() => handleSynthesizeSingle(seg.id)}
+                  title="この行を生成 (Ctrl+Enter)"
                 >
                   <Play size={13} />
                   <span>この行を生成</span>
@@ -1528,19 +1745,76 @@ export const TTSView: React.FC<TTSViewProps> = ({
         )}
       </div>
 
-      {/* Global Actions (Acid Lime CTA) */}
-      <div style={{ display: 'flex', gap: '8px', marginTop: '4px' }}>
-        <button
-          type="button"
-          className="btn-primary"
-          style={{ flex: 1, padding: '12px 20px', fontSize: '14px' }}
-          disabled={isGenerating}
-          onClick={handleSynthesizeAll}
-        >
-          <Play size={16} />
-          <span>{isGenerating ? '全行を順次生成中...' : '⚡ すべての行を一括生成'}</span>
-        </button>
+      {/* Sticky Action Footer (Floating Generation Bar) */}
+      <div
+        style={{
+          position: 'sticky',
+          bottom: 0,
+          zIndex: 90,
+          background: 'rgba(15, 16, 17, 0.94)',
+          backdropFilter: 'blur(16px)',
+          borderTop: '1px solid var(--color-graphite)',
+          boxShadow: '0 -8px 24px rgba(0, 0, 0, 0.6)',
+          padding: '10px 16px',
+          margin: '12px -16px -16px -16px',
+          borderRadius: '0 0 var(--radius-cards) var(--radius-cards)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: '10px',
+        }}
+      >
+        {/* 左側: 統計サマリー */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', fontSize: '12px', color: 'var(--color-fog)' }}>
+          <span>
+            全 <strong style={{ color: 'var(--color-paper)' }}>{segments.length}</strong> 行 ｜
+            計 <strong style={{ color: 'var(--color-paper)' }}>{totalCharacters}</strong> 文字 ｜
+            推定 <strong style={{ color: 'var(--color-acid-lime)' }}>{totalEstimatedSeconds}</strong> 秒
+          </span>
+          {segments.some((s) => s.outputPath) && (
+            <span className="badge badge-green" style={{ fontSize: '10.5px' }}>
+              ✓ 生成済み: {segments.filter((s) => s.outputPath).length} 件
+            </span>
+          )}
+        </div>
+
+        {/* 右側: アクションボタン群 */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          {segments.some((s) => s.outputPath) && (
+            <button
+              type="button"
+              className="btn-secondary"
+              style={{ fontSize: '12px', padding: '7px 12px' }}
+              onClick={isPlayingAll ? handleStopAll : handlePlayAll}
+            >
+              <Play size={13} />
+              <span>{isPlayingAll ? '再生停止' : '順番に再生'}</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            className="btn-primary"
+            style={{ padding: '8px 18px', fontSize: '13px', display: 'flex', alignItems: 'center', gap: '6px' }}
+            disabled={isGenerating || segments.every((s) => !s.text.trim())}
+            onClick={handleSynthesizeAll}
+            title="すべての行を一括生成 (Ctrl+Shift+Enter)"
+          >
+            <Play size={14} />
+            <span>{isGenerating ? '一括生成中...' : '⚡ すべての行を一括生成'}</span>
+            <kbd style={{ fontSize: '10px', background: 'rgba(0,0,0,0.2)', padding: '1px 5px', borderRadius: '3px' }}>Ctrl+Shift+Enter</kbd>
+          </button>
+        </div>
       </div>
+
+      {/* 単語読み替え辞書モーダル */}
+      <DictionaryModal
+        isOpen={showDictModal}
+        onClose={() => setShowDictModal(false)}
+        entries={dictionary}
+        setEntries={setDictionary}
+      />
     </div>
   );
 };

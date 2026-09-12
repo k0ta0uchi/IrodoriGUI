@@ -37,9 +37,10 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeTab, setActiveTab, serve
               key={item.id}
               className={`nav-item ${activeTab === item.id ? 'active' : ''}`}
               onClick={() => setActiveTab(item.id)}
+              title={item.label}
             >
               <Icon className="nav-icon" />
-              <span>{item.label}</span>
+              <span className="sidebar-label">{item.label}</span>
             </button>
           );
         })}

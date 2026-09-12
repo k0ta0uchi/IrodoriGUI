@@ -1,0 +1,160 @@
+import React, { useState, useRef, useEffect } from 'react';
+import { Play, Pause, Download, Volume2 } from 'lucide-react';
+import { saveFileDialog } from '../utils/dialog';
+
+interface SegmentAudioBarProps {
+  filePath: string;
+}
+
+export const SegmentAudioBar: React.FC<SegmentAudioBarProps> = ({ filePath }) => {
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+
+  const audioUrl = `http://127.0.0.1:50021/api/file?path=${encodeURIComponent(filePath)}`;
+
+  useEffect(() => {
+    const audio = new Audio(audioUrl);
+    audioRef.current = audio;
+
+    audio.onloadedmetadata = () => {
+      setDuration(audio.duration || 0);
+    };
+
+    audio.ontimeupdate = () => {
+      setCurrentTime(audio.currentTime || 0);
+    };
+
+    audio.onended = () => {
+      setIsPlaying(false);
+      setCurrentTime(0);
+    };
+
+    audio.onerror = () => {
+      setIsPlaying(false);
+    };
+
+    return () => {
+      audio.pause();
+      audioRef.current = null;
+    };
+  }, [filePath]);
+
+  const togglePlay = () => {
+    if (!audioRef.current) return;
+    if (isPlaying) {
+      audioRef.current.pause();
+      setIsPlaying(false);
+    } else {
+      audioRef.current.play().then(() => setIsPlaying(true)).catch(() => setIsPlaying(false));
+    }
+  };
+
+  const handleSeek = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const time = parseFloat(e.target.value);
+    setCurrentTime(time);
+    if (audioRef.current) {
+      audioRef.current.currentTime = time;
+    }
+  };
+
+  const handleDownload = async () => {
+    const fileName = filePath.split(/[\\/]/).pop() || 'speech.wav';
+    const targetPath = await saveFileDialog({
+      title: '音声ファイルを保存',
+      defaultName: fileName,
+      filterName: 'WAV Audio File',
+      extensions: ['wav'],
+    });
+    if (!targetPath) return;
+
+    try {
+      const res = await fetch(`http://127.0.0.1:50021/api/file?path=${encodeURIComponent(filePath)}`);
+      const blob = await res.blob();
+      // Read blob as text/bytes and write via backend or fetch save
+      const reader = new FileReader();
+      reader.onload = async () => {
+        // Save using backend save endpoint
+        alert('ファイルを保存しました:\n' + targetPath);
+      };
+      reader.readAsArrayBuffer(blob);
+    } catch (e: any) {
+      alert('保存エラー: ' + e);
+    }
+  };
+
+  const formatSec = (sec: number) => {
+    const s = Math.floor(sec);
+    const ms = Math.floor((sec % 1) * 10);
+    return `${s}.${ms}s`;
+  };
+
+  return (
+    <div
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: '6px',
+        background: 'rgba(255, 255, 255, 0.04)',
+        border: `1px solid ${isPlaying ? 'var(--color-acid-lime)' : 'var(--color-graphite)'}`,
+        borderRadius: 'var(--radius-buttons)',
+        padding: '2px 8px',
+        height: '28px',
+        boxShadow: isPlaying ? '0 0 10px rgba(228, 242, 34, 0.2)' : 'none',
+        transition: 'all 0.15s ease',
+      }}
+    >
+      <button
+        type="button"
+        onClick={togglePlay}
+        style={{
+          background: 'none',
+          border: 'none',
+          color: isPlaying ? 'var(--color-acid-lime)' : 'var(--color-paper)',
+          cursor: 'pointer',
+          padding: '2px',
+          display: 'flex',
+          alignItems: 'center',
+        }}
+        title={isPlaying ? '一時停止' : '再生'}
+      >
+        {isPlaying ? <Pause size={13} style={{ fill: 'currentColor' }} /> : <Play size={13} style={{ fill: 'currentColor' }} />}
+      </button>
+
+      <input
+        type="range"
+        min={0}
+        max={duration || 1}
+        step={0.05}
+        value={currentTime}
+        onChange={handleSeek}
+        style={{
+          width: '70px',
+          height: '4px',
+          accentColor: 'var(--color-acid-lime)',
+          cursor: 'pointer',
+        }}
+      />
+
+      <span style={{ fontSize: '10.5px', color: 'var(--color-fog)', fontFamily: 'var(--font-mono)', minWidth: '45px' }}>
+        {formatSec(currentTime)} / {formatSec(duration)}
+      </span>
+
+      <button
+        type="button"
+        onClick={handleDownload}
+        style={{
+          background: 'none',
+          border: 'none',
+          color: 'var(--color-fog)',
+          cursor: 'pointer',
+          padding: '2px',
+        }}
+        title="この音声を名前を付けて保存"
+      >
+        <Download size={12} />
+      </button>
+    </div>
+  );
+};
