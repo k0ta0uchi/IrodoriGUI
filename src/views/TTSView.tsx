@@ -33,6 +33,7 @@ import {
   Undo2,
   Redo2,
   Wind,
+  Hash,
 } from 'lucide-react';
 import { EmojiPalette } from '../components/EmojiPalette';
 import { DropZone } from '../components/DropZone';
@@ -41,6 +42,7 @@ import { QuickSettingsBar } from '../components/QuickSettingsBar';
 import { DictionaryModal } from '../components/DictionaryModal';
 import { SegmentAudioBar } from '../components/SegmentAudioBar';
 import { SearchReplaceModal } from '../components/SearchReplaceModal';
+import { GotoLineModal } from '../components/GotoLineModal';
 import { CandidateAudio, Character, GenerationParams, TextSegment } from '../types';
 import { openFileDialog, saveFileDialog } from '../utils/dialog';
 import { splitTextIntoSegments } from '../utils/textSplitter';
@@ -61,6 +63,7 @@ import { parseClipboardTextToSegments } from '../utils/clipboardImport';
 import { HistoryStack } from '../utils/historyStack';
 import { saveScriptDraft, loadScriptDraft, clearScriptDraft } from '../utils/draftStorage';
 import { assistSegmentsPunctuation } from '../utils/punctuationAssist';
+import { addPeriodsToSegments, removePeriodsFromSegments } from '../utils/periodNormalizer';
 
 const STORAGE_KEY_PROMPT_HISTORY = 'irodori_prompt_history';
 
@@ -184,7 +187,10 @@ export const TTSView: React.FC<TTSViewProps> = ({
     }
   };
 
-  // Keyboard shortcut listener for Undo/Redo
+  // Go to Line Modal State
+  const [showGotoLineModal, setShowGotoLineModal] = useState<boolean>(false);
+
+  // Keyboard shortcut listener for Undo/Redo and Go to line
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       const activeEl = document.activeElement;
@@ -203,6 +209,9 @@ export const TTSView: React.FC<TTSViewProps> = ({
           e.preventDefault();
           handleRedo();
         }
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'g') {
+        e.preventDefault();
+        setShowGotoLineModal(true);
       }
     };
 
@@ -851,6 +860,44 @@ export const TTSView: React.FC<TTSViewProps> = ({
       alert(`${modifiedCount} 件のセグメントに合計 ${totalInserted} 箇所の読点（、）を補正挿入しました。\n発話の息継ぎとリズムが向上します。`);
     } else {
       alert('すべてのセグメントで適切な読点・区切りが設定されています。');
+    }
+  };
+
+  // Jump to specific line (0-indexed)
+  const handleJumpToLine = (lineIndex: number) => {
+    const target = segments[lineIndex];
+    if (target) {
+      setActiveSegmentId(target.id);
+      setTimeout(() => {
+        const elem = document.getElementById(`tts-seg-${target.id}`);
+        if (elem) {
+          elem.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+      }, 50);
+    }
+  };
+
+  // Add trailing period ('。') to segments
+  const handleAddPeriods = () => {
+    const { updatedSegments, modifiedCount } = addPeriodsToSegments(segments);
+    if (modifiedCount > 0) {
+      pushSegmentsSnapshot(segments);
+      setSegments(updatedSegments);
+      alert(`${modifiedCount} 件のセグメント末尾に句点（。）を付与しました！\n文末の落ち着いたイントネーションになります。`);
+    } else {
+      alert('すべてのセグメントの末尾に既に句読点（。！？等）が設定されています。');
+    }
+  };
+
+  // Remove trailing period ('。') from segments
+  const handleRemovePeriods = () => {
+    const { updatedSegments, modifiedCount } = removePeriodsFromSegments(segments);
+    if (modifiedCount > 0) {
+      pushSegmentsSnapshot(segments);
+      setSegments(updatedSegments);
+      alert(`${modifiedCount} 件のセグメント末尾の句点（。）を除去しました！`);
+    } else {
+      alert('末尾に句点（。）があるセグメントはありませんでした。');
     }
   };
 
@@ -1975,6 +2022,27 @@ export const TTSView: React.FC<TTSViewProps> = ({
             <button
               type="button"
               className="btn-secondary"
+              style={{ fontSize: '12px', padding: '4px 10px', display: 'flex', alignItems: 'center', gap: '4px' }}
+              onClick={(e) => (e.shiftKey ? handleRemovePeriods() : handleAddPeriods())}
+              title="文末に句点（。）を一括付与（Shift+クリックで末尾の句点を一括除去）"
+            >
+              <span>。句点</span>
+            </button>
+
+            <button
+              type="button"
+              className="btn-secondary"
+              style={{ fontSize: '12px', padding: '4px 10px', display: 'flex', alignItems: 'center', gap: '4px' }}
+              onClick={() => setShowGotoLineModal(true)}
+              title="指定した行番号へジャンプ (Ctrl+G)"
+            >
+              <Hash size={13} style={{ color: 'var(--color-acid-lime)' }} />
+              <span>行ジャンプ</span>
+            </button>
+
+            <button
+              type="button"
+              className="btn-secondary"
               style={{
                 fontSize: '12px',
                 padding: '4px 10px',
@@ -2990,6 +3058,15 @@ export const TTSView: React.FC<TTSViewProps> = ({
         onClose={() => setShowSearchReplaceModal(false)}
         segments={segments}
         onApplyReplace={handleApplySearchReplace}
+      />
+
+      {/* 指定行へジャンプモーダル */}
+      <GotoLineModal
+        isOpen={showGotoLineModal}
+        totalLines={segments.length}
+        currentLineIndex={segments.findIndex((s) => s.id === activeSegmentId) >= 0 ? segments.findIndex((s) => s.id === activeSegmentId) : 0}
+        onJump={handleJumpToLine}
+        onClose={() => setShowGotoLineModal(false)}
       />
 
       {/* 連続通し再生用オーディオ要素 */}

@@ -21,6 +21,7 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
     items: [
       { keyCombo: 'Ctrl + Z', description: '直前の台本操作を元に戻す (Undo)' },
       { keyCombo: 'Ctrl + Y / Ctrl + Shift + Z', description: '元に戻した操作をやり直す (Redo)' },
+      { keyCombo: 'Ctrl + G', description: '指定した行番号へ素早くジャンプ' },
       { keyCombo: 'Shift + クリック (台本コピー)', description: '【話者名】付きダイアログ形式でコピー' },
     ],
   },

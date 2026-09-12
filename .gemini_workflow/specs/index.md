@@ -33,6 +33,7 @@
 | [23_cycle15_undo_redo_and_shortcuts_guide.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/23_cycle15_undo_redo_and_shortcuts_guide.md) | **サイクル15 台本編集の Undo/Redo 履歴スタック & キーボードショートカット一覧ガイド仕様** | 台本操作(追加/削除/D&D/分割/置換等)のUndo/Redo(Ctrl+Z/Ctrl+Y)、操作一覧モーダル(?) |
 | [24_cycle16_auto_save_draft_and_punctuation_assist.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/24_cycle16_auto_save_draft_and_punctuation_assist.md) | **サイクル16 台本自動下書き保存（オートセーブ＆復元） & 読点アシスト（息継ぎ・ブレス挿入）仕様** | 台本自動下書き保存/復元(debounce)、読点自動補正(息継ぎ)、文字数・上限超過警告バッジ |
 | [25_cycle17_character_management_sort_and_backup.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/25_cycle17_character_management_sort_and_backup.md) | **サイクル17 キャラクター管理のソート切替・統計サマリー & JSONバックアップ・復元仕様** | キャラ一覧ソート(⭐/名前/ID/音声有無)、統計サマリー、JSONバックアップ・復元 |
+| [26_cycle18_goto_line_and_period_normalizer.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/26_cycle18_goto_line_and_period_normalizer.md) | **サイクル18 指定行ジャンプ (Ctrl+G) & 文末句点（。）一括付与・除去仕様** | 行ジャンプモーダル(Ctrl+G)、文末句点スマート付与・除去(Shift+クリック) |
 
 ---
 
