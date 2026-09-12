@@ -39,6 +39,7 @@ import {
   Filter,
   AlertTriangle,
   BarChart2,
+  Clock,
 } from 'lucide-react';
 import { EmojiPalette } from '../components/EmojiPalette';
 import { DropZone } from '../components/DropZone';
@@ -89,6 +90,7 @@ import {
   applyDurationScaleToSegments,
   applyVolumeToSegments,
 } from '../utils/batchParamApply';
+import { generateSilenceWavDataUrl } from '../utils/silenceWavGenerator';
 
 const STORAGE_KEY_PROMPT_HISTORY = 'irodori_prompt_history';
 
@@ -580,7 +582,9 @@ export const TTSView: React.FC<TTSViewProps> = ({
     setIsPlayingSequence(true);
 
     if (sequenceAudioRef.current) {
-      sequenceAudioRef.current.src = `http://127.0.0.1:50021/api/file?path=${encodeURIComponent(seg.outputPath)}`;
+      sequenceAudioRef.current.src = seg.outputPath.startsWith('data:')
+        ? seg.outputPath
+        : `http://127.0.0.1:50021/api/file?path=${encodeURIComponent(seg.outputPath)}`;
       sequenceAudioRef.current.play().catch((err) => {
         console.warn('Playback error during sequence:', err);
         handleStopSequencePlay();
@@ -1060,7 +1064,9 @@ export const TTSView: React.FC<TTSViewProps> = ({
         elem.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       }
 
-      const url = `http://127.0.0.1:50021/api/file?path=${encodeURIComponent(currentSeg.outputPath!)}`;
+      const url = currentSeg.outputPath!.startsWith('data:')
+        ? currentSeg.outputPath!
+        : `http://127.0.0.1:50021/api/file?path=${encodeURIComponent(currentSeg.outputPath!)}`;
       const audio = new Audio(url);
       audio.volume = Math.min(1.0, currentSeg.volume ?? 1.0);
       audioRef.current = audio;
@@ -1232,6 +1238,41 @@ export const TTSView: React.FC<TTSViewProps> = ({
       return next;
     });
     setActiveSegmentId(newSeg.id);
+  };
+
+  const handleInsertSilenceSegmentBelow = (index: number, duration: number = 0.5) => {
+    pushSegmentsSnapshot(segments);
+    const dataUrl = generateSilenceWavDataUrl(duration);
+    const newSeg: TextSegment = {
+      id: `silence_${Math.random().toString(36).substring(2, 9)}`,
+      text: `[無音: ${duration}秒]`,
+      isSilence: true,
+      silenceDuration: duration,
+      outputPath: dataUrl,
+      status: 'done',
+    };
+    setSegments((prev) => {
+      const next = [...prev];
+      next.splice(index + 1, 0, newSeg);
+      return next;
+    });
+    setActiveSegmentId(newSeg.id);
+  };
+
+  const handleUpdateSilenceDuration = (id: string, duration: number) => {
+    const dataUrl = generateSilenceWavDataUrl(duration);
+    setSegments((prev) =>
+      prev.map((s) =>
+        s.id === id
+          ? {
+              ...s,
+              text: `[無音: ${duration}秒]`,
+              silenceDuration: duration,
+              outputPath: dataUrl,
+            }
+          : s
+      )
+    );
   };
 
   const handleCleanSegmentText = (id: string) => {
@@ -1500,7 +1541,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
 
   // Batch Synthesis All Segments with Realtime Progress
   const handleSynthesizeAll = async () => {
-    const validSegs = segments.filter((s) => s.text.trim() && !s.muted);
+    const validSegs = segments.filter((s) => s.text.trim() && !s.muted && !s.isSilence);
     if (validSegs.length === 0) return;
 
     for (let i = 0; i < validSegs.length; i++) {
@@ -2818,6 +2859,23 @@ export const TTSView: React.FC<TTSViewProps> = ({
                     })()}
 
                     {(() => {
+                      if (seg.isSilence) {
+                        return (
+                          <span
+                            style={{
+                              fontSize: '11px',
+                              fontFamily: 'var(--font-mono)',
+                              color: 'var(--color-signal-teal)',
+                              background: 'rgba(0, 245, 212, 0.12)',
+                              padding: '2px 8px',
+                              borderRadius: '4px',
+                              fontWeight: 600,
+                            }}
+                          >
+                            ⏸️ 無音 {seg.silenceDuration ?? 0.5} 秒
+                          </span>
+                        );
+                      }
                       const charLen = seg.text.replace(/[\s\n\r]/g, '').length;
                       const isOver256 = charLen > 256;
                       const isWarning = charLen >= 200 && charLen <= 256;
@@ -2882,32 +2940,36 @@ export const TTSView: React.FC<TTSViewProps> = ({
                       <span>{seg.muted ? 'スキップ中' : 'スキップ'}</span>
                     </button>
 
-                    <button
-                      type="button"
-                      className="btn-secondary"
-                      style={{ padding: '2px 8px', fontSize: '11px' }}
-                      onClick={() => handleCleanSegmentText(seg.id)}
-                      title="英数半角化や記号を音声合成向けに自然整形"
-                    >
-                      <Sparkles size={12} />
-                      <span>整形</span>
-                    </button>
+                    {!seg.isSilence && (
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        style={{ padding: '2px 8px', fontSize: '11px' }}
+                        onClick={() => handleCleanSegmentText(seg.id)}
+                        title="英数半角化や記号を音声合成向けに自然整形"
+                      >
+                        <Sparkles size={12} />
+                        <span>整形</span>
+                      </button>
+                    )}
 
-                    <button
-                      type="button"
-                      className="btn-secondary"
-                      style={{
-                        padding: '2px 8px',
-                        fontSize: '11px',
-                        color: (seg.caption || seg.durationScale) ? 'var(--color-signal-teal)' : undefined,
-                        borderColor: (seg.caption || seg.durationScale) ? 'rgba(0, 245, 212, 0.4)' : undefined,
-                        background: (seg.caption || seg.durationScale) ? 'rgba(0, 245, 212, 0.1)' : undefined,
-                      }}
-                      onClick={() => handleToggleSegmentCaption(seg.id)}
-                      title="この行固有の演技指示・感情チップ・話速を設定"
-                    >
-                      <span>🎭 {seg.caption ? '演技指定' : '演技指示'}</span>
-                    </button>
+                    {!seg.isSilence && (
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        style={{
+                          padding: '2px 8px',
+                          fontSize: '11px',
+                          color: (seg.caption || seg.durationScale) ? 'var(--color-signal-teal)' : undefined,
+                          borderColor: (seg.caption || seg.durationScale) ? 'rgba(0, 245, 212, 0.4)' : undefined,
+                          background: (seg.caption || seg.durationScale) ? 'rgba(0, 245, 212, 0.1)' : undefined,
+                        }}
+                        onClick={() => handleToggleSegmentCaption(seg.id)}
+                        title="この行固有の演技指示・感情チップ・話速を設定"
+                      >
+                        <span>🎭 {seg.caption ? '演技指定' : '演技指示'}</span>
+                      </button>
+                    )}
 
                     <button
                       type="button"
@@ -2934,13 +2996,26 @@ export const TTSView: React.FC<TTSViewProps> = ({
                     <button
                       type="button"
                       className="btn-secondary"
-                      style={{ padding: '2px 8px', fontSize: '11px' }}
-                      onClick={() => handleAutoSplitSegment(seg.id)}
-                      title="句点や改行でこの行を分割"
+                      style={{ padding: '2px 8px', fontSize: '11px', color: 'var(--color-signal-teal)' }}
+                      onClick={() => handleInsertSilenceSegmentBelow(idx, 0.5)}
+                      title="下に無音・ポーズ（間）セグメントを挿入"
                     >
-                      <Scissors size={13} />
-                      <span>文末で区切る</span>
+                      <Clock size={12} />
+                      <span>間を追加</span>
                     </button>
+
+                    {!seg.isSilence && (
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        style={{ padding: '2px 8px', fontSize: '11px' }}
+                        onClick={() => handleAutoSplitSegment(seg.id)}
+                        title="句点や改行でこの行を分割"
+                      >
+                        <Scissors size={13} />
+                        <span>文末で区切る</span>
+                      </button>
+                    )}
 
                     {idx < segments.length - 1 && (
                       <button
@@ -2988,62 +3063,127 @@ export const TTSView: React.FC<TTSViewProps> = ({
                   </div>
                 </div>
 
-                <div style={{ position: 'relative' }}>
-                  <textarea
-                    className="text-textarea"
-                    style={{
-                      minHeight: '65px',
-                      borderColor: seg.text.length >= 256 ? 'var(--color-coral-red)' : seg.text.length >= 200 ? '#f59e0b' : undefined,
-                    }}
-                    value={seg.text}
-                    onChange={(e) => handleUpdateSegment(seg.id, e.target.value)}
-                    onPaste={(e) => handlePasteOnSegment(seg.id, e)}
-                    onKeyDown={(e) => {
-                      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === 'Enter') {
-                        e.preventDefault();
-                        if (!isGenerating) handleSynthesizeAll();
-                      } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key === 'Enter') {
-                        e.preventDefault();
-                        if (!isGenerating && seg.text.trim()) handleSynthesizeSingle(seg.id);
-                      }
-                    }}
-                    placeholder="読み上げさせたい文章を入力（句点や改行で自動で区切られます）..."
-                    rows={2}
-                  />
-
-                  {/* Character Length Indicator & Warning */}
+                {seg.isSilence ? (
                   <div
                     style={{
-                      position: 'absolute',
-                      right: '12px',
-                      bottom: '8px',
                       display: 'flex',
                       alignItems: 'center',
-                      gap: '8px',
-                      pointerEvents: 'none',
-                      fontSize: '11px',
-                      fontFamily: 'var(--font-mono)',
+                      justifyContent: 'space-between',
+                      flexWrap: 'wrap',
+                      padding: '14px 18px',
+                      background: 'rgba(0, 245, 212, 0.04)',
+                      border: '1px dashed rgba(0, 245, 212, 0.3)',
+                      borderRadius: 'var(--radius-controls)',
+                      gap: '12px',
                     }}
                   >
-                    {seg.text.length >= 256 ? (
-                      <span style={{ color: 'var(--color-coral-red)', fontWeight: 600, background: 'rgba(235, 87, 87, 0.15)', padding: '1px 6px', borderRadius: '4px' }}>
-                        ⚠ 256文字超過 ({seg.text.length}字): 長文は分割を推奨
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                      <Clock size={18} style={{ color: 'var(--color-signal-teal)' }} />
+                      <span style={{ fontSize: '13px', fontWeight: 600, color: 'var(--color-cloud)' }}>
+                        ⏸️ セリフの間（ポーズ）:
                       </span>
-                    ) : seg.text.length >= 200 ? (
-                      <span style={{ color: '#f59e0b', fontWeight: 500, background: 'rgba(245, 158, 11, 0.15)', padding: '1px 6px', borderRadius: '4px' }}>
-                        {seg.text.length}字 (200文字超過)
+                      <span
+                        style={{
+                          fontSize: '13px',
+                          fontWeight: 700,
+                          fontFamily: 'var(--font-mono)',
+                          color: 'var(--color-signal-teal)',
+                          background: 'rgba(0, 245, 212, 0.12)',
+                          padding: '3px 10px',
+                          borderRadius: '4px',
+                        }}
+                      >
+                        {seg.silenceDuration ?? 0.5} 秒
                       </span>
-                    ) : (
-                      <span style={{ color: 'var(--color-ash)', opacity: 0.8 }}>
-                        {seg.text.length} 字
+                      <span style={{ fontSize: '11px', color: 'var(--color-ash)', marginLeft: '4px' }}>
+                        （通しプレビューや音声結合時に自然な沈黙・余白を生成します）
                       </span>
-                    )}
-                    <kbd style={{ background: 'rgba(255,255,255,0.06)', padding: '1px 4px', borderRadius: '3px', border: '1px solid rgba(255,255,255,0.1)' }}>Ctrl+Enter</kbd> で生成
+                    </div>
+
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <span style={{ fontSize: '11.5px', color: 'var(--color-fog)', marginRight: '4px' }}>長さ変更:</span>
+                      {[0.2, 0.3, 0.5, 1.0, 1.5, 2.0, 3.0].map((sec) => {
+                        const isCurrent = (seg.silenceDuration ?? 0.5) === sec;
+                        return (
+                          <button
+                            key={sec}
+                            type="button"
+                            className="btn-secondary"
+                            style={{
+                              padding: '3px 8px',
+                              fontSize: '11.5px',
+                              fontFamily: 'var(--font-mono)',
+                              borderColor: isCurrent ? 'var(--color-signal-teal)' : 'var(--color-graphite)',
+                              background: isCurrent ? 'rgba(0, 245, 212, 0.18)' : 'transparent',
+                              color: isCurrent ? 'var(--color-signal-teal)' : 'var(--color-fog)',
+                              fontWeight: isCurrent ? 700 : 400,
+                            }}
+                            onClick={() => handleUpdateSilenceDuration(seg.id, sec)}
+                          >
+                            {sec}s
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
-                </div>
+                ) : (
+                  <div style={{ position: 'relative' }}>
+                    <textarea
+                      className="text-textarea"
+                      style={{
+                        minHeight: '65px',
+                        borderColor: seg.text.length >= 256 ? 'var(--color-coral-red)' : seg.text.length >= 200 ? '#f59e0b' : undefined,
+                      }}
+                      value={seg.text}
+                      onChange={(e) => handleUpdateSegment(seg.id, e.target.value)}
+                      onPaste={(e) => handlePasteOnSegment(seg.id, e)}
+                      onKeyDown={(e) => {
+                        if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === 'Enter') {
+                          e.preventDefault();
+                          if (!isGenerating) handleSynthesizeAll();
+                        } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key === 'Enter') {
+                          e.preventDefault();
+                          if (!isGenerating && seg.text.trim()) handleSynthesizeSingle(seg.id);
+                        }
+                      }}
+                      placeholder="読み上げさせたい文章を入力（句点や改行で自動で区切られます）..."
+                      rows={2}
+                    />
+
+                    {/* Character Length Indicator & Warning */}
+                    <div
+                      style={{
+                        position: 'absolute',
+                        right: '12px',
+                        bottom: '8px',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '8px',
+                        pointerEvents: 'none',
+                        fontSize: '11px',
+                        fontFamily: 'var(--font-mono)',
+                      }}
+                    >
+                      {seg.text.length >= 256 ? (
+                        <span style={{ color: 'var(--color-coral-red)', fontWeight: 600, background: 'rgba(235, 87, 87, 0.15)', padding: '1px 6px', borderRadius: '4px' }}>
+                          ⚠ 256文字超過 ({seg.text.length}字): 長文は分割を推奨
+                        </span>
+                      ) : seg.text.length >= 200 ? (
+                        <span style={{ color: '#f59e0b', fontWeight: 500, background: 'rgba(245, 158, 11, 0.15)', padding: '1px 6px', borderRadius: '4px' }}>
+                          {seg.text.length}字 (200文字超過)
+                        </span>
+                      ) : (
+                        <span style={{ color: 'var(--color-ash)', opacity: 0.8 }}>
+                          {seg.text.length} 字
+                        </span>
+                      )}
+                      <kbd style={{ background: 'rgba(255,255,255,0.06)', padding: '1px 4px', borderRadius: '3px', border: '1px solid rgba(255,255,255,0.1)' }}>Ctrl+Enter</kbd> で生成
+                    </div>
+                  </div>
+                )}
 
                 {/* Individual Acting & Voice Design Accordion Panel */}
-                {expandedCaptionSegIds.has(seg.id) && (
+                {!seg.isSilence && expandedCaptionSegIds.has(seg.id) && (
                   <div
                     style={{
                       background: 'rgba(168, 85, 247, 0.04)',
@@ -3212,33 +3352,35 @@ export const TTSView: React.FC<TTSViewProps> = ({
                     </span>
                   )}
 
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    {seg.outputPath && (
+                  {!seg.isSilence && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      {seg.outputPath && (
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          style={{ fontSize: '12px', padding: '4px 10px', color: 'var(--accent-purple)', borderColor: 'rgba(168, 85, 247, 0.3)' }}
+                          disabled={isGenerating || !seg.text.trim()}
+                          onClick={() => handleSynthesizeSingleWithNewSeed(seg.id)}
+                          title="シード値をランダムに変更して別テイクを生成"
+                        >
+                          <Dices size={13} />
+                          <span>別テイク</span>
+                        </button>
+                      )}
+
                       <button
                         type="button"
                         className="btn-secondary"
-                        style={{ fontSize: '12px', padding: '4px 10px', color: 'var(--accent-purple)', borderColor: 'rgba(168, 85, 247, 0.3)' }}
+                        style={{ fontSize: '12px', padding: '4px 12px' }}
                         disabled={isGenerating || !seg.text.trim()}
-                        onClick={() => handleSynthesizeSingleWithNewSeed(seg.id)}
-                        title="シード値をランダムに変更して別テイクを生成"
+                        onClick={() => handleSynthesizeSingle(seg.id)}
+                        title="この行を生成 (Ctrl+Enter)"
                       >
-                        <Dices size={13} />
-                        <span>別テイク</span>
+                        <Play size={13} />
+                        <span>この行を生成</span>
                       </button>
-                    )}
-
-                    <button
-                      type="button"
-                      className="btn-secondary"
-                      style={{ fontSize: '12px', padding: '4px 12px' }}
-                      disabled={isGenerating || !seg.text.trim()}
-                      onClick={() => handleSynthesizeSingle(seg.id)}
-                      title="この行を生成 (Ctrl+Enter)"
-                    >
-                      <Play size={13} />
-                      <span>この行を生成</span>
-                    </button>
-                  </div>
+                    </div>
+                  )}
                 </div>
               </div>
             );

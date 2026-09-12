@@ -16,7 +16,9 @@ export const SegmentAudioBar: React.FC<SegmentAudioBarProps> = ({ filePath, defa
   const [isNormalizing, setIsNormalizing] = useState(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
-  const audioUrl = `http://127.0.0.1:50021/api/file?path=${encodeURIComponent(filePath)}`;
+  const audioUrl = filePath.startsWith('data:')
+    ? filePath
+    : `http://127.0.0.1:50021/api/file?path=${encodeURIComponent(filePath)}`;
 
   useEffect(() => {
     const audio = new Audio(audioUrl);

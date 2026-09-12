@@ -93,6 +93,8 @@ export interface TextSegment {
   volume?: number;
   muted?: boolean;
   skipped?: boolean;
+  isSilence?: boolean;
+  silenceDuration?: number;
 }
 
 export interface Character {
