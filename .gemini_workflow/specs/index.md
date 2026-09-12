@@ -30,6 +30,7 @@
 | [20_cycle12_segment_individual_acting_and_speed.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/20_cycle12_segment_individual_acting_and_speed.md) | **サイクル12 セグメント個別演技指示・感情クイックチップ・個別話速微調整仕様** | セリフ単位の感情アコーディオン、喜怒哀楽囁き叫びクイックチップ、行ごとの話速スケール微調整 |
 | [21_cycle13_characters_audio_preview_and_clipboard_import.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/21_cycle13_characters_audio_preview_and_clipboard_import.md) | **サイクル13 キャラクター参照音声プレビュー・台本作成連携 & クリップボード即座台本インポート仕様** | 参照WAVのワンクリック試聴、キャラから台本への直通連携、クリップボードからの即座台本展開 |
 | [22_cycle14_history_analytics_cleanup_and_export.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/22_cycle14_history_analytics_cleanup_and_export.md) | **サイクル14 履歴統計サマリー・未お気に入り一括整理 & 履歴テキストエクスポート仕様** | 履歴総再生時間・件数メーター、未お気に入りテイク一括整理、履歴セリフ・話者リストのコピー書き出し |
+| [23_cycle15_undo_redo_and_shortcuts_guide.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/23_cycle15_undo_redo_and_shortcuts_guide.md) | **サイクル15 台本編集の Undo/Redo 履歴スタック & キーボードショートカット一覧ガイド仕様** | 台本操作(追加/削除/D&D/分割/置換等)のUndo/Redo(Ctrl+Z/Ctrl+Y)、操作一覧モーダル(?) |
 
 ---
 

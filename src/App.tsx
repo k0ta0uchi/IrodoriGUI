@@ -11,6 +11,7 @@ import { DockedLogTray } from './components/DockedLogTray';
 import { AudioPlayer } from './components/AudioPlayer';
 import { TutorialModal } from './components/TutorialModal';
 import { IntegrationGuideModal } from './components/IntegrationGuideModal';
+import { ShortcutsModal } from './components/ShortcutsModal';
 import { CandidateAudio, Character, GenerationParams, GenerationRecord, LogMessage, ServerStatus } from './types';
 import { openFileDialog } from './utils/dialog';
 import { ToastContainer } from './components/Toast';
@@ -80,6 +81,21 @@ export const App: React.FC = () => {
   const [isSettingRoot, setIsSettingRoot] = useState<boolean>(false);
   const [showTutorialModal, setShowTutorialModal] = useState<boolean>(false);
   const [showIntegrationGuideModal, setShowIntegrationGuideModal] = useState<boolean>(false);
+  const [showShortcutsModal, setShowShortcutsModal] = useState<boolean>(false);
+
+  // Global keydown listener for Shortcuts modal (?)
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const activeEl = document.activeElement;
+      const isInput = activeEl?.tagName === 'INPUT' || activeEl?.tagName === 'TEXTAREA';
+      if (!isInput && e.key === '?') {
+        e.preventDefault();
+        setShowShortcutsModal((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, []);
 
   // Check initial configuration & dismiss splash screen smoothly
   useEffect(() => {
@@ -489,6 +505,7 @@ export const App: React.FC = () => {
           status={serverStatus}
           onOpenTutorial={() => setShowTutorialModal(true)}
           onOpenIntegrationGuide={() => setShowIntegrationGuideModal(true)}
+          onOpenShortcuts={() => setShowShortcutsModal(true)}
         />
 
         <div className="content-area">
@@ -655,6 +672,12 @@ export const App: React.FC = () => {
         isOpen={showIntegrationGuideModal}
         onClose={() => setShowIntegrationGuideModal(false)}
         isRunning={serverStatus.is_running}
+      />
+
+      {/* キーボードショートカット一覧モーダル */}
+      <ShortcutsModal
+        isOpen={showShortcutsModal}
+        onClose={() => setShowShortcutsModal(false)}
       />
 
       {/* 非同期トースト通知 */}

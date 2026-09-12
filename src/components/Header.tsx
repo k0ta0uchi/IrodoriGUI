@@ -1,5 +1,5 @@
 import React from 'react';
-import { HelpCircle, Sparkles } from 'lucide-react';
+import { HelpCircle, Sparkles, Keyboard } from 'lucide-react';
 import { ServerStatus } from '../types';
 
 interface HeaderProps {
@@ -7,6 +7,7 @@ interface HeaderProps {
   status: ServerStatus;
   onOpenTutorial?: () => void;
   onOpenIntegrationGuide?: () => void;
+  onOpenShortcuts?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -14,6 +15,7 @@ export const Header: React.FC<HeaderProps> = ({
   status,
   onOpenTutorial,
   onOpenIntegrationGuide,
+  onOpenShortcuts,
 }) => {
   const getTabTitle = (tab: string) => {
     switch (tab) {
@@ -44,6 +46,26 @@ export const Header: React.FC<HeaderProps> = ({
       </div>
 
       <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+        {/* キーボードショートカット一覧ボタン */}
+        {onOpenShortcuts && (
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={onOpenShortcuts}
+            style={{
+              fontSize: '11.5px',
+              padding: '4px 10px',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '5px',
+            }}
+            title="キーボードショートカット一覧を表示 (?)"
+          >
+            <Keyboard size={13} style={{ color: 'var(--color-signal-teal)' }} />
+            <span>操作一覧</span>
+          </button>
+        )}
+
         {/* ガイドツアー呼び出しボタン */}
         {onOpenTutorial && (
           <button

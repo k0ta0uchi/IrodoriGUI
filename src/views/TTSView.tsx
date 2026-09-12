@@ -30,6 +30,8 @@ import {
   Dices,
   Search,
   ClipboardPaste,
+  Undo2,
+  Redo2,
 } from 'lucide-react';
 import { EmojiPalette } from '../components/EmojiPalette';
 import { DropZone } from '../components/DropZone';
@@ -55,6 +57,7 @@ import { generatePlainScriptText, generateDialogueScriptText } from '../utils/sc
 import { calculateScriptStats } from '../utils/scriptStats';
 import { EMOTION_CHIPS, applyEmotionChip, resolveSegmentGenerationParams } from '../utils/emotionChips';
 import { parseClipboardTextToSegments } from '../utils/clipboardImport';
+import { HistoryStack } from '../utils/historyStack';
 
 const STORAGE_KEY_PROMPT_HISTORY = 'irodori_prompt_history';
 
@@ -146,6 +149,64 @@ export const TTSView: React.FC<TTSViewProps> = ({
     },
   ]);
   const [activeSegmentId, setActiveSegmentId] = useState<string>('seg_1');
+
+  // Undo / Redo History Stack
+  const historyStackRef = useRef<HistoryStack<TextSegment[]>>(new HistoryStack<TextSegment[]>(segments, 25));
+  const [canUndo, setCanUndo] = useState<boolean>(false);
+  const [canRedo, setCanRedo] = useState<boolean>(false);
+
+  const syncHistoryFlags = () => {
+    setCanUndo(historyStackRef.current.canUndo());
+    setCanRedo(historyStackRef.current.canRedo());
+  };
+
+  const pushSegmentsSnapshot = (nextSegments: TextSegment[]) => {
+    historyStackRef.current.push(nextSegments);
+    syncHistoryFlags();
+  };
+
+  const handleUndo = () => {
+    const prev = historyStackRef.current.undo();
+    if (prev) {
+      setSegments(prev);
+      syncHistoryFlags();
+    }
+  };
+
+  const handleRedo = () => {
+    const next = historyStackRef.current.redo();
+    if (next) {
+      setSegments(next);
+      syncHistoryFlags();
+    }
+  };
+
+  // Keyboard shortcut listener for Undo/Redo
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const activeEl = document.activeElement;
+      const isInput = activeEl?.tagName === 'INPUT' || activeEl?.tagName === 'TEXTAREA';
+
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
+        if (!isInput) {
+          e.preventDefault();
+          handleUndo();
+        }
+      } else if (
+        ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') ||
+        ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'z')
+      ) {
+        if (!isInput) {
+          e.preventDefault();
+          handleRedo();
+        }
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, []);
+
   const [batchProgress, setBatchProgress] = useState<{ current: number; total: number; activeText: string } | null>(null);
   const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
@@ -372,6 +433,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
         return;
       }
       const isCurrentEmpty = segments.length === 1 && !segments[0].text.trim();
+      pushSegmentsSnapshot(segments);
       if (isCurrentEmpty) {
         setSegments(newSegs);
         alert(`クリップボードから ${newSegs.length} 行の台本を展開しました！`);
@@ -489,6 +551,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
   const [showSearchReplaceModal, setShowSearchReplaceModal] = useState<boolean>(false);
 
   const handleApplySearchReplace = (updated: TextSegment[], count: number) => {
+    pushSegmentsSnapshot(segments);
     setSegments(updated);
     alert(`${count} 箇所のテキストを一括置換しました。`);
   };
@@ -498,6 +561,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
   const handleAutoSplitOverlength = () => {
     const { updatedSegments, splitCount } = autoSplitOverlengthSegments(segments, 250);
     if (splitCount > 0) {
+      pushSegmentsSnapshot(segments);
       setSegments(updatedSegments);
       alert(`${splitCount} 件の長文セグメントを自然な文章単位に自動分割しました。`);
     } else {
@@ -703,6 +767,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
       return;
     }
     if (window.confirm(`選択した ${selectedSegmentIds.size} 件のセグメントを一括削除しますか？`)) {
+      pushSegmentsSnapshot(segments);
       setSegments((prev) => prev.filter((s) => !selectedSegmentIds.has(s.id)));
       setSelectedSegmentIds(new Set());
     }
@@ -713,6 +778,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
     if (selectedSegmentIds.size === 0) return;
     // Check if any selected segment is unmuted
     const hasUnmuted = segments.some((s) => selectedSegmentIds.has(s.id) && !s.muted);
+    pushSegmentsSnapshot(segments);
     setSegments((prev) =>
       prev.map((s) => (selectedSegmentIds.has(s.id) ? { ...s, muted: hasUnmuted } : s))
     );
@@ -722,6 +788,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
   const handleSanitizeScript = () => {
     const { updatedSegments, modifiedCount } = sanitizeAllSegments(segments);
     if (modifiedCount > 0) {
+      pushSegmentsSnapshot(segments);
       setSegments(updatedSegments);
       alert(`${modifiedCount} 件のセグメントの全角英数・不要空白をクリーンアップしました！`);
     } else {
@@ -849,6 +916,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
 
   // Segment Management
   const handleAddSegment = (initialText: string = '') => {
+    pushSegmentsSnapshot(segments);
     const newSeg: TextSegment = {
       id: Math.random().toString(36).substring(2, 9),
       text: initialText,
@@ -860,6 +928,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
 
   const handleRemoveSegment = (id: string) => {
     if (segments.length <= 1) return;
+    pushSegmentsSnapshot(segments);
     setSegments((prev) => prev.filter((s) => s.id !== id));
     setSelectedSegmentIds((prev) => {
       const next = new Set(prev);
@@ -876,6 +945,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
 
   const handleMoveSegmentUp = (index: number) => {
     if (index <= 0) return;
+    pushSegmentsSnapshot(segments);
     setSegments((prev) => {
       const next = [...prev];
       const temp = next[index - 1];
@@ -887,6 +957,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
 
   const handleMoveSegmentDown = (index: number) => {
     if (index >= segments.length - 1) return;
+    pushSegmentsSnapshot(segments);
     setSegments((prev) => {
       const next = [...prev];
       const temp = next[index + 1];
@@ -899,6 +970,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
   const handleDuplicateSegment = (index: number) => {
     const src = segments[index];
     if (!src) return;
+    pushSegmentsSnapshot(segments);
     const newSeg: TextSegment = {
       ...src,
       id: Math.random().toString(36).substring(2, 9),
@@ -915,6 +987,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
 
   const handleInsertSegmentBelow = (index: number) => {
     const current = segments[index];
+    pushSegmentsSnapshot(segments);
     const newSeg: TextSegment = {
       id: Math.random().toString(36).substring(2, 9),
       text: '',
@@ -932,12 +1005,14 @@ export const TTSView: React.FC<TTSViewProps> = ({
   const handleCleanSegmentText = (id: string) => {
     const seg = segments.find((s) => s.id === id);
     if (!seg || !seg.text) return;
+    pushSegmentsSnapshot(segments);
     const cleaned = cleanScriptText(seg.text);
     handleUpdateSegment(id, cleaned);
   };
 
   const handleBulkSetSpeaker = (speakerId: number | undefined) => {
     if (selectedSegmentIds.size === 0) return;
+    pushSegmentsSnapshot(segments);
     setSegments((prev) =>
       prev.map((s) => (selectedSegmentIds.has(s.id) ? { ...s, speakerId } : s))
     );
@@ -951,6 +1026,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
     const splitTexts = splitTextIntoSegments(target.text);
     if (splitTexts.length <= 1) return;
 
+    pushSegmentsSnapshot(segments);
     const targetIdx = segments.findIndex((s) => s.id === id);
     const newSegs: TextSegment[] = splitTexts.map((txt) => ({
       id: Math.random().toString(36).substring(2, 9),
@@ -1123,6 +1199,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
   const handleClearAllSegments = () => {
     if (segments.length === 1 && !segments[0].text.trim() && !segments[0].outputPath) return;
     if (window.confirm('すべての台本セグメントを初期状態（1行）にリセットしますか？\n（入力した文章と生成結果はクリアされます）')) {
+      pushSegmentsSnapshot(segments);
       setSegments([
         {
           id: Math.random().toString(36).substring(2, 9),
@@ -1691,6 +1768,47 @@ export const TTSView: React.FC<TTSViewProps> = ({
               <span>⚡ 自動再生</span>
             </label>
 
+            <div style={{ display: 'flex', alignItems: 'center', gap: '2px' }}>
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={!canUndo}
+                style={{
+                  fontSize: '12px',
+                  padding: '4px 8px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '3px',
+                  opacity: canUndo ? 1 : 0.4,
+                  cursor: canUndo ? 'pointer' : 'not-allowed',
+                }}
+                onClick={handleUndo}
+                title="台本操作を元に戻す (Ctrl+Z)"
+              >
+                <Undo2 size={13} />
+                <span>戻す</span>
+              </button>
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={!canRedo}
+                style={{
+                  fontSize: '12px',
+                  padding: '4px 8px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '3px',
+                  opacity: canRedo ? 1 : 0.4,
+                  cursor: canRedo ? 'pointer' : 'not-allowed',
+                }}
+                onClick={handleRedo}
+                title="台本操作をやり直す (Ctrl+Y / Ctrl+Shift+Z)"
+              >
+                <Redo2 size={13} />
+                <span>進む</span>
+              </button>
+            </div>
+
             <button
               type="button"
               className="btn-secondary"
@@ -2022,6 +2140,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
                 onDrop={(e) => {
                   e.preventDefault();
                   if (draggedIndex !== null && draggedIndex !== idx) {
+                    pushSegmentsSnapshot(segments);
                     setSegments((prev) => reorderArray(prev, draggedIndex, idx));
                   }
                   setDraggedIndex(null);
