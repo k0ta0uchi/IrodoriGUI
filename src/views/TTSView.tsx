@@ -254,6 +254,8 @@ export const TTSView: React.FC<TTSViewProps> = ({
       if (char.caption && char.caption.trim()) {
         setCaption(char.caption.trim());
         setShowCaptionSection(true);
+      } else {
+        setCaption('');
       }
     }
   };
