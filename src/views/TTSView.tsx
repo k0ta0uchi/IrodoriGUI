@@ -35,6 +35,7 @@ import {
   Wind,
   Hash,
   Combine,
+  Quote,
 } from 'lucide-react';
 import { EmojiPalette } from '../components/EmojiPalette';
 import { DropZone } from '../components/DropZone';
@@ -68,6 +69,7 @@ import { assistSegmentsPunctuation } from '../utils/punctuationAssist';
 import { addPeriodsToSegments, removePeriodsFromSegments } from '../utils/periodNormalizer';
 import { swapSpeakerInSegments } from '../utils/speakerSwap';
 import { mergeAdjacentSegments } from '../utils/segmentMerge';
+import { stripQuotesFromSegments, wrapQuotesOnSegments } from '../utils/quoteNormalizer';
 
 const STORAGE_KEY_PROMPT_HISTORY = 'irodori_prompt_history';
 
@@ -926,6 +928,30 @@ export const TTSView: React.FC<TTSViewProps> = ({
     }
   };
 
+  // Strip outer quotes from segments
+  const handleStripQuotes = () => {
+    const { updatedSegments, modifiedCount } = stripQuotesFromSegments(segments);
+    if (modifiedCount > 0) {
+      pushSegmentsSnapshot(segments);
+      setSegments(updatedSegments);
+      alert(`${modifiedCount} 件のセグメントから外側の括弧（「」『』等）を除去しました！\nTTSの読み上げ精度が向上します。`);
+    } else {
+      alert('外側に括弧が付いているセグメントはありませんでした。');
+    }
+  };
+
+  // Wrap segments in Japanese quotes
+  const handleWrapQuotes = () => {
+    const { updatedSegments, modifiedCount } = wrapQuotesOnSegments(segments);
+    if (modifiedCount > 0) {
+      pushSegmentsSnapshot(segments);
+      setSegments(updatedSegments);
+      alert(`${modifiedCount} 件のセグメントをかぎ括弧（「」）で囲みました！`);
+    } else {
+      alert('すべてのセグメントが既にかぎ括弧等で囲まれています。');
+    }
+  };
+
   // Continuous Sequential Playback
   const handlePlayAll = () => {
     const generatedSegs = segments.filter((s) => s.outputPath);
@@ -961,6 +987,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
 
       const url = `http://127.0.0.1:50021/api/file?path=${encodeURIComponent(currentSeg.outputPath!)}`;
       const audio = new Audio(url);
+      audio.volume = Math.min(1.0, currentSeg.volume ?? 1.0);
       audioRef.current = audio;
 
       audio.onended = () => {
@@ -2058,6 +2085,17 @@ export const TTSView: React.FC<TTSViewProps> = ({
               type="button"
               className="btn-secondary"
               style={{ fontSize: '12px', padding: '4px 10px', display: 'flex', alignItems: 'center', gap: '4px' }}
+              onClick={(e) => (e.shiftKey ? handleWrapQuotes() : handleStripQuotes())}
+              title="セリフ外側の括弧（「」『』等）を一括除去してTTSに最適化（Shift+クリックでかぎ括弧を付与）"
+            >
+              <Quote size={13} style={{ color: 'var(--color-signal-teal)' }} />
+              <span>「」括弧</span>
+            </button>
+
+            <button
+              type="button"
+              className="btn-secondary"
+              style={{ fontSize: '12px', padding: '4px 10px', display: 'flex', alignItems: 'center', gap: '4px' }}
               onClick={() => setShowGotoLineModal(true)}
               title="指定した行番号へジャンプ (Ctrl+G)"
             >
@@ -2691,16 +2729,16 @@ export const TTSView: React.FC<TTSViewProps> = ({
                       <span style={{ fontSize: '11.5px', color: 'var(--color-signal-teal)', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '5px' }}>
                         🎭 この行固有の演技・声質指示プロンプト
                       </span>
-                      {(seg.caption || seg.durationScale) && (
+                      {(seg.caption || seg.durationScale || seg.volume) && (
                         <button
                           type="button"
                           style={{ background: 'none', border: 'none', color: 'var(--color-ash)', fontSize: '11px', cursor: 'pointer', padding: '1px 4px' }}
                           onClick={() => {
                             setSegments((prev) =>
-                              prev.map((s) => (s.id === seg.id ? { ...s, caption: undefined, durationScale: undefined } : s))
+                              prev.map((s) => (s.id === seg.id ? { ...s, caption: undefined, durationScale: undefined, volume: undefined } : s))
                             );
                           }}
-                          title="この行の個別演技指示と話速をリセット"
+                          title="この行の個別演技指示・話速・音量をリセット"
                         >
                           クリア
                         </button>
@@ -2775,6 +2813,41 @@ export const TTSView: React.FC<TTSViewProps> = ({
                             onClick={() => {
                               setSegments((prev) =>
                                 prev.map((s) => (s.id === seg.id ? { ...s, durationScale: opt.scale } : s))
+                              );
+                            }}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* 個別音量ゲイン調整 */}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', fontSize: '11px', color: 'var(--color-fog)' }}>
+                      <span>音量微調整:</span>
+                      {[
+                        { label: '小声 (50%)', vol: 0.5 },
+                        { label: '控えめ (80%)', vol: 0.8 },
+                        { label: '標準 (100%)', vol: undefined },
+                        { label: '大きめ (120%)', vol: 1.2 },
+                        { label: '大声 (150%)', vol: 1.5 },
+                      ].map((opt, vIdx) => {
+                        const isSelected = (seg.volume === undefined && opt.vol === undefined) || seg.volume === opt.vol;
+                        return (
+                          <button
+                            key={vIdx}
+                            type="button"
+                            className="btn-secondary"
+                            style={{
+                              fontSize: '10px',
+                              padding: '1px 6px',
+                              background: isSelected ? 'rgba(228, 242, 34, 0.15)' : 'transparent',
+                              borderColor: isSelected ? 'var(--color-acid-lime)' : 'var(--color-graphite)',
+                              color: isSelected ? 'var(--color-acid-lime)' : 'var(--color-fog)',
+                            }}
+                            onClick={() => {
+                              setSegments((prev) =>
+                                prev.map((s) => (s.id === seg.id ? { ...s, volume: opt.vol } : s))
                               );
                             }}
                           >

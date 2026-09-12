@@ -35,6 +35,7 @@
 | [25_cycle17_character_management_sort_and_backup.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/25_cycle17_character_management_sort_and_backup.md) | **サイクル17 キャラクター管理のソート切替・統計サマリー & JSONバックアップ・復元仕様** | キャラ一覧ソート(⭐/名前/ID/音声有無)、統計サマリー、JSONバックアップ・復元 |
 | [26_cycle18_goto_line_and_period_normalizer.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/26_cycle18_goto_line_and_period_normalizer.md) | **サイクル18 指定行ジャンプ (Ctrl+G) & 文末句点（。）一括付与・除去仕様** | 行ジャンプモーダル(Ctrl+G)、文末句点スマート付与・除去(Shift+クリック) |
 | [27_cycle19_speaker_swap_and_segment_merge.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/27_cycle19_speaker_swap_and_segment_merge.md) | **サイクル19 話者一括置換 (配役変更) & セグメント結合 (マージ)仕様** | 話者一括置換モーダル、下の行とのテキスト結合マージ(Combine) |
+| [28_cycle20_quote_normalizer_and_segment_volume.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/28_cycle20_quote_normalizer_and_segment_volume.md) | **サイクル20 セリフ括弧（「」）一括整形 & セグメント音量微調整倍率仕様** | かぎ括弧一括除去・付与(「」括弧ボタン)、各セグメントの音量倍率(50%-150%)オーバーライド |
 
 ---
 
