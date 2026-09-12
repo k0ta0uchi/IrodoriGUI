@@ -34,6 +34,7 @@ import {
   Redo2,
   Wind,
   Hash,
+  Combine,
 } from 'lucide-react';
 import { EmojiPalette } from '../components/EmojiPalette';
 import { DropZone } from '../components/DropZone';
@@ -43,6 +44,7 @@ import { DictionaryModal } from '../components/DictionaryModal';
 import { SegmentAudioBar } from '../components/SegmentAudioBar';
 import { SearchReplaceModal } from '../components/SearchReplaceModal';
 import { GotoLineModal } from '../components/GotoLineModal';
+import { SpeakerSwapModal } from '../components/SpeakerSwapModal';
 import { CandidateAudio, Character, GenerationParams, TextSegment } from '../types';
 import { openFileDialog, saveFileDialog } from '../utils/dialog';
 import { splitTextIntoSegments } from '../utils/textSplitter';
@@ -64,6 +66,8 @@ import { HistoryStack } from '../utils/historyStack';
 import { saveScriptDraft, loadScriptDraft, clearScriptDraft } from '../utils/draftStorage';
 import { assistSegmentsPunctuation } from '../utils/punctuationAssist';
 import { addPeriodsToSegments, removePeriodsFromSegments } from '../utils/periodNormalizer';
+import { swapSpeakerInSegments } from '../utils/speakerSwap';
+import { mergeAdjacentSegments } from '../utils/segmentMerge';
 
 const STORAGE_KEY_PROMPT_HISTORY = 'irodori_prompt_history';
 
@@ -189,6 +193,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
 
   // Go to Line Modal State
   const [showGotoLineModal, setShowGotoLineModal] = useState<boolean>(false);
+  const [showSpeakerSwapModal, setShowSpeakerSwapModal] = useState<boolean>(false);
 
   // Keyboard shortcut listener for Undo/Redo and Go to line
   useEffect(() => {
@@ -898,6 +903,26 @@ export const TTSView: React.FC<TTSViewProps> = ({
       alert(`${modifiedCount} 件のセグメント末尾の句点（。）を除去しました！`);
     } else {
       alert('末尾に句点（。）があるセグメントはありませんでした。');
+    }
+  };
+
+  // Bulk swap speaker in script
+  const handleApplySpeakerSwap = (fromSpeakerId: number | undefined, toSpeakerId: number | undefined) => {
+    const { updatedSegments, swappedCount } = swapSpeakerInSegments(segments, fromSpeakerId, toSpeakerId);
+    if (swappedCount > 0) {
+      pushSegmentsSnapshot(segments);
+      setSegments(updatedSegments);
+      alert(`${swappedCount} 件のセグメントの話者を一括置換しました！`);
+    }
+  };
+
+  // Merge segment with adjacent next segment
+  const handleMergeSegmentWithNext = (index: number) => {
+    if (index >= segments.length - 1) return;
+    pushSegmentsSnapshot(segments);
+    const { updatedSegments, success } = mergeAdjacentSegments(segments, index);
+    if (success) {
+      setSegments(updatedSegments);
     }
   };
 
@@ -2043,6 +2068,17 @@ export const TTSView: React.FC<TTSViewProps> = ({
             <button
               type="button"
               className="btn-secondary"
+              style={{ fontSize: '12px', padding: '4px 10px', display: 'flex', alignItems: 'center', gap: '4px' }}
+              onClick={() => setShowSpeakerSwapModal(true)}
+              title="台本内の特定の話者を別のキャラクターへ一括置換 (配役変更)"
+            >
+              <Users size={13} style={{ color: 'var(--color-signal-teal)' }} />
+              <span>話者置換</span>
+            </button>
+
+            <button
+              type="button"
+              className="btn-secondary"
               style={{
                 fontSize: '12px',
                 padding: '4px 10px',
@@ -2536,6 +2572,19 @@ export const TTSView: React.FC<TTSViewProps> = ({
                       <Scissors size={13} />
                       <span>文末で区切る</span>
                     </button>
+
+                    {idx < segments.length - 1 && (
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        style={{ padding: '2px 8px', fontSize: '11px', display: 'flex', alignItems: 'center', gap: '3px' }}
+                        onClick={() => handleMergeSegmentWithNext(idx)}
+                        title="下の行と文章を結合して1つの行にまとめます"
+                      >
+                        <Combine size={12} />
+                        <span>結合</span>
+                      </button>
+                    )}
 
                     <button
                       type="button"
@@ -3067,6 +3116,15 @@ export const TTSView: React.FC<TTSViewProps> = ({
         currentLineIndex={segments.findIndex((s) => s.id === activeSegmentId) >= 0 ? segments.findIndex((s) => s.id === activeSegmentId) : 0}
         onJump={handleJumpToLine}
         onClose={() => setShowGotoLineModal(false)}
+      />
+
+      {/* 話者一括置換モーダル */}
+      <SpeakerSwapModal
+        isOpen={showSpeakerSwapModal}
+        onClose={() => setShowSpeakerSwapModal(false)}
+        segments={segments}
+        characters={characters}
+        onApplySwap={handleApplySpeakerSwap}
       />
 
       {/* 連続通し再生用オーディオ要素 */}

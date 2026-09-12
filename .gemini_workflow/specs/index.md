@@ -34,6 +34,7 @@
 | [24_cycle16_auto_save_draft_and_punctuation_assist.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/24_cycle16_auto_save_draft_and_punctuation_assist.md) | **サイクル16 台本自動下書き保存（オートセーブ＆復元） & 読点アシスト（息継ぎ・ブレス挿入）仕様** | 台本自動下書き保存/復元(debounce)、読点自動補正(息継ぎ)、文字数・上限超過警告バッジ |
 | [25_cycle17_character_management_sort_and_backup.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/25_cycle17_character_management_sort_and_backup.md) | **サイクル17 キャラクター管理のソート切替・統計サマリー & JSONバックアップ・復元仕様** | キャラ一覧ソート(⭐/名前/ID/音声有無)、統計サマリー、JSONバックアップ・復元 |
 | [26_cycle18_goto_line_and_period_normalizer.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/26_cycle18_goto_line_and_period_normalizer.md) | **サイクル18 指定行ジャンプ (Ctrl+G) & 文末句点（。）一括付与・除去仕様** | 行ジャンプモーダル(Ctrl+G)、文末句点スマート付与・除去(Shift+クリック) |
+| [27_cycle19_speaker_swap_and_segment_merge.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/27_cycle19_speaker_swap_and_segment_merge.md) | **サイクル19 話者一括置換 (配役変更) & セグメント結合 (マージ)仕様** | 話者一括置換モーダル、下の行とのテキスト結合マージ(Combine) |
 
 ---
 
