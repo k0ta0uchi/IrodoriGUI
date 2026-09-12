@@ -29,6 +29,7 @@ import {
   GripVertical,
   Dices,
   Search,
+  ClipboardPaste,
 } from 'lucide-react';
 import { EmojiPalette } from '../components/EmojiPalette';
 import { DropZone } from '../components/DropZone';
@@ -53,6 +54,7 @@ import { getPinnedCharacterIds, sortCharactersWithPins } from '../utils/characte
 import { generatePlainScriptText, generateDialogueScriptText } from '../utils/scriptClipboard';
 import { calculateScriptStats } from '../utils/scriptStats';
 import { EMOTION_CHIPS, applyEmotionChip, resolveSegmentGenerationParams } from '../utils/emotionChips';
+import { parseClipboardTextToSegments } from '../utils/clipboardImport';
 
 const STORAGE_KEY_PROMPT_HISTORY = 'irodori_prompt_history';
 
@@ -108,6 +110,8 @@ interface TTSViewProps {
   onClearRestoreText?: () => void;
   appendData?: { text: string; caption?: string; speakerId?: number } | { text: string; caption?: string; speakerId?: number }[] | null;
   onClearAppendData?: () => void;
+  targetCharacterId?: string | null;
+  onClearTargetCharacterId?: () => void;
 }
 
 export const TTSView: React.FC<TTSViewProps> = ({
@@ -123,6 +127,8 @@ export const TTSView: React.FC<TTSViewProps> = ({
   onClearRestoreText,
   appendData,
   onClearAppendData,
+  targetCharacterId,
+  onClearTargetCharacterId,
 }) => {
   const [selectedCharId, setSelectedCharId] = useState<string>('');
   
@@ -341,6 +347,40 @@ export const TTSView: React.FC<TTSViewProps> = ({
       } else {
         setCaption('');
       }
+    }
+  };
+
+  // Sync targetCharacterId from external trigger (e.g. CharactersView "Create Script")
+  useEffect(() => {
+    if (targetCharacterId) {
+      handleSelectCharacter(targetCharacterId);
+      onClearTargetCharacterId?.();
+    }
+  }, [targetCharacterId]);
+
+  // Quick paste & expand script from clipboard
+  const handlePasteScriptFromClipboard = async () => {
+    try {
+      const text = await navigator.clipboard.readText();
+      if (!text || !text.trim()) {
+        alert('クリップボードにテキストがありません。');
+        return;
+      }
+      const newSegs = parseClipboardTextToSegments(text);
+      if (newSegs.length === 0) {
+        alert('読み込める文章が見つかりませんでした。');
+        return;
+      }
+      const isCurrentEmpty = segments.length === 1 && !segments[0].text.trim();
+      if (isCurrentEmpty) {
+        setSegments(newSegs);
+        alert(`クリップボードから ${newSegs.length} 行の台本を展開しました！`);
+      } else {
+        setSegments((prev) => [...prev, ...newSegs]);
+        alert(`クリップボードから ${newSegs.length} 行の台本を追加しました！`);
+      }
+    } catch (err) {
+      alert('クリップボードの読み取りに失敗しました: ' + err);
     }
   };
 
@@ -1660,6 +1700,17 @@ export const TTSView: React.FC<TTSViewProps> = ({
             >
               <FileText size={13} />
               <span>台本読込 (.txt/.csv)</span>
+            </button>
+
+            <button
+              type="button"
+              className="btn-secondary"
+              style={{ fontSize: '12px', padding: '4px 10px', display: 'flex', alignItems: 'center', gap: '4px' }}
+              onClick={handlePasteScriptFromClipboard}
+              title="クリップボードにコピーしたテキストを貼り付け、文末・改行で台本セグメントに自動展開"
+            >
+              <ClipboardPaste size={13} style={{ color: 'var(--color-signal-teal)' }} />
+              <span>貼付展開</span>
             </button>
 
             <button

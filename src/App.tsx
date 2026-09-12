@@ -67,6 +67,12 @@ export const App: React.FC = () => {
   const [latestCandidates, setLatestCandidates] = useState<CandidateAudio[]>([]);
   const [history, setHistory] = useState<GenerationRecord[]>([]);
   const [logs, setLogs] = useState<LogMessage[]>([]);
+  const [targetTtsCharId, setTargetTtsCharId] = useState<string | null>(null);
+
+  const handleSelectCharacterForTTS = (charId: string) => {
+    setTargetTtsCharId(charId);
+    setActiveTab('tts');
+  };
 
   // Modal states
   const [showInitModal, setShowInitModal] = useState<boolean>(false);
@@ -500,11 +506,17 @@ export const App: React.FC = () => {
               onClearRestoreData={() => setTtsRestoreData(null)}
               appendData={ttsAppendData}
               onClearAppendData={() => setTtsAppendData(null)}
+              targetCharacterId={targetTtsCharId}
+              onClearTargetCharacterId={() => setTargetTtsCharId(null)}
             />
           </div>
 
           <div style={{ display: activeTab === 'characters' ? 'block' : 'none' }}>
-            <CharactersView characters={characters} setCharacters={setCharacters} />
+            <CharactersView
+              characters={characters}
+              setCharacters={setCharacters}
+              onSelectForTTS={handleSelectCharacterForTTS}
+            />
           </div>
 
           <div style={{ display: activeTab === 'settings' ? 'block' : 'none' }}>

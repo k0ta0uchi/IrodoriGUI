@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Plus, Trash2, UserCheck, FileAudio, Folder, ChevronUp, ChevronDown, Hash, Copy, Search, Star } from 'lucide-react';
+import React, { useState, useRef, useEffect } from 'react';
+import { Plus, Trash2, UserCheck, FileAudio, Folder, ChevronUp, ChevronDown, Hash, Copy, Search, Star, Play, Square, Mic } from 'lucide-react';
 import { Character } from '../types';
 import { DropZone } from '../components/DropZone';
 import { openFileDialog } from '../utils/dialog';
@@ -8,14 +8,45 @@ import { getPinnedCharacterIds, togglePinnedCharacterId, sortCharactersWithPins 
 interface CharactersViewProps {
   characters: Character[];
   setCharacters: React.Dispatch<React.SetStateAction<Character[]>>;
+  onSelectForTTS?: (characterId: string) => void;
 }
 
 export const CharactersView: React.FC<CharactersViewProps> = ({
   characters,
   setCharacters,
+  onSelectForTTS,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [pinnedIds, setPinnedIds] = useState<string[]>(() => getPinnedCharacterIds());
+  const [playingWavPath, setPlayingWavPath] = useState<string | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+
+  // Toggle play/pause for reference WAV
+  const handleTogglePlayWav = (wavPath: string) => {
+    if (playingWavPath === wavPath) {
+      if (audioRef.current) {
+        audioRef.current.pause();
+      }
+      setPlayingWavPath(null);
+    } else {
+      setPlayingWavPath(wavPath);
+      if (audioRef.current) {
+        audioRef.current.src = `http://127.0.0.1:50021/api/file?path=${encodeURIComponent(wavPath)}`;
+        audioRef.current.play().catch((err) => {
+          console.warn('Reference wav playback error:', err);
+          setPlayingWavPath(null);
+        });
+      }
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      if (audioRef.current) {
+        audioRef.current.pause();
+      }
+    };
+  }, []);
 
   const handleTogglePin = (id: string) => {
     const updated = togglePinnedCharacterId(id);
@@ -213,6 +244,25 @@ export const CharactersView: React.FC<CharactersViewProps> = ({
                   </div>
 
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    {onSelectForTTS && (
+                      <button
+                        type="button"
+                        className="btn-primary"
+                        style={{
+                          padding: '4px 10px',
+                          fontSize: '12px',
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: '5px',
+                        }}
+                        onClick={() => onSelectForTTS(char.id)}
+                        title="このキャラクターを選択して台本作成画面に切り替えます"
+                      >
+                        <Mic size={13} />
+                        <span>台本を作成</span>
+                      </button>
+                    )}
+
                     <button
                       type="button"
                       className="btn-secondary"
@@ -273,11 +323,31 @@ export const CharactersView: React.FC<CharactersViewProps> = ({
                   {char.ref_wavs.length > 0 && (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '3px', marginTop: '6px' }}>
                       {char.ref_wavs.map((w, wi) => (
-                        <div key={wi} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'var(--color-obsidian)', padding: '5px 8px', borderRadius: 'var(--radius-badges)', fontSize: '11px', border: '1px solid var(--color-graphite)' }}>
+                        <div key={wi} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'var(--color-obsidian)', padding: '5px 8px', borderRadius: 'var(--radius-badges)', fontSize: '11px', border: `1px solid ${playingWavPath === w ? 'var(--color-acid-lime)' : 'var(--color-graphite)'}` }}>
                           <span style={{ display: 'flex', alignItems: 'center', gap: '6px', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                            <button
+                              type="button"
+                              style={{
+                                background: playingWavPath === w ? 'var(--color-acid-lime)' : 'rgba(255,255,255,0.08)',
+                                border: 'none',
+                                color: playingWavPath === w ? 'var(--color-void)' : 'var(--color-mist)',
+                                cursor: 'pointer',
+                                borderRadius: '50%',
+                                width: '20px',
+                                height: '20px',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                flexShrink: 0,
+                              }}
+                              onClick={() => handleTogglePlayWav(w)}
+                              title={playingWavPath === w ? 'プレビュー停止' : 'この参照音声を試聴'}
+                            >
+                              {playingWavPath === w ? <Square size={10} fill="currentColor" /> : <Play size={10} fill="currentColor" />}
+                            </button>
                             <span style={{ fontWeight: 510, color: 'var(--color-fog)', fontFamily: 'var(--font-mono)' }}>#{wi + 1}</span>
                             <FileAudio size={12} style={{ color: 'var(--color-mist)' }} />
-                            <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', color: 'var(--color-mist)' }}>{w}</span>
+                            <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', color: playingWavPath === w ? 'var(--color-paper)' : 'var(--color-mist)' }}>{w}</span>
                           </span>
                           <div style={{ display: 'flex', alignItems: 'center', gap: '2px' }}>
                             <button
@@ -368,6 +438,13 @@ export const CharactersView: React.FC<CharactersViewProps> = ({
         })}
         </div>
       )}
+
+      {/* 参照音声プレビュー用オーディオ要素 */}
+      <audio
+        ref={audioRef}
+        onEnded={() => setPlayingWavPath(null)}
+        style={{ display: 'none' }}
+      />
     </div>
   );
 };
