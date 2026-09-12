@@ -50,6 +50,7 @@ import { estimateSpokenDuration } from '../utils/durationEstimator';
 import { autoSplitOverlengthSegments } from '../utils/splitOverlength';
 import { sanitizeAllSegments } from '../utils/textSanitizer';
 import { getPinnedCharacterIds, sortCharactersWithPins } from '../utils/characterFavorites';
+import { generatePlainScriptText, generateDialogueScriptText } from '../utils/scriptClipboard';
 
 const STORAGE_KEY_PROMPT_HISTORY = 'irodori_prompt_history';
 
@@ -348,6 +349,23 @@ export const TTSView: React.FC<TTSViewProps> = ({
     } else {
       alert('256文字を超えているセグメントはありません。');
     }
+  };
+
+  // Copy Full Script to Clipboard (with or without speaker names)
+  const handleCopyScriptText = (includeSpeakers: boolean = false) => {
+    const text = includeSpeakers
+      ? generateDialogueScriptText(segments, characters)
+      : generatePlainScriptText(segments);
+    if (!text) {
+      alert('コピーする台本テキストがありません。');
+      return;
+    }
+    navigator.clipboard.writeText(text);
+    alert(
+      includeSpeakers
+        ? `話者名付き台本 (${segments.length} 行) をクリップボードにコピーしました！`
+        : `プレーン台本 (${segments.length} 行) をクリップボードにコピーしました！`
+    );
   };
 
   // Import script from .txt, .md, .csv, .tsv
@@ -1492,6 +1510,17 @@ export const TTSView: React.FC<TTSViewProps> = ({
               type="button"
               className="btn-secondary"
               style={{ fontSize: '12px', padding: '4px 10px', display: 'flex', alignItems: 'center', gap: '4px' }}
+              onClick={(e) => handleCopyScriptText(e.shiftKey)}
+              title="台本全セグメントをクリップボードにコピー（Shift+クリックで【話者名】付きでコピー）"
+            >
+              <Copy size={13} />
+              <span>台本コピー</span>
+            </button>
+
+            <button
+              type="button"
+              className="btn-secondary"
+              style={{ fontSize: '12px', padding: '4px 10px', display: 'flex', alignItems: 'center', gap: '4px' }}
               onClick={() => setShowSearchReplaceModal(true)}
               title="台本テキストの一括検索・置換モーダルを開く"
             >
@@ -2083,6 +2112,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
                       <span>生成完了</span>
                       <SegmentAudioBar
                         filePath={seg.outputPath}
+                        defaultFileName={`${String(idx + 1).padStart(3, '0')}_${((characters.find((c) => c.speaker_id === seg.speakerId) || (selectedCharId ? characters.find((c) => c.id === selectedCharId) : undefined))?.name || '話者').replace(/[/\\?%*:|"<>]/g, '')}_${(seg.text.slice(0, 10)).replace(/[/\\?%*:|"<>]/g, '').trim() || 'audio'}.wav`}
                         onNormalized={(newPath) => {
                           setSegments((prev) =>
                             prev.map((s) => (s.id === seg.id ? { ...s, outputPath: newPath } : s))

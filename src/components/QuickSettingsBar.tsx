@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { Sliders, Zap, Volume2, Sparkles, Dices, ChevronDown, ChevronUp, FastForward, ExternalLink } from 'lucide-react';
+import { Sliders, Zap, Volume2, Sparkles, Dices, ChevronDown, ChevronUp, FastForward, ExternalLink, Save } from 'lucide-react';
 import { GenerationParams } from '../types';
+import { loadQuickPresets, updateQuickPresetSlot, QuickPreset } from '../utils/quickPresets';
 
 interface QuickSettingsBarProps {
   params: GenerationParams;
@@ -16,6 +17,29 @@ export const QuickSettingsBar: React.FC<QuickSettingsBarProps> = ({
   onNavigateToSettings,
 }) => {
   const [isExpanded, setIsExpanded] = useState<boolean>(false);
+  const [presets, setPresets] = useState<QuickPreset[]>(() => loadQuickPresets());
+
+  const handleApplyPreset = (preset: QuickPreset) => {
+    setParams((prev) => ({
+      ...prev,
+      duration_scale: preset.duration_scale,
+      cfg_scale_text: preset.cfg_scale_text,
+      cfg_scale_speaker: preset.cfg_scale_speaker,
+      num_steps: preset.num_steps,
+    }));
+  };
+
+  const handleSaveCurrentToPreset = (presetId: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    const updated = updateQuickPresetSlot(presetId, {
+      duration_scale: params.duration_scale ?? 1.0,
+      cfg_scale_text: params.cfg_scale_text ?? 3.0,
+      cfg_scale_speaker: params.cfg_scale_speaker ?? 5.0,
+      num_steps: params.num_steps ?? 20,
+    });
+    setPresets(updated);
+    alert('現在のパラメータをこのプリセットスロットに保存しました！');
+  };
 
   const durationScale = params.duration_scale ?? 1.0;
   const speakerCfg = params.cfg_scale_speaker ?? 2.2;
@@ -161,6 +185,91 @@ export const QuickSettingsBar: React.FC<QuickSettingsBarProps> = ({
       {/* 展開時の調整パネル */}
       {isExpanded && (
         <div style={{ padding: '16px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+          {/* クイックプリセット切替バー */}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              padding: '10px 14px',
+              background: 'rgba(0, 0, 0, 0.25)',
+              borderRadius: 'var(--radius-inputs)',
+              border: '1px solid rgba(255, 255, 255, 0.05)',
+              flexWrap: 'wrap',
+              gap: '8px',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <Zap size={14} style={{ color: 'var(--color-acid-lime)' }} />
+              <span style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--color-paper)' }}>
+                プリセット:
+              </span>
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              {presets.map((preset) => {
+                const isActive =
+                  Math.abs(durationScale - preset.duration_scale) < 0.05 &&
+                  Math.abs(textCfg - preset.cfg_scale_text) < 0.1 &&
+                  Math.abs(speakerCfg - preset.cfg_scale_speaker) < 0.1 &&
+                  numSteps === preset.num_steps;
+
+                return (
+                  <div
+                    key={preset.id}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      borderRadius: 'var(--radius-buttons)',
+                      border: isActive
+                        ? '1px solid var(--accent-purple)'
+                        : '1px solid var(--color-graphite)',
+                      background: isActive
+                        ? 'rgba(168, 85, 247, 0.18)'
+                        : 'rgba(255, 255, 255, 0.03)',
+                      overflow: 'hidden',
+                    }}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleApplyPreset(preset)}
+                      style={{
+                        padding: '4px 10px',
+                        fontSize: '11px',
+                        fontWeight: isActive ? 600 : 400,
+                        border: 'none',
+                        background: 'transparent',
+                        color: isActive ? 'var(--color-paper)' : 'var(--color-mist)',
+                        cursor: 'pointer',
+                      }}
+                      title={`話速: ${preset.duration_scale}x / テキストCFG: ${preset.cfg_scale_text} / 話者CFG: ${preset.cfg_scale_speaker} / ステップ: ${preset.num_steps}`}
+                    >
+                      {preset.name}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => handleSaveCurrentToPreset(preset.id, e)}
+                      style={{
+                        padding: '4px 6px',
+                        fontSize: '10px',
+                        border: 'none',
+                        borderLeft: '1px solid rgba(255, 255, 255, 0.08)',
+                        background: 'transparent',
+                        color: 'var(--color-fog)',
+                        cursor: 'pointer',
+                        display: 'flex',
+                        alignItems: 'center',
+                      }}
+                      title="現在の調整値をこのプリセットに上書き保存"
+                    >
+                      <Save size={10} />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '16px' }}>
             {/* 1. 話速 (Duration Scale) */}
             <div

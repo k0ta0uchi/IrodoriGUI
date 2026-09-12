@@ -4,10 +4,11 @@ import { saveFileDialog } from '../utils/dialog';
 
 interface SegmentAudioBarProps {
   filePath: string;
+  defaultFileName?: string;
   onNormalized?: (newPath: string) => void;
 }
 
-export const SegmentAudioBar: React.FC<SegmentAudioBarProps> = ({ filePath, onNormalized }) => {
+export const SegmentAudioBar: React.FC<SegmentAudioBarProps> = ({ filePath, defaultFileName, onNormalized }) => {
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
@@ -74,7 +75,8 @@ export const SegmentAudioBar: React.FC<SegmentAudioBarProps> = ({ filePath, onNo
   };
 
   const handleDownload = async () => {
-    const fileName = filePath.split(/[\\/]/).pop() || 'speech.wav';
+    const fallbackName = filePath.split(/[\\/]/).pop() || 'speech.wav';
+    const fileName = defaultFileName || fallbackName;
     const targetPath = await saveFileDialog({
       title: '音声ファイルを保存',
       defaultName: fileName,
