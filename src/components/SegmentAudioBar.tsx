@@ -1,15 +1,17 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Play, Pause, Download, Volume2 } from 'lucide-react';
+import { Play, Pause, Download, Volume2, Wand2 } from 'lucide-react';
 import { saveFileDialog } from '../utils/dialog';
 
 interface SegmentAudioBarProps {
   filePath: string;
+  onNormalized?: (newPath: string) => void;
 }
 
-export const SegmentAudioBar: React.FC<SegmentAudioBarProps> = ({ filePath }) => {
+export const SegmentAudioBar: React.FC<SegmentAudioBarProps> = ({ filePath, onNormalized }) => {
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
+  const [isNormalizing, setIsNormalizing] = useState(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
   const audioUrl = `http://127.0.0.1:50021/api/file?path=${encodeURIComponent(filePath)}`;
@@ -84,6 +86,35 @@ export const SegmentAudioBar: React.FC<SegmentAudioBarProps> = ({ filePath }) =>
     }
   };
 
+  const handleNormalize = async () => {
+    if (isNormalizing) return;
+    setIsNormalizing(true);
+    try {
+      const res = await fetch('http://127.0.0.1:50021/api/normalize_wav', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ input_path: filePath, target_db: -16.0 }),
+      });
+      const data = await res.json();
+      if (data.success && data.output_path) {
+        if (onNormalized) {
+          onNormalized(data.output_path);
+        }
+        if (audioRef.current) {
+          audioRef.current.pause();
+          audioRef.current.src = `http://127.0.0.1:50021/api/file?path=${encodeURIComponent(data.output_path)}&t=${Date.now()}`;
+          audioRef.current.load();
+        }
+      } else {
+        alert('ノーマライズに失敗しました: ' + (data.error || '不明なエラー'));
+      }
+    } catch (e: any) {
+      alert('通信エラー: ' + e);
+    } finally {
+      setIsNormalizing(false);
+    }
+  };
+
   const formatSec = (sec: number) => {
     const s = Math.floor(sec);
     const ms = Math.floor((sec % 1) * 10);
@@ -143,6 +174,24 @@ export const SegmentAudioBar: React.FC<SegmentAudioBarProps> = ({ filePath }) =>
 
       <button
         type="button"
+        onClick={handleNormalize}
+        disabled={isNormalizing}
+        style={{
+          background: 'none',
+          border: 'none',
+          color: isNormalizing ? 'var(--color-acid-lime)' : 'var(--color-fog)',
+          cursor: 'pointer',
+          padding: '2px',
+          display: 'flex',
+          alignItems: 'center',
+        }}
+        title="音量を均一化 (ノーマライズ: -16dB)"
+      >
+        <Wand2 size={12} className={isNormalizing ? 'animate-spin' : ''} />
+      </button>
+
+      <button
+        type="button"
         onClick={handleDownload}
         style={{
           background: 'none',
@@ -150,6 +199,8 @@ export const SegmentAudioBar: React.FC<SegmentAudioBarProps> = ({ filePath }) =>
           color: 'var(--color-fog)',
           cursor: 'pointer',
           padding: '2px',
+          display: 'flex',
+          alignItems: 'center',
         }}
         title="この音声を名前を付けて保存"
       >

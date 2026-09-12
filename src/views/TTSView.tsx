@@ -23,6 +23,7 @@ import {
   BookOpen,
   Save,
   FolderOpen,
+  Copy,
 } from 'lucide-react';
 import { EmojiPalette } from '../components/EmojiPalette';
 import { DropZone } from '../components/DropZone';
@@ -36,6 +37,7 @@ import { splitTextIntoSegments } from '../utils/textSplitter';
 import { loadDictionary, applyDictionary, DictEntry } from '../utils/dictionary';
 import { exportProjectSession, importProjectSession } from '../utils/projectSession';
 import { parseCsvOrTsvScript, generateSrtSubtitles } from '../utils/scriptExportImport';
+import { cleanScriptText } from '../utils/textCleaner';
 
 const STORAGE_KEY_PROMPT_HISTORY = 'irodori_prompt_history';
 
@@ -616,6 +618,53 @@ export const TTSView: React.FC<TTSViewProps> = ({
       next[index] = temp;
       return next;
     });
+  };
+
+  const handleDuplicateSegment = (index: number) => {
+    const src = segments[index];
+    if (!src) return;
+    const newSeg: TextSegment = {
+      ...src,
+      id: Math.random().toString(36).substring(2, 9),
+      outputPath: undefined,
+      status: 'idle',
+    };
+    setSegments((prev) => {
+      const next = [...prev];
+      next.splice(index + 1, 0, newSeg);
+      return next;
+    });
+    setActiveSegmentId(newSeg.id);
+  };
+
+  const handleInsertSegmentBelow = (index: number) => {
+    const current = segments[index];
+    const newSeg: TextSegment = {
+      id: Math.random().toString(36).substring(2, 9),
+      text: '',
+      speakerId: current?.speakerId,
+      status: 'idle',
+    };
+    setSegments((prev) => {
+      const next = [...prev];
+      next.splice(index + 1, 0, newSeg);
+      return next;
+    });
+    setActiveSegmentId(newSeg.id);
+  };
+
+  const handleCleanSegmentText = (id: string) => {
+    const seg = segments.find((s) => s.id === id);
+    if (!seg || !seg.text) return;
+    const cleaned = cleanScriptText(seg.text);
+    handleUpdateSegment(id, cleaned);
+  };
+
+  const handleBulkSetSpeaker = (speakerId: number | undefined) => {
+    if (selectedSegmentIds.size === 0) return;
+    setSegments((prev) =>
+      prev.map((s) => (selectedSegmentIds.has(s.id) ? { ...s, speakerId } : s))
+    );
   };
 
   // Smart Split
@@ -1513,112 +1562,173 @@ export const TTSView: React.FC<TTSViewProps> = ({
                   </div>
 
                   <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <button
-                    type="button"
-                    className="btn-secondary"
-                    style={{ padding: '2px 8px', fontSize: '11px' }}
-                    onClick={() => handleAutoSplitSegment(seg.id)}
-                    title="句点や改行でこの行を分割"
-                  >
-                    <Scissors size={13} />
-                    <span>文末で区切る</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    className="btn-secondary"
-                    style={{ padding: '2px 6px' }}
-                    disabled={idx === 0}
-                    onClick={() => handleMoveSegmentUp(idx)}
-                  >
-                    <ChevronUp size={13} />
-                  </button>
-
-                  <button
-                    type="button"
-                    className="btn-secondary"
-                    style={{ padding: '2px 6px' }}
-                    disabled={idx === segments.length - 1}
-                    onClick={() => handleMoveSegmentDown(idx)}
-                  >
-                    <ChevronDown size={13} />
-                  </button>
-
-                  {segments.length > 1 && (
                     <button
                       type="button"
-                      style={{ background: 'none', border: 'none', color: '#ef4444', cursor: 'pointer', padding: '2px' }}
-                      onClick={() => handleRemoveSegment(seg.id)}
-                      title="この行を削除"
+                      className="btn-secondary"
+                      style={{ padding: '2px 8px', fontSize: '11px' }}
+                      onClick={() => handleCleanSegmentText(seg.id)}
+                      title="英数半角化や記号を音声合成向けに自然整形"
                     >
-                      <Trash2 size={14} />
+                      <Sparkles size={12} />
+                      <span>整形</span>
                     </button>
-                  )}
-                </div>
-              </div>
 
-              <div style={{ position: 'relative' }}>
-                <textarea
-                  className="text-textarea"
-                  style={{
-                    minHeight: '65px',
-                    borderColor: seg.text.length >= 256 ? 'var(--color-coral-red)' : seg.text.length >= 200 ? '#f59e0b' : undefined,
-                  }}
-                  value={seg.text}
-                  onChange={(e) => handleUpdateSegment(seg.id, e.target.value)}
-                  onPaste={(e) => handlePasteOnSegment(seg.id, e)}
-                  onKeyDown={(e) => {
-                    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === 'Enter') {
-                      e.preventDefault();
-                      if (!isGenerating) handleSynthesizeAll();
-                    } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key === 'Enter') {
-                      e.preventDefault();
-                      if (!isGenerating && seg.text.trim()) handleSynthesizeSingle(seg.id);
-                    }
-                  }}
-                  placeholder="読み上げさせたい文章を入力（句点や改行で自動で区切られます）..."
-                />
-                <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '-2px', marginBottom: '4px' }}>
-                  <span style={{ fontSize: '10px', color: 'var(--color-ash)', fontFamily: 'var(--font-mono)' }}>
-                    {seg.text.length >= 256 ? (
-                      <strong style={{ color: 'var(--color-coral-red)' }}>⚠️ 256文字超過 (分割推奨) ｜ </strong>
-                    ) : seg.text.length >= 200 ? (
-                      <span style={{ color: '#f59e0b' }}>注意: 200文字超過 ｜ </span>
-                    ) : null}
-                    <kbd style={{ background: 'rgba(255,255,255,0.06)', padding: '1px 4px', borderRadius: '3px', border: '1px solid rgba(255,255,255,0.1)' }}>Ctrl+Enter</kbd> で生成
-                  </span>
-                </div>
-              </div>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      style={{ padding: '2px 8px', fontSize: '11px' }}
+                      onClick={() => handleDuplicateSegment(idx)}
+                      title="この行を複製"
+                    >
+                      <Copy size={12} />
+                      <span>複製</span>
+                    </button>
 
-              {/* Segment Result / Single Synthesize Action */}
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                {seg.outputPath ? (
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12px', color: 'var(--accent-emerald)' }}>
-                    <CheckCircle2 size={15} />
-                    <span>生成完了</span>
-                    <SegmentAudioBar filePath={seg.outputPath} />
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      style={{ padding: '2px 8px', fontSize: '11px' }}
+                      onClick={() => handleInsertSegmentBelow(idx)}
+                      title="下に新しい行を追加"
+                    >
+                      <Plus size={12} />
+                      <span>行追加</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      style={{ padding: '2px 8px', fontSize: '11px' }}
+                      onClick={() => handleAutoSplitSegment(seg.id)}
+                      title="句点や改行でこの行を分割"
+                    >
+                      <Scissors size={13} />
+                      <span>文末で区切る</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      style={{ padding: '2px 6px' }}
+                      disabled={idx === 0}
+                      onClick={() => handleMoveSegmentUp(idx)}
+                    >
+                      <ChevronUp size={13} />
+                    </button>
+
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      style={{ padding: '2px 6px' }}
+                      disabled={idx === segments.length - 1}
+                      onClick={() => handleMoveSegmentDown(idx)}
+                    >
+                      <ChevronDown size={13} />
+                    </button>
+
+                    {segments.length > 1 && (
+                      <button
+                        type="button"
+                        style={{ background: 'none', border: 'none', color: '#ef4444', cursor: 'pointer', padding: '2px' }}
+                        onClick={() => handleRemoveSegment(seg.id)}
+                        title="この行を削除"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    )}
                   </div>
-                ) : (
-                  <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
-                    {seg.status === 'generating' ? '音声を生成中...' : '未生成'}
-                  </span>
-                )}
+                </div>
 
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  style={{ fontSize: '12px', padding: '4px 12px' }}
-                  disabled={isGenerating || !seg.text.trim()}
-                  onClick={() => handleSynthesizeSingle(seg.id)}
-                  title="この行を生成 (Ctrl+Enter)"
-                >
-                  <Play size={13} />
-                  <span>この行を生成</span>
-                </button>
+                <div style={{ position: 'relative' }}>
+                  <textarea
+                    className="text-textarea"
+                    style={{
+                      minHeight: '65px',
+                      borderColor: seg.text.length >= 256 ? 'var(--color-coral-red)' : seg.text.length >= 200 ? '#f59e0b' : undefined,
+                    }}
+                    value={seg.text}
+                    onChange={(e) => handleUpdateSegment(seg.id, e.target.value)}
+                    onPaste={(e) => handlePasteOnSegment(seg.id, e)}
+                    onKeyDown={(e) => {
+                      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === 'Enter') {
+                        e.preventDefault();
+                        if (!isGenerating) handleSynthesizeAll();
+                      } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key === 'Enter') {
+                        e.preventDefault();
+                        if (!isGenerating && seg.text.trim()) handleSynthesizeSingle(seg.id);
+                      }
+                    }}
+                    placeholder="読み上げさせたい文章を入力（句点や改行で自動で区切られます）..."
+                    rows={2}
+                  />
+
+                  {/* Character Length Indicator & Warning */}
+                  <div
+                    style={{
+                      position: 'absolute',
+                      right: '12px',
+                      bottom: '8px',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '8px',
+                      pointerEvents: 'none',
+                      fontSize: '11px',
+                      fontFamily: 'var(--font-mono)',
+                    }}
+                  >
+                    {seg.text.length >= 256 ? (
+                      <span style={{ color: 'var(--color-coral-red)', fontWeight: 600, background: 'rgba(235, 87, 87, 0.15)', padding: '1px 6px', borderRadius: '4px' }}>
+                        ⚠ 256文字超過 ({seg.text.length}字): 長文は分割を推奨
+                      </span>
+                    ) : seg.text.length >= 200 ? (
+                      <span style={{ color: '#f59e0b', fontWeight: 500, background: 'rgba(245, 158, 11, 0.15)', padding: '1px 6px', borderRadius: '4px' }}>
+                        {seg.text.length}字 (200文字超過)
+                      </span>
+                    ) : (
+                      <span style={{ color: 'var(--color-ash)', opacity: 0.8 }}>
+                        {seg.text.length} 字
+                      </span>
+                    )}
+                    <kbd style={{ background: 'rgba(255,255,255,0.06)', padding: '1px 4px', borderRadius: '3px', border: '1px solid rgba(255,255,255,0.1)' }}>Ctrl+Enter</kbd> で生成
+                  </div>
+                </div>
+
+                {/* Segment Result / Single Synthesize Action */}
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  {seg.outputPath ? (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12px', color: 'var(--accent-emerald)' }}>
+                      <CheckCircle2 size={15} />
+                      <span>生成完了</span>
+                      <SegmentAudioBar
+                        filePath={seg.outputPath}
+                        onNormalized={(newPath) => {
+                          setSegments((prev) =>
+                            prev.map((s) => (s.id === seg.id ? { ...s, outputPath: newPath } : s))
+                          );
+                        }}
+                      />
+                    </div>
+                  ) : (
+                    <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+                      {seg.status === 'generating' ? '音声を生成中...' : '未生成'}
+                    </span>
+                  )}
+
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    style={{ fontSize: '12px', padding: '4px 12px' }}
+                    disabled={isGenerating || !seg.text.trim()}
+                    onClick={() => handleSynthesizeSingle(seg.id)}
+                    title="この行を生成 (Ctrl+Enter)"
+                  >
+                    <Play size={13} />
+                    <span>この行を生成</span>
+                  </button>
+                </div>
               </div>
-            </div>
-          );
-        })}
+            );
+          })}
         </div>
       </div>
 
@@ -1776,6 +1886,37 @@ export const TTSView: React.FC<TTSViewProps> = ({
             <span className="badge badge-green" style={{ fontSize: '10.5px' }}>
               ✓ 生成済み: {segments.filter((s) => s.outputPath).length} 件
             </span>
+          )}
+
+          {selectedSegmentIds.size > 0 && characters.length > 0 && (
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', background: 'rgba(255, 255, 255, 0.05)', padding: '2px 8px', borderRadius: 'var(--radius-buttons)', border: '1px solid var(--color-graphite)' }}>
+              <Users size={12} style={{ color: 'var(--color-fog)' }} />
+              <span style={{ fontSize: '11px', color: 'var(--color-mist)' }}>選択{selectedSegmentIds.size}行の話者:</span>
+              <select
+                style={{
+                  background: 'var(--color-carbon)',
+                  color: 'var(--color-paper)',
+                  border: '1px solid var(--color-graphite)',
+                  fontSize: '11px',
+                  padding: '2px 6px',
+                  borderRadius: '4px',
+                  outline: 'none',
+                  cursor: 'pointer',
+                }}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  handleBulkSetSpeaker(val === '' ? undefined : parseInt(val));
+                }}
+                defaultValue=""
+              >
+                <option value="" disabled>話者を一括設定...</option>
+                {characters.map((c) => (
+                  <option key={c.id} value={c.speaker_id}>
+                    {c.name} (ID: {c.speaker_id})
+                  </option>
+                ))}
+              </select>
+            </div>
           )}
         </div>
 

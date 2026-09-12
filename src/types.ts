@@ -87,6 +87,8 @@ export interface TextSegment {
   text: string;
   status?: 'idle' | 'generating' | 'done' | 'error';
   outputPath?: string;
+  speakerId?: number;
+  caption?: string;
 }
 
 export interface Character {

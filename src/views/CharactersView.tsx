@@ -1,5 +1,5 @@
-import React from 'react';
-import { Plus, Trash2, UserCheck, FileAudio, Folder, ChevronUp, ChevronDown, Hash } from 'lucide-react';
+import React, { useState } from 'react';
+import { Plus, Trash2, UserCheck, FileAudio, Folder, ChevronUp, ChevronDown, Hash, Copy, Search } from 'lucide-react';
 import { Character } from '../types';
 import { DropZone } from '../components/DropZone';
 import { openFileDialog } from '../utils/dialog';
@@ -13,6 +13,8 @@ export const CharactersView: React.FC<CharactersViewProps> = ({
   characters,
   setCharacters,
 }) => {
+  const [searchQuery, setSearchQuery] = useState('');
+
   const handleAddCharacter = () => {
     // Generate next unique speaker_id and standard UUIDv4
     const maxSpeakerId = characters.reduce((max, c) => Math.max(max, c.speaker_id ?? 0), -1);
@@ -25,6 +27,21 @@ export const CharactersView: React.FC<CharactersViewProps> = ({
       speaker_embed: '',
       lora_adapter: '',
       caption: '',
+    };
+    setCharacters((prev) => [...prev, newChar]);
+  };
+
+  const handleDuplicateCharacter = (id: string) => {
+    const src = characters.find((c) => c.id === id);
+    if (!src) return;
+    const maxSpeakerId = characters.reduce((max, c) => Math.max(max, c.speaker_id ?? 0), -1);
+    const newChar: Character = {
+      ...src,
+      id: Math.random().toString(36).substring(2, 9),
+      speaker_id: maxSpeakerId + 1,
+      speaker_uuid: crypto.randomUUID ? crypto.randomUUID() : 'f47ac10b-58cc-4372-a567-' + Math.random().toString(16).substring(2, 14),
+      name: `${src.name} (コピー)`,
+      ref_wavs: [...src.ref_wavs],
     };
     setCharacters((prev) => [...prev, newChar]);
   };
@@ -98,9 +115,19 @@ export const CharactersView: React.FC<CharactersViewProps> = ({
     }
   };
 
+  const filteredCharacters = characters.filter((c) => {
+    if (!searchQuery.trim()) return true;
+    const q = searchQuery.toLowerCase();
+    return (
+      c.name.toLowerCase().includes(q) ||
+      (c.caption && c.caption.toLowerCase().includes(q)) ||
+      String(c.speaker_id).includes(q)
+    );
+  });
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
         <div>
           <h3 style={{ fontSize: '15px', fontWeight: 510, letterSpacing: '-0.012em', color: 'var(--color-paper)' }}>
             キャラクター管理 (VOICEVOX 話者設定)
@@ -109,19 +136,36 @@ export const CharactersView: React.FC<CharactersViewProps> = ({
             登録したキャラクターは VOICEVOX 話者として YMM4 や わんコメ から直接呼び出せます。
           </div>
         </div>
-        <button type="button" className="btn-primary" onClick={handleAddCharacter}>
-          <Plus size={15} />
-          <span>新しいキャラクターを追加</span>
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+          <div style={{ position: 'relative', width: '220px' }}>
+            <Search size={14} style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)', color: 'var(--color-ash)', pointerEvents: 'none' }} />
+            <input
+              type="text"
+              className="styled-input"
+              style={{ paddingLeft: '32px', fontSize: '12px', height: '32px' }}
+              placeholder="キャラクターを検索..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+            />
+          </div>
+          <button type="button" className="btn-primary" onClick={handleAddCharacter}>
+            <Plus size={15} />
+            <span>新しいキャラクターを追加</span>
+          </button>
+        </div>
       </div>
 
       {characters.length === 0 ? (
         <div className="glass-panel" style={{ textAlign: 'center', padding: '36px', color: 'var(--color-ash)', fontSize: '13px' }}>
           キャラクターが登録されていません。「＋ 新しいキャラクターを追加」ボタンから追加してください。
         </div>
+      ) : filteredCharacters.length === 0 ? (
+        <div className="glass-panel" style={{ textAlign: 'center', padding: '36px', color: 'var(--color-ash)', fontSize: '13px' }}>
+          該当するキャラクターが見つかりません。検索条件を変更してください。
+        </div>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-          {characters.map((char, index) => (
+          {filteredCharacters.map((char, index) => (
             <div key={char.id} className="glass-panel" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--color-graphite)', paddingBottom: '10px' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flex: 1 }}>
@@ -146,15 +190,27 @@ export const CharactersView: React.FC<CharactersViewProps> = ({
                   />
                 </div>
 
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  style={{ color: 'var(--color-coral-red)', borderColor: 'rgba(235, 87, 87, 0.3)', padding: '4px 10px', fontSize: '12px' }}
-                  onClick={() => handleRemoveCharacter(char.id)}
-                >
-                  <Trash2 size={13} />
-                  <span>削除</span>
-                </button>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    style={{ padding: '4px 10px', fontSize: '12px' }}
+                    onClick={() => handleDuplicateCharacter(char.id)}
+                    title="このキャラクターを複製"
+                  >
+                    <Copy size={13} />
+                    <span>複製</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    style={{ color: 'var(--color-coral-red)', borderColor: 'rgba(235, 87, 87, 0.3)', padding: '4px 10px', fontSize: '12px' }}
+                    onClick={() => handleRemoveCharacter(char.id)}
+                  >
+                    <Trash2 size={13} />
+                    <span>削除</span>
+                  </button>
+                </div>
               </div>
 
               <div className="grid-2">

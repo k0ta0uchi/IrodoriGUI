@@ -17,6 +17,7 @@
 | [07_prompt_history.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/07_prompt_history.md) | **指示プロンプト履歴管理仕様** | 声質・演技プロンプトの自動保存、ドロップダウン復元、手動保存、個別削除、上限管理 |
 | [08_mcp_server_specification.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/08_mcp_server_specification.md) | **MCP サーバー標準搭載仕様** | AIエージェント（Claude, Antigravity等）向け全機能操作MCP、stdio JSON-RPC、設定ガイド |
 | [09_cycle1_workflow_innovations.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/09_cycle1_workflow_innovations.md) | **サイクル1 ワークフロー刷新・実用拡張仕様** | ショートカット、非同期トースト、スティッキーフッター、辞書、スマート無音パディング、プロジェクト保存、SRT字幕、MCP一括演出 |
+| [10_cycle2_editing_and_character_enhancements.md](file:///C:/Workspace/IrodoriGUI/.gemini_workflow/specs/10_cycle2_editing_and_character_enhancements.md) | **サイクル2 台本編集・キャラクター管理・音響最適化仕様** | セグメント複製・行挿入、話者一括割当、キャラ複製・検索、オーディオノーマライズ、リズム整形 |
 
 ---
 
