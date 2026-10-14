@@ -84,6 +84,60 @@ describe('previewQueue', () => {
     expect(playing()).toEqual(['good']);
   });
 
+  it('pause holds the current clip and the queue; resume continues it', () => {
+    const { queue, made, playing } = setup();
+    queue.enqueue('1', 1, '#1');
+    queue.enqueue('2', 1, '#2');
+    queue.pause();
+    expect(queue.getState()).toMatchObject({ isPlaying: true, isPaused: true, currentLabel: '#1', pending: 1 });
+    expect(playing()).toEqual([]);
+    // A clip generated while paused waits too
+    queue.enqueue('3');
+    expect(made.length).toBe(1);
+
+    queue.resume();
+    expect(playing()).toEqual(['1']);
+    expect(queue.getState().isPaused).toBe(false);
+    made[0].finish();
+    expect(playing()).toEqual(['2']);
+  });
+
+  it('skip stops the current clip and plays the next one', () => {
+    const { queue, playing } = setup();
+    queue.enqueue('1', 1, '#1');
+    queue.enqueue('2', 1, '#2');
+    queue.skip();
+    expect(playing()).toEqual(['2']);
+    expect(queue.getState().currentLabel).toBe('#2');
+    queue.skip();
+    expect(playing()).toEqual([]);
+    expect(queue.getState()).toMatchObject({ isPlaying: false, currentLabel: null, pending: 0 });
+  });
+
+  it('skipping a paused clip plays the next one unpaused', () => {
+    const { queue, playing } = setup();
+    queue.enqueue('1');
+    queue.enqueue('2');
+    queue.pause();
+    queue.skip();
+    expect(playing()).toEqual(['2']);
+    expect(queue.getState().isPaused).toBe(false);
+  });
+
+  it('notifies subscribers of state changes until unsubscribed', () => {
+    const { queue, made } = setup();
+    const seen: string[] = [];
+    const unsubscribe = queue.subscribe((s) => seen.push(`${s.currentLabel}:${s.isPaused}:${s.pending}`));
+    queue.enqueue('1', 1, '#1');
+    queue.enqueue('2', 1, '#2');
+    queue.pause();
+    queue.resume();
+    made[0].finish();
+    unsubscribe();
+    queue.clear();
+    expect(seen).toEqual(['#1:false:0', '#1:false:1', '#1:true:1', '#1:false:1', '#2:false:0']);
+  });
+
   it('clamps volume to 0..1', () => {
     const { queue, made } = setup();
     queue.enqueue('loud', 1.8);
