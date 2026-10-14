@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import { GenerationRecord, Character } from '../types';
 import { invoke } from '@tauri-apps/api/core';
+import { getApiUrl, getFileUrl } from '../utils/backendUrl';
 import { save } from '@tauri-apps/plugin-dialog';
 import { openFileDialog, saveFileDialog } from '../utils/dialog';
 import { WaveformPlayer } from '../components/WaveformPlayer';
@@ -203,7 +204,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
 
     setIsMerging(true);
     try {
-      const res = await fetch('http://127.0.0.1:50021/api/merge_wavs', {
+      const res = await fetch(getApiUrl('/api/merge_wavs'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -272,7 +273,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   const handleAutoTrimSilence = async (record: GenerationRecord) => {
     setProcessingId(record.id);
     try {
-      const res = await fetch('http://127.0.0.1:50021/api/trim_wav', {
+      const res = await fetch(getApiUrl('/api/trim_wav'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -313,7 +314,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   const handleNormalize = async (record: GenerationRecord) => {
     setProcessingId(record.id);
     try {
-      const res = await fetch('http://127.0.0.1:50021/api/normalize_wav', {
+      const res = await fetch(getApiUrl('/api/normalize_wav'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1095,7 +1096,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     const dateStr = record.timestamp
       ? new Date(record.timestamp).toLocaleString('ja-JP')
       : '';
-    const audioUrl = `http://127.0.0.1:50021/api/file?path=${encodeURIComponent(record.path)}`;
+    const audioUrl = getFileUrl(record.path);
     const isProcessing = processingId === record.id;
 
     // Parse parameters for tooltip or metadata badge

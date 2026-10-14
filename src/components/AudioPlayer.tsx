@@ -3,6 +3,7 @@ import { Download, Play, Music, Repeat } from 'lucide-react';
 import { CandidateAudio } from '../types';
 import { invoke } from '@tauri-apps/api/core';
 import { save } from '@tauri-apps/plugin-dialog';
+import { getFileUrl } from '../utils/backendUrl';
 
 interface AudioPlayerProps {
   candidate: CandidateAudio;
@@ -12,7 +13,7 @@ interface AudioPlayerProps {
 export const AudioPlayer: React.FC<AudioPlayerProps> = ({ candidate, index }) => {
   const [isLoop, setIsLoop] = useState<boolean>(false);
   // Use Python server audio endpoint for universal cross-platform playback
-  const audioSrc = `http://127.0.0.1:50021/api/file?path=${encodeURIComponent(candidate.path)}`;
+  const audioSrc = getFileUrl(candidate.path);
 
   const handleSave = async () => {
     try {

@@ -16,6 +16,7 @@ import { CandidateAudio, Character, GenerationParams, GenerationRecord, LogMessa
 import { openFileDialog } from './utils/dialog';
 import { ToastContainer } from './components/Toast';
 import { showToast } from './utils/toast';
+import { getApiUrl, BACKEND_PORT } from './utils/backendUrl';
 
 const CHARACTERS_STORAGE_KEY = 'irodori_gui_characters';
 const SETTINGS_STORAGE_KEY = 'irodori_gui_settings';
@@ -207,14 +208,14 @@ export const App: React.FC = () => {
     try {
       localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(params));
 
-      fetch('http://127.0.0.1:50021/api/set_debug_logs', {
+      fetch(getApiUrl('/api/set_debug_logs'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ enabled: !!params.debug_logs }),
       }).catch((e) => console.warn('Debug log sync delayed:', e));
 
       // Sync all generation settings to Python backend for VOICEVOX API / Background synthesis
-      fetch('http://127.0.0.1:50021/api/sync_settings', {
+      fetch(getApiUrl('/api/sync_settings'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(params),
@@ -230,7 +231,7 @@ export const App: React.FC = () => {
       localStorage.setItem(CHARACTERS_STORAGE_KEY, JSON.stringify(characters));
       
       // Sync to Python bridge server for VOICEVOX API compatibility
-      fetch('http://127.0.0.1:50021/api/sync_characters', {
+      fetch(getApiUrl('/api/sync_characters'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(characters),
@@ -242,7 +243,7 @@ export const App: React.FC = () => {
 
   const [serverStatus, setServerStatus] = useState<ServerStatus>({
     is_running: false,
-    port: 50021,
+    port: BACKEND_PORT,
   });
 
   // Persist inference backend to Rust config for clean next startup (skips PyTorch preload if speech.cpp)

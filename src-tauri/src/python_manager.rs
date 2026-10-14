@@ -178,25 +178,32 @@ pub fn kill_zombie_bridge_servers() {
     }
 }
 
+pub const PUBLIC_PORT: u16 = 50021;
+pub const PYTHON_PORT: u16 = 50030;
+
 pub fn cleanup_all_python_backends(port: u16) {
     let pid = GLOBAL_PYTHON_PID.swap(0, Ordering::SeqCst);
     if pid > 0 {
         kill_pid(pid);
     }
     kill_processes_on_port(port);
+    if port != PUBLIC_PORT {
+        kill_processes_on_port(PUBLIC_PORT);
+    }
     kill_zombie_bridge_servers();
 }
 
 pub struct PythonServerState {
     child: Arc<Mutex<Option<Child>>>,
     pub port: u16,
+    pub public_port: u16,
     pub config: Arc<Mutex<AppConfig>>,
     config_path: PathBuf,
     pub app_handle: Arc<Mutex<Option<AppHandle>>>,
 }
 
 impl PythonServerState {
-    pub fn new(port: u16) -> Self {
+    pub fn new(port: u16, public_port: u16) -> Self {
         let app_dir = std::env::var("APPDATA")
             .map(PathBuf::from)
             .unwrap_or_else(|_| PathBuf::from("."))
@@ -217,6 +224,7 @@ impl PythonServerState {
         Self {
             child: Arc::new(Mutex::new(None)),
             port,
+            public_port,
             config: Arc::new(Mutex::new(config)),
             config_path,
             app_handle: Arc::new(Mutex::new(None)),

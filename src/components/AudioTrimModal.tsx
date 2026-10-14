@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import { X, Play, Pause, Scissors, RotateCcw, Check, Sparkles } from 'lucide-react';
 import { GenerationRecord } from '../types';
 import { invoke } from '@tauri-apps/api/core';
+import { getApiUrl, getFileUrl } from '../utils/backendUrl';
 
 interface AudioTrimModalProps {
   record: GenerationRecord;
@@ -26,7 +27,7 @@ export const AudioTrimModal: React.FC<AudioTrimModalProps> = ({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [peaks, setPeaks] = useState<number[]>([]);
 
-  const audioUrl = `http://127.0.0.1:50021/api/file?path=${encodeURIComponent(record.path)}`;
+  const audioUrl = getFileUrl(record.path);
 
   // Extract Peaks & Setup Audio
   useEffect(() => {
@@ -189,7 +190,7 @@ export const AudioTrimModal: React.FC<AudioTrimModalProps> = ({
 
     setIsSaving(true);
     try {
-      const res = await fetch('http://127.0.0.1:50021/api/trim_wav', {
+      const res = await fetch(getApiUrl('/api/trim_wav'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

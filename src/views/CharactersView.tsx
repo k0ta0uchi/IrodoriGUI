@@ -11,6 +11,7 @@ import {
   calculateCharacterStats,
   CharacterSortMode,
 } from '../utils/characterExportImport';
+import { getApiUrl, getFileUrl } from '../utils/backendUrl';
 
 interface CharactersViewProps {
   characters: Character[];
@@ -39,7 +40,7 @@ export const CharactersView: React.FC<CharactersViewProps> = ({
     } else {
       setPlayingWavPath(wavPath);
       if (audioRef.current) {
-        audioRef.current.src = `http://127.0.0.1:50021/api/file?path=${encodeURIComponent(wavPath)}`;
+        audioRef.current.src = getFileUrl(wavPath);
         audioRef.current.play().catch((err) => {
           console.warn('Reference wav playback error:', err);
           setPlayingWavPath(null);
@@ -174,7 +175,7 @@ export const CharactersView: React.FC<CharactersViewProps> = ({
     if (!savePath) return;
 
     try {
-      const res = await fetch('http://127.0.0.1:50021/api/save_text_file', {
+      const res = await fetch(getApiUrl('/api/save_text_file'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ path: savePath, content: jsonStr }),
@@ -201,7 +202,7 @@ export const CharactersView: React.FC<CharactersViewProps> = ({
     if (paths.length === 0) return;
 
     try {
-      const res = await fetch(`http://127.0.0.1:50021/api/file?path=${encodeURIComponent(paths[0])}`);
+      const res = await fetch(getFileUrl(paths[0]));
       const content = await res.text();
       const result = parseCharactersFromJson(content);
       if (result.success && result.characters && result.characters.length > 0) {
