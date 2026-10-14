@@ -389,6 +389,21 @@ async fn synthesis_handler(
     };
 
     let settings = state.store.get_settings();
+
+    // No characters at all: an error on either backend, never a silent default voice (D5)
+    if state.store.get_characters().is_empty() {
+        let backend = settings.get("inference_backend").and_then(|v| v.as_str()).unwrap_or("pytorch");
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "status": "error",
+                "error": "VOICEVOX 音声合成エラー: キャラクターが登録されていません。IrodoriGUI でキャラクターを作成してから合成してください。",
+                "backend": backend,
+            })),
+        )
+            .into_response();
+    }
+
     if !is_speech_cpp_backend(&settings) {
         return forward_to_python(&state, &path_and_query, method, headers, body_bytes).await;
     }
