@@ -60,6 +60,11 @@ const DEFAULT_PARAMS: GenerationParams = {
   tea_cache_max_skip_ratio: 0.5,
   pad_start_ms: 50,
   pad_end_ms: 150,
+  inference_backend: 'pytorch',
+  speech_cpp_binary: 'speech',
+  speech_cpp_model: 'irodori-tts-mf',
+  speech_cpp_device: 'vulkan',
+  speech_cpp_port: 8080,
 };
 
 export const App: React.FC = () => {

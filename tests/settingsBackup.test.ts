@@ -45,4 +45,23 @@ describe('settingsBackup - export and import', () => {
     const restored = importSettingsFromJson('not json');
     expect(restored).toBeNull();
   });
+
+  it('preserves inference backend and speech.cpp configuration in backup', () => {
+    const backendParams: GenerationParams = {
+      ...dummyParams,
+      inference_backend: 'speech_cpp',
+      speech_cpp_binary: 'C:\\speech\\speech.exe',
+      speech_cpp_model: 'irodori-tts-mf',
+      speech_cpp_device: 'vulkan',
+      speech_cpp_port: 8088,
+    };
+    const jsonStr = exportSettingsToJson(backendParams);
+    const restored = importSettingsFromJson(jsonStr);
+    expect(restored).not.toBeNull();
+    expect(restored?.inference_backend).toBe('speech_cpp');
+    expect(restored?.speech_cpp_binary).toBe('C:\\speech\\speech.exe');
+    expect(restored?.speech_cpp_model).toBe('irodori-tts-mf');
+    expect(restored?.speech_cpp_device).toBe('vulkan');
+    expect(restored?.speech_cpp_port).toBe(8088);
+  });
 });

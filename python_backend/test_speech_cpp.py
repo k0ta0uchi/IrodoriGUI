@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""
+Unit tests for speech.cpp engine and backend capabilities.
+Ensures capability matrix, parameter sanitization, error reporting, and engine lifecycle.
+"""
+
+import os
+import sys
+import unittest
+from pathlib import Path
+
+BACKEND_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(BACKEND_DIR))
+
+from capabilities import (
+    BACKEND_FEATURES,
+    PARAM_FEATURE_MAP,
+    get_backend_capabilities_summary,
+    get_feature_unsupported_reason,
+    is_feature_supported,
+    sanitize_params_for_backend,
+)
+from speech_cpp_engine import SpeechCppEngine, SpeechCppError
+
+
+class TestBackendCapabilities(unittest.TestCase):
+    """Test inference backend capabilities and parameter filtering."""
+
+    def test_pytorch_supports_all_features(self):
+        for feature, supported in BACKEND_FEATURES["pytorch"].items():
+            self.assertTrue(supported, f"PyTorch should support {feature}")
+            self.assertTrue(is_feature_supported("pytorch", feature))
+            self.assertIsNone(get_feature_unsupported_reason("pytorch", feature))
+
+    def test_speech_cpp_feature_matrix(self):
+        # Supported features in speech.cpp
+        self.assertTrue(is_feature_supported("speech_cpp", "voice_synthesis"))
+        self.assertTrue(is_feature_supported("speech_cpp", "ref_wav_clone"))
+        self.assertTrue(is_feature_supported("speech_cpp", "prompt_caption"))
+        self.assertTrue(is_feature_supported("speech_cpp", "pad_silence"))
+
+        # Unsupported features in speech.cpp
+        unsupported = [
+            "lora_adapter",
+            "convrot_int8",
+            "tea_cache",
+            "torch_compile",
+            "advanced_cfg",
+            "speaker_kv_cache",
+            "speaker_embed",
+            "precision_selection",
+        ]
+        for feat in unsupported:
+            self.assertFalse(is_feature_supported("speech_cpp", feat), f"speech.cpp should not support {feat}")
+            reason = get_feature_unsupported_reason("speech_cpp", feat)
+            self.assertIsNotNone(reason)
+            self.assertIn("speech.cpp", reason)
+
+    def test_param_sanitization_pytorch(self):
+        orig_params = {
+            "text": "テスト音声",
+            "num_steps": 20,
+            "lora_adapter": "test_lora.safetensors",
+            "tea_cache_strength": 0.7,
+            "compile_model": True,
+        }
+        sanitized = sanitize_params_for_backend(orig_params, "pytorch")
+        # In PyTorch, all parameters are kept intact
+        self.assertEqual(sanitized["text"], "テスト音声")
+        self.assertEqual(sanitized["lora_adapter"], "test_lora.safetensors")
+        self.assertEqual(sanitized["tea_cache_strength"], 0.7)
+        self.assertTrue(sanitized["compile_model"])
+
+    def test_param_sanitization_speech_cpp(self):
+        orig_params = {
+            "text": "テスト音声",
+            "caption": "落ち着いた声",
+            "num_steps": 20,
+            "lora_adapter": "test_lora.safetensors",
+            "tea_cache_strength": 0.7,
+            "compile_model": True,
+            "compile_dynamic": True,
+            "speaker_kv_scale": 1.5,
+            "sway_coeff": -1.0,
+        }
+        sanitized = sanitize_params_for_backend(orig_params, "speech_cpp")
+        # Supported params kept
+        self.assertEqual(sanitized["text"], "テスト音声")
+        self.assertEqual(sanitized["caption"], "落ち着いた声")
+        self.assertEqual(sanitized["num_steps"], 20)
+
+        # Unsupported params removed at boundary
+        self.assertNotIn("lora_adapter", sanitized)
+        self.assertNotIn("tea_cache_strength", sanitized)
+        self.assertNotIn("compile_model", sanitized)
+        self.assertNotIn("compile_dynamic", sanitized)
+        self.assertNotIn("speaker_kv_scale", sanitized)
+        self.assertNotIn("sway_coeff", sanitized)
+
+        # Original dictionary must NOT be mutated
+        self.assertIn("lora_adapter", orig_params)
+
+    def test_capabilities_summary(self):
+        summary = get_backend_capabilities_summary()
+        self.assertIn("features", summary)
+        self.assertIn("reasons", summary)
+        self.assertIn("param_map", summary)
+        self.assertIn("speech_cpp", summary["features"])
+        self.assertIn("pytorch", summary["features"])
+
+
+class TestSpeechCppEngine(unittest.TestCase):
+    """Test SpeechCppEngine initialization and error handling."""
+
+    def test_missing_binary_raises_informative_error(self):
+        engine = SpeechCppEngine(binary_path="non_existent_binary_xyz_12345")
+        with self.assertRaises(FileNotFoundError) as ctx:
+            engine.resolve_binary()
+        err_msg = str(ctx.exception)
+        self.assertIn("speech.cpp バイナリが見つかりません", err_msg)
+        self.assertIn("non_existent_binary_xyz_12345", err_msg)
+
+    def test_engine_initial_state(self):
+        engine = SpeechCppEngine(
+            binary_path="speech",
+            model_path="irodori-tts-mf",
+            device="vulkan",
+            port=8089,
+        )
+        self.assertFalse(engine.is_running())
+        self.assertFalse(engine.check_health())
+        # Safe stop on non-running process
+        engine.stop_server()
+        self.assertFalse(engine.is_running())
+
+
+if __name__ == "__main__":
+    unittest.main()

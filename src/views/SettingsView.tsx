@@ -29,7 +29,7 @@ import {
   Upload,
   Trash2,
 } from 'lucide-react';
-import { GenerationParams, ServerStatus } from '../types';
+import { GenerationParams, ServerStatus, BackendType } from '../types';
 import { invoke } from '@tauri-apps/api/core';
 import { openFileDialog, saveFileDialog } from '../utils/dialog';
 import { exportSettingsToJson, importSettingsFromJson } from '../utils/settingsBackup';
@@ -40,6 +40,11 @@ import {
   resetSingleParam,
   formatDefaultValue,
 } from '../utils/paramsDiff';
+import {
+  BackendFeature,
+  isFeatureSupported,
+  getFeatureDisabledReason,
+} from '../utils/backendCapabilities';
 
 interface SettingsViewProps {
   params: GenerationParams;
@@ -95,6 +100,32 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <RotateCcw size={9} />
         <span>初期値: {defVal}</span>
       </button>
+    );
+  };
+
+  const renderDisabledFeatureBadge = (feature: BackendFeature) => {
+    const currentBackend: BackendType = params.inference_backend || 'pytorch';
+    if (isFeatureSupported(currentBackend, feature)) return null;
+    const reason = getFeatureDisabledReason(currentBackend, feature);
+    return (
+      <span
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: '4px',
+          fontSize: '10px',
+          padding: '2px 6px',
+          borderRadius: '4px',
+          background: 'rgba(255, 180, 0, 0.12)',
+          color: '#ffb400',
+          border: '1px solid rgba(255, 180, 0, 0.3)',
+          marginLeft: '6px',
+        }}
+        title={reason || 'speech.cpp バックエンドでは未対応です（設定値は保持されます）'}
+      >
+        <AlertCircle size={10} />
+        <span>speech.cpp 未対応 (値保持)</span>
+      </span>
     );
   };
 
@@ -306,6 +337,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
+  const handleBrowseSpeechCppBinary = async () => {
+    const paths = await openFileDialog({
+      title: 'speech.cpp 実行ファイル (speech.exe) を選択',
+      filterName: 'Executable Files',
+      extensions: ['exe', '*'],
+      multiple: false,
+    });
+    if (paths && paths.length > 0) {
+      handleChange('speech_cpp_binary', paths[0]);
+    }
+  };
+
   const hasValidRoot = irodoriRoot.trim().length > 0;
 
   return (
@@ -438,6 +481,189 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       {/* ========================================================= */}
       {/* 1. 基本設定エリア (Basic Settings — 常に表示) */}
       {/* ========================================================= */}
+
+      {/* 推論バックエンド切替 (PyTorch vs speech.cpp) */}
+      <div
+        style={{
+          background: 'var(--color-obsidian)',
+          padding: '16px',
+          borderRadius: 'var(--radius-inputs)',
+          border: '1px solid var(--color-graphite)',
+          boxShadow: '0 2px 8px rgba(0, 0, 0, 0.2)',
+        }}
+      >
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <Cpu size={16} style={{ color: 'var(--color-acid-lime)' }} />
+            <span style={{ color: 'var(--color-paper)', fontSize: '13px', fontWeight: 600 }}>
+              推論バックエンド (Inference Engine)
+            </span>
+          </div>
+          <span className="badge badge-teal">
+            現在: {(params.inference_backend || 'pytorch') === 'pytorch' ? 'PyTorch (Python)' : 'speech.cpp (C++)'}
+          </span>
+        </div>
+
+        <div style={{ fontSize: '11.5px', color: 'var(--color-fog)', marginBottom: '12px' }}>
+          音声合成を実行するバックエンドエンジンを選択します。設定は自動保存され、アプリ再起動後も維持されます。
+        </div>
+
+        {/* バックエンド選択ボタンタブ */}
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginBottom: (params.inference_backend || 'pytorch') === 'speech_cpp' ? '14px' : '0' }}>
+          <button
+            type="button"
+            onClick={() => handleChange('inference_backend', 'pytorch')}
+            style={{
+              padding: '12px 14px',
+              borderRadius: 'var(--radius-inputs)',
+              border: (params.inference_backend || 'pytorch') === 'pytorch'
+                ? '1px solid var(--color-acid-lime)'
+                : '1px solid var(--color-graphite)',
+              background: (params.inference_backend || 'pytorch') === 'pytorch'
+                ? 'rgba(228, 242, 34, 0.08)'
+                : 'rgba(255, 255, 255, 0.02)',
+              cursor: 'pointer',
+              textAlign: 'left',
+              transition: 'all 0.2s ease',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '4px' }}>
+              <span style={{ fontSize: '13px', fontWeight: 600, color: (params.inference_backend || 'pytorch') === 'pytorch' ? 'var(--color-acid-lime)' : 'var(--color-paper)' }}>
+                PyTorch (標準 / フル機能)
+              </span>
+              {(params.inference_backend || 'pytorch') === 'pytorch' && (
+                <CheckCircle2 size={14} style={{ color: 'var(--color-acid-lime)' }} />
+              )}
+            </div>
+            <div style={{ fontSize: '11px', color: 'var(--color-fog)', lineHeight: '1.4' }}>
+              既存の公式推奨構成。LoRA、ConvRot INT8、TeaCache、話者埋め込みなどの高度な全機能に対応。
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleChange('inference_backend', 'speech_cpp')}
+            style={{
+              padding: '12px 14px',
+              borderRadius: 'var(--radius-inputs)',
+              border: params.inference_backend === 'speech_cpp'
+                ? '1px solid var(--color-signal-teal)'
+                : '1px solid var(--color-graphite)',
+              background: params.inference_backend === 'speech_cpp'
+                ? 'rgba(0, 245, 212, 0.08)'
+                : 'rgba(255, 255, 255, 0.02)',
+              cursor: 'pointer',
+              textAlign: 'left',
+              transition: 'all 0.2s ease',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '4px' }}>
+              <span style={{ fontSize: '13px', fontWeight: 600, color: params.inference_backend === 'speech_cpp' ? 'var(--color-signal-teal)' : 'var(--color-paper)' }}>
+                speech.cpp (C++ / Vulkan)
+              </span>
+              {params.inference_backend === 'speech_cpp' && (
+                <CheckCircle2 size={14} style={{ color: 'var(--color-signal-teal)' }} />
+              )}
+            </div>
+            <div style={{ fontSize: '11px', color: 'var(--color-fog)', lineHeight: '1.4' }}>
+              C++ ネイティブ推論による超高速動作。低遅延・省メモリ（Vulkan GPU / CPU 対応）。
+            </div>
+          </button>
+        </div>
+
+        {/* speech.cpp 固有設定パネル */}
+        {params.inference_backend === 'speech_cpp' && (
+          <div
+            style={{
+              background: 'rgba(0, 245, 212, 0.04)',
+              border: '1px solid rgba(0, 245, 212, 0.2)',
+              borderRadius: 'var(--radius-inputs)',
+              padding: '12px 14px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '10px',
+            }}
+          >
+            <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--color-signal-teal)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <Terminal size={14} />
+              <span>speech.cpp エンジン詳細設定</span>
+            </div>
+
+            <div className="grid-2">
+              <div>
+                <label className="input-label" style={{ fontSize: '11px' }}>
+                  実行ファイルパス (speech.exe)
+                </label>
+                <div style={{ display: 'flex', gap: '6px' }}>
+                  <input
+                    type="text"
+                    className="styled-input"
+                    value={params.speech_cpp_binary || 'speech'}
+                    onChange={(e) => handleChange('speech_cpp_binary', e.target.value)}
+                    placeholder="例: speech または C:\Tools\speech.exe"
+                    style={{ flex: 1, fontSize: '11.5px' }}
+                  />
+                  <button type="button" className="btn-secondary" onClick={handleBrowseSpeechCppBinary} style={{ padding: '4px 10px' }}>
+                    <Folder size={13} />
+                    <span>参照...</span>
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="input-label" style={{ fontSize: '11px' }}>
+                  モデル種別 / GGUF パス
+                </label>
+                <input
+                  type="text"
+                  className="styled-input"
+                  value={params.speech_cpp_model || 'irodori-tts-mf'}
+                  onChange={(e) => handleChange('speech_cpp_model', e.target.value)}
+                  placeholder="例: irodori-tts-mf またはモデルファイル名"
+                  style={{ width: '100%', fontSize: '11.5px' }}
+                />
+              </div>
+            </div>
+
+            <div className="grid-2">
+              <div>
+                <label className="input-label" style={{ fontSize: '11px' }}>
+                  実行デバイス (Device)
+                </label>
+                <select
+                  className="styled-input"
+                  value={params.speech_cpp_device || 'vulkan'}
+                  onChange={(e) => handleChange('speech_cpp_device', e.target.value)}
+                  style={{ width: '100%', fontSize: '11.5px' }}
+                >
+                  <option value="vulkan">Vulkan (GPU 高速推論・推奨)</option>
+                  <option value="cpu">CPU (互換モード)</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="input-label" style={{ fontSize: '11px' }}>
+                  常駐サーバーポート (Port)
+                </label>
+                <input
+                  type="number"
+                  className="styled-input"
+                  value={params.speech_cpp_port || 8080}
+                  onChange={(e) => handleChange('speech_cpp_port', parseInt(e.target.value) || 8080)}
+                  style={{ width: '100%', fontSize: '11.5px' }}
+                />
+              </div>
+            </div>
+
+            <div style={{ fontSize: '10.5px', color: '#ffb400', display: 'flex', alignItems: 'center', gap: '5px' }}>
+              <AlertCircle size={12} />
+              <span>
+                speech.cpp 選択中は LoRA や ConvRot INT8、TeaCache 等の未対応機能の UI が無効化されますが、設定値はそのまま保持されます。
+              </span>
+            </div>
+          </div>
+        )}
+      </div>
 
       {/* Irodori-TTS 環境フォルダ設定 */}
       <div style={{ background: 'var(--color-obsidian)', padding: '14px', borderRadius: 'var(--radius-inputs)', border: '1px solid var(--color-graphite)' }}>
@@ -607,10 +833,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
 
         <div>
-          <div className="input-label" style={{ fontSize: '11px' }}>モデル精度 (Precision)</div>
+          <div className="input-label" style={{ fontSize: '11px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <span>モデル精度 (Precision)</span>
+            {renderDisabledFeatureBadge('precision_selection')}
+          </div>
           <select
             className="styled-select"
             value={params.model_precision}
+            disabled={!isFeatureSupported(params.inference_backend || 'pytorch', 'precision_selection')}
+            style={!isFeatureSupported(params.inference_backend || 'pytorch', 'precision_selection') ? { opacity: 0.6, cursor: 'not-allowed' } : {}}
             onChange={(e) => handleChange('model_precision', e.target.value)}
           >
             {availablePrecisions.map((p) => (
@@ -1486,7 +1717,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
 
             {/* F. TeaCache 高速化設定 */}
-            <div style={{ background: 'var(--color-obsidian)', padding: '12px', borderRadius: 'var(--radius-inputs)', border: '1px solid var(--color-graphite)' }}>
+            <div
+              style={{
+                background: 'var(--color-obsidian)',
+                padding: '12px',
+                borderRadius: 'var(--radius-inputs)',
+                border: '1px solid var(--color-graphite)',
+                opacity: !isFeatureSupported(params.inference_backend || 'pytorch', 'tea_cache') ? 0.6 : 1.0,
+              }}
+            >
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <div className="input-label" style={{ margin: 0, fontSize: '12px', color: 'var(--color-paper)', display: 'flex', alignItems: 'center' }}>
                   <span>TeaCache スキップ強度: </span>
@@ -1494,6 +1733,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     {params.tea_cache_strength ?? 0}
                   </span>
                   {renderParamResetBadge('tea_cache_strength')}
+                  {renderDisabledFeatureBadge('tea_cache')}
                 </div>
                 <span style={{ fontSize: '11px', color: (params.tea_cache_strength ?? 0) > 0 ? 'var(--color-acid-lime)' : 'var(--color-fog)' }}>
                   {(params.tea_cache_strength ?? 0) > 0 ? '⚡ 約 1.3〜1.6倍 高速化中' : 'OFF'}
@@ -1507,9 +1747,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 min={0}
                 max={1.2}
                 step={0.05}
+                disabled={!isFeatureSupported(params.inference_backend || 'pytorch', 'tea_cache')}
                 value={params.tea_cache_strength ?? 0}
                 onChange={(e) => handleChange('tea_cache_strength', parseFloat(e.target.value))}
-                style={{ width: '100%' }}
+                style={{ width: '100%', cursor: !isFeatureSupported(params.inference_backend || 'pytorch', 'tea_cache') ? 'not-allowed' : 'pointer' }}
               />
 
               <div className="grid-2" style={{ marginTop: '8px' }}>
@@ -1521,6 +1762,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     step={1}
                     min={0}
                     max={5}
+                    disabled={!isFeatureSupported(params.inference_backend || 'pytorch', 'tea_cache')}
                     value={params.tea_cache_warmup_steps ?? 2}
                     onChange={(e) => handleChange('tea_cache_warmup_steps', parseInt(e.target.value))}
                   />
@@ -1533,6 +1775,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     step={0.05}
                     min={0.1}
                     max={1.0}
+                    disabled={!isFeatureSupported(params.inference_backend || 'pytorch', 'tea_cache')}
                     value={params.tea_cache_max_skip_ratio ?? 0.5}
                     onChange={(e) => handleChange('tea_cache_max_skip_ratio', parseFloat(e.target.value))}
                   />
@@ -1581,11 +1824,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
 
               {/* Torch Compile */}
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px', background: 'var(--color-obsidian)', borderRadius: 'var(--radius-buttons)', border: '1px solid var(--color-graphite)' }}>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  padding: '10px',
+                  background: 'var(--color-obsidian)',
+                  borderRadius: 'var(--radius-buttons)',
+                  border: '1px solid var(--color-graphite)',
+                  opacity: !isFeatureSupported(params.inference_backend || 'pytorch', 'torch_compile') ? 0.6 : 1.0,
+                }}
+              >
                 <div>
                   <div style={{ fontSize: '12.5px', fontWeight: 510, color: 'var(--color-paper)', display: 'flex', alignItems: 'center', gap: '6px' }}>
                     <Zap size={14} style={{ color: 'var(--color-signal-teal)' }} />
-                    torch.compile を有効化 (実験的)
+                    <span>torch.compile を有効化 (実験的)</span>
+                    {renderDisabledFeatureBadge('torch_compile')}
                   </div>
                   <div style={{ fontSize: '11px', color: 'var(--color-fog)' }}>
                     PyTorch Inductor でモデルをコンパイルします（初回に数分コンパイル時間を要します）。
@@ -1593,9 +1848,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
                 <input
                   type="checkbox"
+                  disabled={!isFeatureSupported(params.inference_backend || 'pytorch', 'torch_compile')}
                   checked={!!params.compile_model}
                   onChange={(e) => handleChange('compile_model', e.target.checked)}
-                  style={{ width: '16px', height: '16px', accentColor: 'var(--color-acid-lime)', cursor: 'pointer' }}
+                  style={{ width: '16px', height: '16px', accentColor: 'var(--color-acid-lime)', cursor: !isFeatureSupported(params.inference_backend || 'pytorch', 'torch_compile') ? 'not-allowed' : 'pointer' }}
                 />
               </div>
 

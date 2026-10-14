@@ -31,6 +31,11 @@ It combines a rich, dark-themed **Tauri v2 + React 18** frontend with a high-per
 - ⚡ **ConvRot (W8A8 INT8) Tensor Core Acceleration**:
   - Outlier-flattening Hadamard rotation matrix transformation ($X_{rot} = X \cdot H, W_{rot} = W \cdot H^T$) coupled with PyTorch `torch._int_mm` INT8 Tensor Core matrix multiplication.
   - Generates speech in **~0.8s** with **72.7% reduced model weight size** while maintaining near-lossless floating-point quality (>99.98% cosine similarity).
+- 🔄 **Dual Inference Backends (PyTorch & speech.cpp)**:
+  - Toggle seamlessly between the standard PyTorch backend (supporting LoRA, ConvRot INT8, TeaCache, and speaker embeddings) and the native **[speech.cpp](https://github.com/nyosegawa/speech.cpp)** engine (C++ / Vulkan GGUF ultra-fast inference).
+  - Automatically preserves parameter states and disables unsupported features with capability tooltips.
+- ⏱️ **A/B Benchmark & Listening Comparison Suite**:
+  - Built-in benchmark tool (`tools/benchmark_backend.py`) to record TTFT, total elapsed time, RTF, RAM/VRAM, and export audio files for listening evaluations.
 - 🍵 **TeaCache Acceleration**:
   - Integrated Timestep Embedding Aware Cache for Diffusion Transformers, eliminating redundant compute in later sampling steps with zero quality degradation.
 - 🛡️ **Zero-Memory-Leak Architecture**:
@@ -133,6 +138,11 @@ Special thanks to [Chihiro Arata (@Aratako)](https://github.com/Aratako) for cre
 - ⚡ **ConvRot (W8A8 INT8) Tensor Core 爆速推論**:
   - アダマール回転変換（Hadamard Matrix Rotation）により活性値の外れ値ピークを均一化し、PyTorch の `torch._int_mm` INT8 Tensor Core 演算を活用。
   - 浮動小数点同等の音質（コサイン類似度 >99.98%）を維持したまま、**モデルサイズを 72.7% 削減 (173 MB)** し、**約0.8秒での超高速合成** を実現。
+- 🔄 **PyTorch / speech.cpp 推論バックエンド切り替え**:
+  - 設定画面から公式 **PyTorch**（LoRA・ConvRot INT8・TeaCache・話者埋め込み対応）と、**[speech.cpp](https://github.com/nyosegawa/speech.cpp)**（C++ / Vulkan ネイティブ GGUF 推論エンジン）を即時切り替え可能。
+  - speech.cpp 選択中は未対応機能が無効化されますが、設定値は完全に保持され、PyTorch に戻せば即座に復元されます。
+- ⏱️ **A/B 比較ベンチマークツール**:
+  - 同一テキスト・同一参照音声条件で両バックエンドを測定し、TTFT・総時間・RTF・RAM/VRAM 使用量を JSON/CSV 保存。生成された音声を直接聴き比べ可能です（[詳細ドキュメント](docs/inference_backends.md)）。
 - 🍵 **TeaCache 高速化**:
   - Diffusion Transformer の時系列特徴量の差分を検知し、後半の不要なステップ計算をスキップして品質を落とさずに推論速度をブースト。
 - 🛡️ **ゼロ・メモリリーク設計**:

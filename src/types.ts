@@ -53,7 +53,14 @@ export interface GenerationParams {
   tea_cache_max_skip_ratio?: number;
   pad_start_ms?: number;
   pad_end_ms?: number;
+  inference_backend?: BackendType;
+  speech_cpp_binary?: string;
+  speech_cpp_model?: string;
+  speech_cpp_device?: 'vulkan' | 'cpu';
+  speech_cpp_port?: number;
 }
+
+export type BackendType = 'pytorch' | 'speech_cpp';
 
 export interface SystemStats {
   ram: {

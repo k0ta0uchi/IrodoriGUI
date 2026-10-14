@@ -127,6 +127,23 @@ except ImportError:
         HAS_CONVROT = False
         print("[IrodoriBridge] Warning: convrot engine not found.", file=sys.stderr)
 
+# Import capabilities and speech.cpp engine
+try:
+    from capabilities import is_feature_supported, sanitize_params_for_backend, get_backend_capabilities_summary
+    from speech_cpp_engine import SpeechCppEngine, SpeechCppError, get_speech_cpp_engine
+except ImportError:
+    try:
+        from python_backend.capabilities import is_feature_supported, sanitize_params_for_backend, get_backend_capabilities_summary
+        from python_backend.speech_cpp_engine import SpeechCppEngine, SpeechCppError, get_speech_cpp_engine
+    except ImportError:
+        is_feature_supported = lambda b, f: True
+        sanitize_params_for_backend = lambda p, b: dict(p)
+        get_backend_capabilities_summary = lambda: {}
+        SpeechCppEngine = None
+        SpeechCppError = RuntimeError
+        get_speech_cpp_engine = None
+        print("[IrodoriBridge] Warning: speech_cpp_engine or capabilities module not found.", file=sys.stderr)
+
 # Output directory resolution
 env_output = os.environ.get("IRODORI_OUTPUT_DIR")
 if env_output:
@@ -177,6 +194,11 @@ GLOBAL_SETTINGS: dict[str, Any] = {
     "tea_cache_warmup_steps": 2,
     "compile_model": False,
     "compile_dynamic": False,
+    "inference_backend": "pytorch",
+    "speech_cpp_binary": "speech",
+    "speech_cpp_model": "irodori-tts-mf",
+    "speech_cpp_device": "vulkan",
+    "speech_cpp_port": 8080,
 }
 
 def get_system_stats() -> dict[str, Any]:
@@ -606,7 +628,35 @@ class IrodoriBridgeHandler(BaseHTTPRequestHandler):
                 "characters_count": len(CHARACTERS_CACHE),
                 "debug_logs_enabled": DEBUG_LOGS_ENABLED,
                 "is_model_preloaded": IS_MODEL_PRELOADED,
+                "inference_backend": GLOBAL_SETTINGS.get("inference_backend", "pytorch"),
                 "last_api_wav_path": str(LAST_API_WAV_PATH) if LAST_API_WAV_PATH.exists() else None,
+            })
+        elif path == "/api/backend_status":
+            current_backend = GLOBAL_SETTINGS.get("inference_backend", "pytorch")
+            speech_running = False
+            if current_backend == "speech_cpp" and get_speech_cpp_engine:
+                try:
+                    speech_engine = get_speech_cpp_engine(
+                        binary_path=GLOBAL_SETTINGS.get("speech_cpp_binary", "speech"),
+                        model_path=GLOBAL_SETTINGS.get("speech_cpp_model", "irodori-tts-mf"),
+                        device=GLOBAL_SETTINGS.get("speech_cpp_device", "vulkan"),
+                        port=int(GLOBAL_SETTINGS.get("speech_cpp_port", 8080)),
+                    )
+                    speech_running = speech_engine.is_running()
+                except Exception:
+                    speech_running = False
+
+            self._send_json(200, {
+                "status": "ok",
+                "current_backend": current_backend,
+                "speech_cpp_running": speech_running,
+                "settings": {
+                    "speech_cpp_binary": GLOBAL_SETTINGS.get("speech_cpp_binary", "speech"),
+                    "speech_cpp_model": GLOBAL_SETTINGS.get("speech_cpp_model", "irodori-tts-mf"),
+                    "speech_cpp_device": GLOBAL_SETTINGS.get("speech_cpp_device", "vulkan"),
+                    "speech_cpp_port": GLOBAL_SETTINGS.get("speech_cpp_port", 8080),
+                },
+                "capabilities": get_backend_capabilities_summary() if get_backend_capabilities_summary else {},
             })
         elif path == "/api/system_stats":
             self._send_json(200, get_system_stats())
@@ -772,7 +822,7 @@ class IrodoriBridgeHandler(BaseHTTPRequestHandler):
             self._send_json(404, {"error": f"Path not found: {self.path}"})
 
     def do_POST(self) -> None:
-        global DEBUG_LOGS_ENABLED
+        global DEBUG_LOGS_ENABLED, GLOBAL_SETTINGS, CHARACTERS_CACHE
         if DEBUG_LOGS_ENABLED:
             print(f"[DEBUG REQUEST] POST {self.path} | User-Agent={self.headers.get('User-Agent')}", flush=True)
         parsed = urlparse(self.path)
@@ -794,6 +844,37 @@ class IrodoriBridgeHandler(BaseHTTPRequestHandler):
                 self._send_json(400, {"error": f"Invalid payload: {e}"})
                 return
 
+        # Inference backend switching endpoint
+        if path == "/api/set_backend":
+            try:
+                data = json.loads(raw_data.decode("utf-8"))
+                new_backend = data.get("backend", "pytorch")
+                if new_backend not in ("pytorch", "speech_cpp"):
+                    self._send_json(400, {"error": f"Invalid backend: {new_backend}. Must be 'pytorch' or 'speech_cpp'"})
+                    return
+
+                old_backend = GLOBAL_SETTINGS.get("inference_backend", "pytorch")
+                GLOBAL_SETTINGS["inference_backend"] = new_backend
+                if "speech_cpp_binary" in data:
+                    GLOBAL_SETTINGS["speech_cpp_binary"] = str(data["speech_cpp_binary"])
+                if "speech_cpp_model" in data:
+                    GLOBAL_SETTINGS["speech_cpp_model"] = str(data["speech_cpp_model"])
+                if "speech_cpp_device" in data:
+                    GLOBAL_SETTINGS["speech_cpp_device"] = str(data["speech_cpp_device"])
+                if "speech_cpp_port" in data:
+                    GLOBAL_SETTINGS["speech_cpp_port"] = int(data["speech_cpp_port"])
+
+                print(f"[IrodoriBridge] Backend switched: {old_backend} -> {new_backend}", flush=True)
+                self._send_json(200, {
+                    "status": "ok",
+                    "previous_backend": old_backend,
+                    "active_backend": new_backend,
+                })
+                return
+            except Exception as e:
+                self._send_json(400, {"error": f"Failed to switch backend: {e}"})
+                return
+
         # Preload model API trigger
         if path == "/api/preload_model":
             try:
@@ -811,7 +892,6 @@ class IrodoriBridgeHandler(BaseHTTPRequestHandler):
             try:
                 data = json.loads(raw_data.decode("utf-8"))
                 if isinstance(data, list):
-                    global CHARACTERS_CACHE
                     CHARACTERS_CACHE = data
                     if DEBUG_LOGS_ENABLED:
                         print(f"[IrodoriBridge] Synced {len(CHARACTERS_CACHE)} characters from UI.", flush=True)
@@ -826,7 +906,6 @@ class IrodoriBridgeHandler(BaseHTTPRequestHandler):
             try:
                 data = json.loads(raw_data.decode("utf-8"))
                 if isinstance(data, dict):
-                    global GLOBAL_SETTINGS
                     GLOBAL_SETTINGS.update(data)
                     if DEBUG_LOGS_ENABLED:
                         print(f"[IrodoriBridge] Synced settings from UI: {GLOBAL_SETTINGS}", flush=True)
@@ -1156,8 +1235,82 @@ class IrodoriBridgeHandler(BaseHTTPRequestHandler):
             traceback.print_exc()
             self._send_json(500, {"status": "error", "error": str(e)})
 
+    def handle_speech_cpp_voicevox_synthesis(self, speaker_id: int, text: str, query_json: dict[str, Any]) -> None:
+        """Execute VOICEVOX synthesis routing to speech.cpp backend."""
+        try:
+            target_char = None
+            for c in CHARACTERS_CACHE:
+                if int(c.get("speaker_id", -1)) == speaker_id:
+                    target_char = c
+                    break
+            if target_char is None and CHARACTERS_CACHE:
+                target_char = CHARACTERS_CACHE[0]
+
+            ref_wav = None
+            if target_char:
+                ref_wavs = target_char.get("ref_wavs")
+                if ref_wavs and isinstance(ref_wavs, list) and len(ref_wavs) > 0:
+                    ref_wav = ref_wavs[0]
+
+            caption = target_char.get("caption") if target_char else None
+
+            if not text and query_json:
+                text = query_json.get("text") or query_json.get("kana") or ""
+            if not text:
+                text = "こんにちは"
+
+            if get_speech_cpp_engine is None:
+                raise RuntimeError("speech_cpp_engine モジュールが利用できません。")
+
+            engine = get_speech_cpp_engine(
+                binary_path=GLOBAL_SETTINGS.get("speech_cpp_binary", "speech"),
+                model_path=GLOBAL_SETTINGS.get("speech_cpp_model", "irodori-tts-mf"),
+                device=GLOBAL_SETTINGS.get("speech_cpp_device", "vulkan"),
+                port=int(GLOBAL_SETTINGS.get("speech_cpp_port", 8080)),
+            )
+
+            print(f"[VOICEVOX API speech.cpp] Generating voice for speaker={speaker_id}, text='{text[:20]}'", flush=True)
+            wav_bytes, elapsed = engine.synthesize(
+                text=text,
+                voice_wav=ref_wav,
+                instructions=caption,
+                output_format="wav",
+                use_server=True,
+            )
+
+            out_file = OUTPUT_DIR / f"voicevox_synth_speechcpp_{int(time.time())}.wav"
+            out_file.write_bytes(wav_bytes)
+
+            try:
+                shutil.copyfile(out_file, LAST_API_WAV_PATH)
+            except Exception:
+                pass
+
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", "audio/wav")
+                self.send_header("Content-Disposition", "inline; filename=\"synthesis.wav\"")
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Access-Control-Allow-Headers", "*")
+                self.send_header("Access-Control-Allow-Methods", "*")
+                self.send_header("Content-Length", str(len(wav_bytes)))
+                self.end_headers()
+                self.wfile.write(wav_bytes)
+            except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+                pass
+        except Exception as err:
+            print(f"[VOICEVOX API speech.cpp] Synthesis Exception: {err}", file=sys.stderr, flush=True)
+            traceback.print_exc()
+            self._send_json(500, {"error": f"speech.cpp 音声合成エラー: {err}"})
+
     def handle_voicevox_synthesis(self, speaker_id: int, text: str, query_json: dict[str, Any]) -> None:
         try:
+            current_backend = GLOBAL_SETTINGS.get("inference_backend", "pytorch")
+            if current_backend == "speech_cpp":
+                self.handle_speech_cpp_voicevox_synthesis(speaker_id, text, query_json)
+                return
+
             target_char = None
             for c in CHARACTERS_CACHE:
                 if int(c.get("speaker_id", -1)) == speaker_id:
@@ -1331,8 +1484,82 @@ class IrodoriBridgeHandler(BaseHTTPRequestHandler):
             traceback.print_exc()
             self._send_json(500, {"error": str(err)})
 
+    def handle_speech_cpp_generate(self, params: dict[str, Any]) -> None:
+        """Handle generation request using speech.cpp backend."""
+        try:
+            # Backend boundary parameter sanitization
+            clean_params = sanitize_params_for_backend(params, "speech_cpp") if sanitize_params_for_backend else dict(params)
+
+            text = clean_params.get("text", "")
+            if not text or not str(text).strip():
+                text = "こんにちは！音声合成のテストです。"
+
+            caption = clean_params.get("caption") if clean_params.get("caption") else None
+
+            ref_wavs = clean_params.get("ref_wavs")
+            ref_wav = clean_params.get("ref_wav")
+            target_ref_wav = None
+            if ref_wavs and isinstance(ref_wavs, list) and len(ref_wavs) > 0 and ref_wavs[0]:
+                target_ref_wav = ref_wavs[0]
+            elif ref_wav:
+                target_ref_wav = ref_wav
+
+            if get_speech_cpp_engine is None:
+                raise RuntimeError("speech_cpp_engine モジュールが利用できません。")
+
+            engine = get_speech_cpp_engine(
+                binary_path=params.get("speech_cpp_binary") or GLOBAL_SETTINGS.get("speech_cpp_binary", "speech"),
+                model_path=params.get("speech_cpp_model") or GLOBAL_SETTINGS.get("speech_cpp_model", "irodori-tts-mf"),
+                device=params.get("speech_cpp_device") or GLOBAL_SETTINGS.get("speech_cpp_device", "vulkan"),
+                port=int(params.get("speech_cpp_port") or GLOBAL_SETTINGS.get("speech_cpp_port", 8080)),
+            )
+
+            print(f"[IrodoriBridge speech.cpp] Starting speech.cpp synthesis: text='{text[:30]}...', ref='{target_ref_wav}'", flush=True)
+            t_start = time.time()
+            wav_bytes, elapsed = engine.synthesize(
+                text=text,
+                voice_wav=target_ref_wav,
+                instructions=caption,
+                output_format="wav",
+                use_server=True,
+            )
+            gen_duration = time.time() - t_start
+
+            timestamp_str = time.strftime("%Y%m%d_%H%M%S")
+            fn = f"irodori_{timestamp_str}_speechcpp_cand1.wav"
+            out_path = OUTPUT_DIR / fn
+            out_path.write_bytes(wav_bytes)
+
+            print(f"[IrodoriBridge speech.cpp] Generation complete in {gen_duration:.2f}s -> {out_path}", flush=True)
+
+            self._send_json(200, {
+                "status": "success",
+                "output_paths": [str(out_path)],
+                "num_candidates": 1,
+                "total_to_decode_sec": gen_duration,
+                "used_seed": clean_params.get("seed", 0),
+                "stage_timings": [{"stage": "speech_cpp_inference", "duration_sec": gen_duration}],
+                "backend": "speech_cpp",
+            })
+
+        except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+            pass
+        except Exception as err:
+            print(f"[IrodoriBridge speech.cpp] Generation Exception: {err}", file=sys.stderr, flush=True)
+            traceback.print_exc()
+            self._send_json(500, {
+                "status": "error",
+                "error": f"speech.cpp 推論エラー: {err}",
+                "backend": "speech_cpp",
+            })
+
     def handle_generate(self, params: dict[str, Any]) -> None:
         try:
+            backend = params.get("inference_backend") or GLOBAL_SETTINGS.get("inference_backend", "pytorch")
+            if backend == "speech_cpp":
+                self.handle_speech_cpp_generate(params)
+                return
+
             checkpoint_raw = params.get("checkpoint", DEFAULT_CHECKPOINT)
             checkpoint_path = resolve_checkpoint(checkpoint_raw)
 

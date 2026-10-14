@@ -1,0 +1,335 @@
+"""
+speech_cpp_engine.py - Process manager and client for speech.cpp inference backend.
+Supports running speech.cpp as a resident server (`speech serve`) or worker mode,
+avoiding per-request process startup overhead.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import wave
+from pathlib import Path
+from typing import Any, Dict, Optional, Tuple
+
+
+class SpeechCppError(RuntimeError):
+    """Exception raised for errors in the speech.cpp engine."""
+    pass
+
+
+class SpeechCppEngine:
+    """
+    Manages the lifecycle and inference execution of a speech.cpp process.
+    """
+
+    def __init__(
+        self,
+        binary_path: str = "speech",
+        model_path: str = "irodori-tts-mf",
+        device: str = "vulkan",
+        port: int = 8080,
+    ) -> None:
+        self.binary_path = binary_path
+        self.model_path = model_path
+        self.device = device
+        self.port = port
+        self.process: Optional[subprocess.Popen] = None
+        self._lock = threading.Lock()
+        self._is_ready = False
+        self._last_error: Optional[str] = None
+        self._registered_voices: Dict[str, str] = {}  # voice_name -> wav_path
+
+    def resolve_binary(self) -> str:
+        """Resolve executable path for speech.cpp."""
+        if os.path.isabs(self.binary_path) and os.path.isfile(self.binary_path):
+            return self.binary_path
+        
+        # Check PATH
+        which_path = shutil.which(self.binary_path)
+        if which_path:
+            return which_path
+
+        # Check common local locations
+        cwd = Path.cwd()
+        for cand in [
+            cwd / "bin" / "speech.exe",
+            cwd / "bin" / "speech",
+            cwd / "speech.exe",
+            cwd / "speech",
+            Path(r"C:\speech.cpp\speech.exe"),
+        ]:
+            if cand.exists():
+                return str(cand.resolve())
+
+        raise FileNotFoundError(
+            f"speech.cpp バイナリが見つかりません ('{self.binary_path}')。\n"
+            "設定画面で speech.exe のフルパスを指定するか、環境変数 PATH に配置してください。"
+        )
+
+    def is_running(self) -> bool:
+        """Check if speech.cpp resident server is active and responsive."""
+        if not self.process:
+            return False
+        if self.process.poll() is not None:
+            return False
+        return self._is_ready
+
+    def check_health(self) -> bool:
+        """Probe the server endpoint to verify it is responsive."""
+        try:
+            url = f"http://127.0.0.1:{self.port}/v1/models"
+            req = urllib.request.Request(url, method="GET")
+            with urllib.request.urlopen(req, timeout=1.0) as resp:
+                return resp.status in (200, 204, 404)
+        except Exception:
+            return False
+
+    def start_server(self, timeout_sec: float = 15.0) -> None:
+        """
+        Start speech.cpp in resident server mode (`speech serve`).
+        """
+        with self._lock:
+            if self.is_running():
+                return
+
+            self.stop_server()
+            binary = self.resolve_binary()
+
+            # Build command arguments for speech serve
+            # speech serve <model> --port <port>
+            cmd = [binary, "serve", self.model_path, "--port", str(self.port)]
+            if self.device == "cpu":
+                cmd.extend(["--device", "cpu"])
+
+            self._last_error = None
+            try:
+                self.process = subprocess.Popen(
+                    cmd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    bufsize=1,
+                    creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+                )
+            except Exception as exc:
+                self._last_error = f"speech.cpp プロセスの起動に失敗しました: {exc}"
+                raise SpeechCppError(self._last_error) from exc
+
+            # Wait for server to become responsive
+            start_time = time.time()
+            while time.time() - start_time < timeout_sec:
+                if self.process.poll() is not None:
+                    # Process died early
+                    stderr_output = ""
+                    if self.process.stderr:
+                        try:
+                            stderr_output = self.process.stderr.read()
+                        except Exception:
+                            pass
+                    self._last_error = (
+                        f"speech.cpp プロセスが異常終了しました (code {self.process.returncode}):\n{stderr_output.strip()}"
+                    )
+                    self.stop_server()
+                    raise SpeechCppError(self._last_error)
+
+                if self.check_health():
+                    self._is_ready = True
+                    return
+
+                time.sleep(0.3)
+
+            # Timeout expired
+            self.stop_server()
+            self._last_error = f"speech.cpp サーバーの起動待機がタイムアウトしました ({timeout_sec}秒)。"
+            raise SpeechCppError(self._last_error)
+
+    def stop_server(self) -> None:
+        """Stop running speech.cpp process."""
+        self._is_ready = False
+        if self.process:
+            try:
+                self.process.terminate()
+                self.process.wait(timeout=2.0)
+            except Exception:
+                try:
+                    self.process.kill()
+                except Exception:
+                    pass
+            self.process = None
+
+    def synthesize_via_server(
+        self,
+        text: str,
+        voice_wav: Optional[str] = None,
+        instructions: Optional[str] = None,
+        output_format: str = "wav",
+        timeout_sec: float = 60.0,
+    ) -> Tuple[bytes, float]:
+        """
+        Synthesize speech using the resident speech serve endpoint.
+        Returns: (wav_bytes, elapsed_seconds)
+        """
+        if not self.is_running():
+            self.start_server()
+
+        url = f"http://127.0.0.1:{self.port}/v1/audio/speech"
+        payload: Dict[str, Any] = {
+            "model": self.model_path,
+            "input": text,
+            "response_format": output_format,
+        }
+        if voice_wav and os.path.exists(voice_wav):
+            payload["voice"] = voice_wav
+        if instructions:
+            payload["instructions"] = instructions
+
+        data = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=data,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+
+        t0 = time.time()
+        try:
+            with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+                audio_bytes = resp.read()
+                elapsed = time.time() - t0
+                return audio_bytes, elapsed
+        except urllib.error.HTTPError as http_err:
+            err_body = http_err.read().decode("utf-8", errors="replace")
+            raise SpeechCppError(f"speech.cpp サーバー HTTP エラー {http_err.code}: {err_body}") from http_err
+        except Exception as exc:
+            raise SpeechCppError(f"speech.cpp への合成リクエストに失敗しました: {exc}") from exc
+
+    def synthesize_via_cli(
+        self,
+        text: str,
+        voice_wav: Optional[str] = None,
+        instructions: Optional[str] = None,
+        output_wav_path: Optional[str] = None,
+        timeout_sec: float = 60.0,
+    ) -> Tuple[bytes, float]:
+        """
+        Synthesize speech via one-shot CLI invocation (`speech tts ...`).
+        Useful for standalone benchmark runs or fallback when server mode is not desired.
+        """
+        binary = self.resolve_binary()
+        tmp_output = output_wav_path
+        created_tmp = False
+        if not tmp_output:
+            import tempfile
+            tmp_fd, tmp_output = tempfile.mkstemp(suffix=".wav")
+            os.close(tmp_fd)
+            created_tmp = True
+
+        cmd = [binary, "tts", self.model_path, "-o", tmp_output]
+        if voice_wav and os.path.exists(voice_wav):
+            cmd.extend(["--add-voice", f"ref={voice_wav}", "--voice", "ref"])
+        if instructions:
+            cmd.extend(["--instructions", instructions])
+        if self.device == "cpu":
+            cmd.extend(["--device", "cpu"])
+        cmd.append(text)
+
+        t0 = time.time()
+        try:
+            res = subprocess.run(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=timeout_sec,
+                creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+            )
+            elapsed = time.time() - t0
+            if res.returncode != 0:
+                raise SpeechCppError(
+                    f"speech.cpp CLI 実行が失敗しました (code {res.returncode}):\n{res.stderr.strip()}"
+                )
+
+            with open(tmp_output, "rb") as f:
+                wav_bytes = f.read()
+
+            return wav_bytes, elapsed
+        finally:
+            if created_tmp and tmp_output and os.path.exists(tmp_output):
+                try:
+                    os.remove(tmp_output)
+                except Exception:
+                    pass
+
+    def synthesize(
+        self,
+        text: str,
+        voice_wav: Optional[str] = None,
+        instructions: Optional[str] = None,
+        output_format: str = "wav",
+        use_server: bool = True,
+        timeout_sec: float = 60.0,
+    ) -> Tuple[bytes, float]:
+        """
+        Synthesize speech using resident server (default) or CLI mode.
+        """
+        if use_server:
+            try:
+                return self.synthesize_via_server(
+                    text=text,
+                    voice_wav=voice_wav,
+                    instructions=instructions,
+                    output_format=output_format,
+                    timeout_sec=timeout_sec,
+                )
+            except Exception as srv_err:
+                # If resident server cannot start or failed, raise clear error
+                raise SpeechCppError(f"speech.cpp 推論エラー: {srv_err}") from srv_err
+        else:
+            return self.synthesize_via_cli(
+                text=text,
+                voice_wav=voice_wav,
+                instructions=instructions,
+                timeout_sec=timeout_sec,
+            )
+
+
+# Global singleton speech.cpp engine
+_GLOBAL_SPEECH_ENGINE: Optional[SpeechCppEngine] = None
+_ENGINE_LOCK = threading.Lock()
+
+
+def get_speech_cpp_engine(
+    binary_path: str = "speech",
+    model_path: str = "irodori-tts-mf",
+    device: str = "vulkan",
+    port: int = 8080,
+) -> SpeechCppEngine:
+    """Get or initialize global SpeechCppEngine instance."""
+    global _GLOBAL_SPEECH_ENGINE
+    with _ENGINE_LOCK:
+        if (
+            _GLOBAL_SPEECH_ENGINE is None
+            or _GLOBAL_SPEECH_ENGINE.binary_path != binary_path
+            or _GLOBAL_SPEECH_ENGINE.model_path != model_path
+            or _GLOBAL_SPEECH_ENGINE.device != device
+            or _GLOBAL_SPEECH_ENGINE.port != port
+        ):
+            if _GLOBAL_SPEECH_ENGINE is not None:
+                _GLOBAL_SPEECH_ENGINE.stop_server()
+            _GLOBAL_SPEECH_ENGINE = SpeechCppEngine(
+                binary_path=binary_path,
+                model_path=model_path,
+                device=device,
+                port=port,
+            )
+        return _GLOBAL_SPEECH_ENGINE
