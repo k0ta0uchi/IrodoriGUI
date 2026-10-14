@@ -131,7 +131,7 @@ export const SegmentAudioBar: React.FC<SegmentAudioBarProps> = ({ filePath, defa
         }
         if (audioRef.current) {
           audioRef.current.pause();
-          audioRef.current.src = `${getFileUrl(data.output_path)}&t=${Date.now()}`;
+          audioRef.current.src = getFileUrl(data.output_path, Date.now());
           audioRef.current.load();
         }
       } else {
