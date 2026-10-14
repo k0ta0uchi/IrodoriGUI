@@ -239,6 +239,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     try {
       const res = await fetch(getApiUrl('/api/purge_vram'), { method: 'POST' });
       const data = await res.json();
+      if (!res.ok) {
+        alert('メモリ解放エラー: ' + (data.error || `HTTP ${res.status}`));
+        return;
+      }
       alert('GPUメモリとシステムキャッシュを解放しました。\n' + (data.message || ''));
     } catch (e: any) {
       alert('メモリ解放エラー: ' + e);

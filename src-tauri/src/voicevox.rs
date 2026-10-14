@@ -297,7 +297,7 @@ pub fn apply_speech_cpp_settings_change(
 }
 
 // Forward request directly to Python backend
-async fn forward_to_python(
+pub(crate) async fn forward_to_python(
     state: &AppState,
     path_and_query: &str,
     method: axum::http::Method,
@@ -364,32 +364,6 @@ fn speech_error_response(prefix: &str, e: &SpeechError) -> axum::response::Respo
         })),
     )
         .into_response()
-}
-
-// Handler: /api/backend_status. Python still reports the rest, but the resident speech serve is
-// owned by Rust now, so whether it runs can only be answered here.
-async fn backend_status_handler(State(state): State<Arc<AppState>>) -> axum::response::Response {
-    let url = format!("http://127.0.0.1:{}/api/backend_status", state.proxy_config.target_port);
-    let resp = match state.proxy_config.client.get(&url).send().await {
-        Ok(resp) => resp,
-        Err(e) => {
-            return (
-                StatusCode::BAD_GATEWAY,
-                format!("Python backend is unreachable on port {}: {}", state.proxy_config.target_port, e),
-            )
-                .into_response()
-        }
-    };
-    let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    match resp.json::<Value>().await {
-        Ok(mut body) => {
-            if let Some(obj) = body.as_object_mut() {
-                obj.insert("speech_cpp_running".to_string(), json!(state.speech_cpp.is_running()));
-            }
-            (status, Json(body)).into_response()
-        }
-        Err(e) => (StatusCode::BAD_GATEWAY, format!("Invalid backend_status response from Python: {}", e)).into_response(),
-    }
 }
 
 /// Silence padding / volume like the PyTorch backend (D6). A WAV that cannot be processed is an
@@ -815,6 +789,5 @@ pub fn add_voicevox_routes(router: Router<Arc<AppState>>) -> Router<Arc<AppState
         .route("/api/generate", post(generate_handler))
         .route("/api/sync_characters", post(sync_characters_handler))
         .route("/api/sync_settings", post(sync_settings_handler))
-        .route("/api/backend_status", get(backend_status_handler))
 }
 

@@ -181,6 +181,15 @@ pub fn create_router(
 
     let router = Router::new()
         .route("/api/file", axum::routing::get(crate::local_api::file_handler))
+        .route("/api/status", axum::routing::get(crate::support_api::status_handler))
+        .route("/api/backend_status", axum::routing::get(crate::support_api::backend_status_handler))
+        .route("/api/system_stats", axum::routing::get(crate::support_api::system_stats_handler))
+        .route("/api/set_debug_logs", axum::routing::post(crate::support_api::set_debug_logs_handler))
+        .route("/api/purge_vram", axum::routing::post(crate::support_api::purge_vram_handler))
+        .route("/api/clean_memory", axum::routing::post(crate::support_api::purge_vram_handler))
+        .route("/api/preload_model", axum::routing::post(crate::support_api::preload_model_handler))
+        .route("/api/speech_cpp/check_update", axum::routing::get(crate::speech_cpp_updater::check_update_handler))
+        .route("/api/speech_cpp/download_update", axum::routing::post(crate::speech_cpp_updater::download_update_handler))
         .route("/api/merge_wavs", axum::routing::post(crate::wav_tools::merge_handler))
         .route("/api/trim_wav", axum::routing::post(crate::wav_tools::trim_handler))
         .route("/api/normalize_wav", axum::routing::post(crate::wav_tools::normalize_handler))
@@ -233,6 +242,46 @@ pub async fn start_proxy_server(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With speech.cpp selected and no Python worker listening, the routes the UI and MCP rely on
+    /// answer from Rust (none returns 502), and PyTorch-only ones refuse with a clear message.
+    #[tokio::test]
+    async fn app_routes_work_without_python() {
+        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let python_port = closed.local_addr().unwrap().port();
+        drop(closed);
+
+        let store_dir = tempfile::tempdir().unwrap();
+        let store = StateStore::with_dir(store_dir.path().to_path_buf());
+        store.save_settings(serde_json::json!({"inference_backend": "speech_cpp"}), None).unwrap();
+        let app = create_router(python_port, store, crate::speech_cpp::SpeechCppSupervisor::new());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let url = |p: &str| format!("http://127.0.0.1:{}{}", port, p);
+
+        let status: serde_json::Value = client.get(url("/api/status")).send().await.unwrap().json().await.unwrap();
+        assert_eq!(status["status"], "ok");
+        assert_eq!(status["python_running"], false);
+        assert_eq!(status["inference_backend"], "speech_cpp");
+
+        for path in ["/api/backend_status", "/api/system_stats", "/version", "/speakers"] {
+            let res = client.get(url(path)).send().await.unwrap();
+            assert_eq!(res.status(), reqwest::StatusCode::OK, "{}", path);
+        }
+        let debug = client.post(url("/api/set_debug_logs")).body(r#"{"enabled": true}"#).send().await.unwrap();
+        assert_eq!(debug.status(), reqwest::StatusCode::OK);
+
+        for path in ["/api/purge_vram", "/api/clean_memory", "/api/preload_model"] {
+            let res = client.post(url(path)).body("{}").send().await.unwrap();
+            assert_eq!(res.status(), reqwest::StatusCode::CONFLICT, "{}", path);
+            let body: serde_json::Value = res.json().await.unwrap();
+            assert!(body["error"].as_str().unwrap().contains("PyTorch"), "{}", path);
+        }
+    }
 
     #[tokio::test]
     async fn test_proxy_forwards_get_and_post_requests() {
@@ -404,7 +453,7 @@ mod tests {
             .unwrap();
         assert_eq!(status_res.status(), reqwest::StatusCode::OK);
         let status_json: serde_json::Value = status_res.json().await.unwrap();
-        assert_eq!(status_json["current_backend"], "speech_cpp");
+        assert_eq!(status_json["current_backend"], "pytorch", "the backend comes from the Rust store");
         assert_eq!(status_json["speech_cpp_running"], false);
 
         // 8. D4 guard: a web page cannot use the app's file APIs; VOICEVOX routes stay open to it
