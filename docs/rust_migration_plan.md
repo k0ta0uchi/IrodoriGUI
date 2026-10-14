@@ -18,7 +18,7 @@
 | 5 周辺機能の Rust 移植と Python のワーカー化 | **未着手** | — |
 
 - 最終目標「speech.cpp 選択時は Python を起動しない」は**未達成**。`/api/file`、WAV の結合・トリム・正規化、テキスト保存、一括エクスポート、システム情報、speech.exe 更新がまだ Python にあるため、speech.cpp 選択時も Python は起動している（ステップ5で解消）。
-- 未決事項は D4（`/api/file` の扱い）と D5（キャラクター 0 件時の VOICEVOX 合成）。§6 を参照。
+- 未決事項は D4（`/api/file` の扱い）のみ。§6 を参照。
 - 既知の差異: speech.cpp の `/synthesis` は 48kHz のまま返す（PyTorch 版は `outputSamplingRate`、既定 24kHz に変換）。
 
 ---
@@ -240,7 +240,7 @@ UI (React) ──invoke()/convertFileSrc──> Tauri/Rust
 | D2 | serve 再起動中のリクエスト扱い（待機 or 503） | タイムアウト付き待機（例: 60 秒）、超過で 503 + 明確なメッセージ | **【決定】タイムアウト付き待機（60秒）採用**（再起動完了まで待機し、60秒超過時に 503 と分かりやすいメッセージを返却）。ステップ4の Rust 実装（`SpeechCppSupervisor::ensure_running`）で実装済み。Python 版（ステップ1）はサーバー失敗時に同じボイスのまま CLI で継続する |
 | D3 | 状態の永続化先（`config.json` 拡張 or SQLite） | キャラクター数が多くなる想定なら SQLite、そうでなければ `config.json` | **【決定】JSON ファイル**（ステップ3で実装済み）。`%APPDATA%/irodori-gui/characters.json` と `settings.json` を `StateStore`（`src-tauri/src/state_store.rs`）が管理する。キャラクターの未定義フィールド（`lora_adapter` 等）も保持する。frontend は起動時に Rust から読み込み、localStorage とキャラクター単位で統合する（`src/utils/characterStoreMerge.ts`） |
 | D4 | `/api/file` を外部互換のために残すか | UI は asset protocol に移行し、HTTP 版は許可ディレクトリ制限付きで残す | ステップ5着手時に決定 |
-| D5 | キャラクター 0 件 / 該当なし時の VOICEVOX 合成の挙動（現状: 参照音声なしで黙って成功、F8） | 0 件時は明確なエラー、該当なし時は先頭キャラへフォールバック（現行互換） | **一部決定・要判断**。該当なし → 先頭キャラへフォールバックは実装済み（`synthesis_handler`）。**0 件時は推奨と異なり、エラーではなく既定の声で合成して 200 を返す**。起動直後の同期待ちによる 0 件状態（F8 の原因）は、状態の正を Rust に移したことで解消済み。0 件時をエラーにするかはユーザー判断待ち |
+| D5 | キャラクター 0 件 / 該当なし時の VOICEVOX 合成の挙動（現状: 参照音声なしで黙って成功、F8） | 0 件時は明確なエラー、該当なし時は先頭キャラへフォールバック（現行互換） | **【決定】推奨どおり**（2026-10-14 ユーザー判断）。0 件時は両バックエンドとも `/synthesis` が 400 と `{"status":"error","error":...}` を返し、Python へは転送しない。該当なし時は先頭キャラへフォールバック（`synthesis_handler`） |
 | D6 | speech.cpp 経路への無音パディング・speedScale/volumeScale 反映（F13）を導入するか | 導入する。ただし移植とは別コミットにして差分を明示 | **【決定】導入する**（2026-10-14 ユーザー判断）。`/api/generate` は `pad_start_ms`/`pad_end_ms` をリクエスト → 設定 → 既定値 50/150 の順で適用、VOICEVOX `/synthesis` は設定の値と `volumeScale`（乗算後クリップ）を適用し、`speedScale` は `duration_scale = 1 / max(0.2, speedScale)` に換算（`speed` には渡さない）。出力は PCM16 モノラル。`pre`/`postPhonemeLength` は PyTorch 版同様に未使用。**残る差異**: speech.cpp の `/synthesis` は 48kHz のまま返す（PyTorch 版は `outputSamplingRate`、既定 24kHz に変換する）。実測: 既定値で出力が +0.200 秒（48kHz で 9,600 サンプル）長くなる |
 | D7 | PyTorch 選択中もボイス（`.voice.gguf`）を事前コンパイルしておくか | — | **【決定】しない**（2026-10-14 ユーザー判断）。ボイス同期は `inference_backend == "speech_cpp"` のときだけ実行し、speech.cpp への切替時・モデル変更時に開始する。`register_voices` は起動中の serve だけを再起動し、停止中なら次回起動時に登録ボイスを付与する |
 

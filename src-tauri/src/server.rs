@@ -278,6 +278,7 @@ mod tests {
         let store_dir = tempfile::tempdir().unwrap();
         let store = StateStore::with_dir(store_dir.path().to_path_buf());
         let speech_cpp = crate::speech_cpp::SpeechCppSupervisor::new();
+        let store_for_test = store.clone();
         let proxy_app = create_router(target_port, store, speech_cpp);
 
         tokio::spawn(async move {
@@ -346,6 +347,23 @@ mod tests {
         assert_eq!(gen_res.status(), reqwest::StatusCode::OK);
         let gen_json: serde_json::Value = gen_res.json().await.unwrap();
         assert_eq!(gen_json["route"], "pytorch_worker");
+
+        // No characters: VOICEVOX synthesis is an error and never reaches Python (D5)
+        let empty_res = client
+            .post(format!("http://127.0.0.1:{}/synthesis?speaker=0", proxy_port))
+            .header("Content-Type", "application/json")
+            .body(r#"{"text":"test"}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(empty_res.status(), reqwest::StatusCode::BAD_REQUEST);
+        let empty_json: serde_json::Value = empty_res.json().await.unwrap();
+        assert_eq!(empty_json["status"], "error");
+        assert_eq!(empty_json["backend"], "pytorch");
+
+        let chars: Vec<crate::state_store::Character> =
+            serde_json::from_value(serde_json::json!([{"id": "c0", "speaker_id": 0, "name": "テスト"}])).unwrap();
+        store_for_test.save_characters(chars, None).unwrap();
 
         let synth_res = client
             .post(format!("http://127.0.0.1:{}/synthesis?speaker=0", proxy_port))
