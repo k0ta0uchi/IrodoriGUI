@@ -42,6 +42,7 @@ class TestBackendCapabilities(unittest.TestCase):
         self.assertTrue(is_feature_supported("speech_cpp", "voice_synthesis"))
         self.assertTrue(is_feature_supported("speech_cpp", "ref_wav_clone"))
         self.assertTrue(is_feature_supported("speech_cpp", "prompt_caption"))
+        self.assertTrue(is_feature_supported("speech_cpp", "speaker_embed"))
         self.assertTrue(is_feature_supported("speech_cpp", "pad_silence"))
 
         # Unsupported features in speech.cpp
@@ -52,7 +53,6 @@ class TestBackendCapabilities(unittest.TestCase):
             "torch_compile",
             "advanced_cfg",
             "speaker_kv_cache",
-            "speaker_embed",
             "precision_selection",
         ]
         for feat in unsupported:

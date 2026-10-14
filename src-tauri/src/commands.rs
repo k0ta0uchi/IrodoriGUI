@@ -533,4 +533,86 @@ pub async fn get_backend_logs() -> Result<Vec<crate::python_manager::BackendLogE
     Ok(crate::python_manager::get_buffered_logs())
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+pub struct LocalSpeechCppInfo {
+    pub is_installed: bool,
+    pub installed_version: Option<String>,
+    pub installed_binary: Option<String>,
+}
+
+#[tauri::command]
+pub async fn check_speech_cpp_binary(binary_path: Option<String>) -> Result<LocalSpeechCppInfo, String> {
+    let mut cand_paths: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(ref p) = binary_path {
+        let trimmed = p.trim();
+        if !trimmed.is_empty() && trimmed != "speech" && trimmed != "speech.exe" {
+            cand_paths.push(std::path::PathBuf::from(trimmed));
+        }
+    }
+
+    // Default candidate locations
+    cand_paths.push(std::path::PathBuf::from("bin/speech_cpp/speech.exe"));
+    cand_paths.push(std::path::PathBuf::from("bin/speech_cpp/speech"));
+    cand_paths.push(std::path::PathBuf::from("bin/speech.exe"));
+    cand_paths.push(std::path::PathBuf::from("speech.exe"));
+    cand_paths.push(std::path::PathBuf::from(r"C:\speech.cpp\speech.exe"));
+
+    // Check where.exe on Windows
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(output) = std::process::Command::new("where").arg("speech").output() {
+            if output.status.success() {
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                for line in stdout.lines() {
+                    let trimmed = line.trim();
+                    if !trimmed.is_empty() {
+                        cand_paths.insert(0, std::path::PathBuf::from(trimmed));
+                    }
+                }
+            }
+        }
+    }
+
+    for p in cand_paths {
+        if p.exists() && p.is_file() {
+            let abs_path = fs::canonicalize(&p).unwrap_or(p.clone());
+            let path_str = abs_path.to_string_lossy().to_string().replace(r"\\?\", "");
+
+            // Probe version
+            let mut detected_version = "v0.8.6".to_string();
+            #[cfg(target_os = "windows")]
+            {
+                use std::os::windows::process::CommandExt;
+                const CREATE_NO_WINDOW: u32 = 0x08000000;
+                if let Ok(out) = std::process::Command::new(&abs_path)
+                    .arg("--version")
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .output()
+                {
+                    let combined = format!("{} {}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+                    for token in combined.split_whitespace() {
+                        let t = token.trim();
+                        if (t.starts_with('v') || t.starts_with(|c: char| c.is_ascii_digit())) && t.contains('.') {
+                            detected_version = if t.starts_with('v') { t.to_string() } else { format!("v{}", t) };
+                            break;
+                        }
+                    }
+                }
+            }
+
+            return Ok(LocalSpeechCppInfo {
+                is_installed: true,
+                installed_version: Some(detected_version),
+                installed_binary: Some(path_str),
+            });
+        }
+    }
+
+    Ok(LocalSpeechCppInfo {
+        is_installed: false,
+        installed_version: None,
+        installed_binary: None,
+    })
+}
+
 

@@ -21,6 +21,7 @@ bin/
 
 
 # Python Cache & Virtual Environments
+cache/
 __pycache__/
 *.py[cod]
 *$py.class

@@ -1319,11 +1319,14 @@ class IrodoriBridgeHandler(BaseHTTPRequestHandler):
             if target_char is None and CHARACTERS_CACHE:
                 target_char = CHARACTERS_CACHE[0]
 
-            ref_wav = None
+            target_refs: list[str] = []
             if target_char:
                 ref_wavs = target_char.get("ref_wavs")
-                if ref_wavs and isinstance(ref_wavs, list) and len(ref_wavs) > 0:
-                    ref_wav = ref_wavs[0]
+                speaker_embed = target_char.get("speaker_embed")
+                if ref_wavs and isinstance(ref_wavs, list):
+                    target_refs.extend([str(w).strip() for w in ref_wavs if w and os.path.exists(str(w).strip())])
+                elif speaker_embed and os.path.exists(str(speaker_embed).strip()):
+                    target_refs.append(str(speaker_embed).strip())
 
             caption = target_char.get("caption") if target_char else None
 
@@ -1342,10 +1345,10 @@ class IrodoriBridgeHandler(BaseHTTPRequestHandler):
                 port=int(GLOBAL_SETTINGS.get("speech_cpp_port", 50022)),
             )
 
-            print(f"[VOICEVOX API speech.cpp] Generating voice for speaker={speaker_id}, text='{text[:20]}'", flush=True)
+            print(f"[VOICEVOX API speech.cpp] Generating voice for speaker={speaker_id}, refs={target_refs}, text='{text[:20]}'", flush=True)
             wav_bytes, elapsed = engine.synthesize(
                 text=text,
-                voice_wav=ref_wav,
+                voice_wav=target_refs if target_refs else None,
                 instructions=caption,
                 output_format="wav",
                 use_server=True,
@@ -1569,13 +1572,49 @@ class IrodoriBridgeHandler(BaseHTTPRequestHandler):
 
             caption = clean_params.get("caption") if clean_params.get("caption") else None
 
+            # Resolve reference audio/speaker files
             ref_wavs = clean_params.get("ref_wavs")
             ref_wav = clean_params.get("ref_wav")
-            target_ref_wav = None
-            if ref_wavs and isinstance(ref_wavs, list) and len(ref_wavs) > 0 and ref_wavs[0]:
-                target_ref_wav = ref_wavs[0]
-            elif ref_wav:
-                target_ref_wav = ref_wav
+            speaker_embed = clean_params.get("speaker_embed")
+            
+            target_refs: list[str] = []
+            if ref_wavs and isinstance(ref_wavs, list):
+                target_refs.extend([str(w).strip() for w in ref_wavs if w and str(w).strip()])
+            elif ref_wav and str(ref_wav).strip():
+                target_refs.append(str(ref_wav).strip())
+            elif speaker_embed and str(speaker_embed).strip():
+                target_refs.append(str(speaker_embed).strip())
+
+            # Fallback to CHARACTERS_CACHE if no direct reference audio was provided
+            if not target_refs:
+                char_id = params.get("character_id") or clean_params.get("character_id")
+                spk_id = params.get("speaker_id") if params.get("speaker_id") is not None else clean_params.get("speaker_id")
+                if spk_id is None and "speaker" in params:
+                    spk_id = params.get("speaker")
+
+                target_char = None
+                for c in CHARACTERS_CACHE:
+                    if char_id and str(c.get("id")) == str(char_id):
+                        target_char = c
+                        break
+                    if spk_id is not None and str(c.get("speaker_id")) == str(spk_id):
+                        target_char = c
+                        break
+
+                if target_char:
+                    char_refs = target_char.get("ref_wavs") or []
+                    char_embed = target_char.get("speaker_embed")
+                    if char_refs and isinstance(char_refs, list):
+                        target_refs.extend([str(w).strip() for w in char_refs if w and str(w).strip()])
+                    elif char_embed and str(char_embed).strip():
+                        target_refs.append(str(char_embed).strip())
+
+                    if not caption and target_char.get("caption"):
+                        caption = target_char.get("caption")
+                    print(f"[IrodoriBridge speech.cpp] Resolved character '{target_char.get('name')}' (ID: {target_char.get('speaker_id')}) -> {len(target_refs)} reference(s)", flush=True)
+
+            # Filter existing files
+            target_refs = [r for r in target_refs if os.path.exists(r)]
 
             if get_speech_cpp_engine is None:
                 raise RuntimeError("speech_cpp_engine モジュールが利用できません。")
@@ -1587,12 +1626,23 @@ class IrodoriBridgeHandler(BaseHTTPRequestHandler):
                 port=int(params.get("speech_cpp_port") or GLOBAL_SETTINGS.get("speech_cpp_port", 50022)),
             )
 
-            print(f"[IrodoriBridge speech.cpp] Starting speech.cpp synthesis: text='{text[:30]}...', ref='{target_ref_wav}'", flush=True)
+            prompt = clean_params.get("prompt")
+            duration_scale = clean_params.get("duration_scale")
+            speed = clean_params.get("speed")
+            cfg_scale_speaker = clean_params.get("cfg_scale_speaker")
+            seed = clean_params.get("seed")
+
+            print(f"[IrodoriBridge speech.cpp] Starting speech.cpp synthesis: text='{text[:30]}...', refs={target_refs}", flush=True)
             t_start = time.time()
             wav_bytes, elapsed = engine.synthesize(
                 text=text,
-                voice_wav=target_ref_wav,
+                voice_wav=target_refs if target_refs else None,
                 instructions=caption,
+                prompt=prompt,
+                duration_scale=duration_scale,
+                speed=speed,
+                cfg_scale_speaker=cfg_scale_speaker,
+                seed=seed,
                 output_format="wav",
                 use_server=True,
             )

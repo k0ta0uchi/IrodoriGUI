@@ -26,7 +26,7 @@ BACKEND_FEATURES = {
         "voice_synthesis": True,
         "ref_wav_clone": True,
         "prompt_caption": True,
-        "speaker_embed": False,
+        "speaker_embed": True,
         "lora_adapter": False,
         "convrot_int8": False,
         "tea_cache": False,
@@ -40,7 +40,6 @@ BACKEND_FEATURES = {
 
 FEATURE_UNSUPPORTED_REASONS = {
     "speech_cpp": {
-        "speaker_embed": "speech.cpp では未対応です。参照音声 WAV をご利用ください。",
         "lora_adapter": "speech.cpp は現在 LoRA アダプターの動的適用に対応していません。",
         "convrot_int8": "speech.cpp では GGUF 形式の量子化モデルを使用します。",
         "tea_cache": "speech.cpp は C++ ネイティブ実装のため TeaCache は非対応です。",
@@ -103,7 +102,6 @@ def sanitize_params_for_backend(params: Dict[str, Any], backend: str) -> Dict[st
         # Remove parameters not supported by speech.cpp
         unsupported_keys = [
             "lora_adapter",
-            "speaker_embed",
             "compile_model",
             "compile_dynamic",
             "tea_cache_strength",

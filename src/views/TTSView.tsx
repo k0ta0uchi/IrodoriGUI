@@ -543,6 +543,31 @@ export const TTSView: React.FC<TTSViewProps> = ({
     }
   }, [targetCharacterId]);
 
+  // Synchronize reference audio & settings whenever selectedCharId or characters list updates (e.g. on restore)
+  useEffect(() => {
+    if (selectedCharId && characters.length > 0) {
+      const char = characters.find((c) => c.id === selectedCharId);
+      if (char) {
+        if (char.ref_wavs && char.ref_wavs.length > 0) {
+          setRefWavs(char.ref_wavs);
+        }
+        if (char.speaker_embed) {
+          setSpeakerEmbed(char.speaker_embed);
+        }
+        if (char.lora_adapter) {
+          setLoraAdapter(char.lora_adapter);
+        }
+        if ((char.ref_wavs && char.ref_wavs.length > 0) || char.speaker_embed) {
+          setNoRef(false);
+        }
+        if (char.caption && char.caption.trim() && !caption) {
+          setCaption(char.caption.trim());
+          setShowCaptionSection(true);
+        }
+      }
+    }
+  }, [selectedCharId, characters]);
+
   // Quick paste & expand script from clipboard
   const handlePasteScriptFromClipboard = async () => {
     try {
@@ -1468,19 +1493,39 @@ export const TTSView: React.FC<TTSViewProps> = ({
     // 単語読み替え辞書を適用（台本の文字は保持したまま、推論入力のみ変換）
     const textToSynthesize = applyDictionary(seg.text, dictionary);
 
+    // セグメントまたは選択中キャラクターの参照音声・プロンプトを優先解決
+    const activeChar = (seg.speakerId !== undefined && seg.speakerId !== null)
+      ? characters.find((c) => c.speaker_id === seg.speakerId)
+      : (selectedCharId ? characters.find((c) => c.id === selectedCharId) : undefined);
+
+    const targetRefWavs = (activeChar && activeChar.ref_wavs && activeChar.ref_wavs.length > 0)
+      ? activeChar.ref_wavs
+      : refWavs;
+    const targetSpeakerEmbed = (activeChar && activeChar.speaker_embed)
+      ? activeChar.speaker_embed
+      : speakerEmbed;
+    const targetLoraAdapter = (activeChar && activeChar.lora_adapter)
+      ? activeChar.lora_adapter
+      : loraAdapter;
+
     // セグメント固有の指示プロンプトおよび話速スケールの優先解決
-    const finalCaption = (seg.caption && seg.caption.trim()) ? seg.caption.trim() : (caption.trim() ? caption.trim() : undefined);
+    let finalCaption = (seg.caption && seg.caption.trim()) ? seg.caption.trim() : (caption.trim() ? caption.trim() : undefined);
+    if (!finalCaption && activeChar && activeChar.caption && activeChar.caption.trim()) {
+      finalCaption = activeChar.caption.trim();
+    }
     const finalDurationScale = (typeof seg.durationScale === 'number' && seg.durationScale > 0) ? seg.durationScale : params.duration_scale;
 
     const candidates = await onGenerate({
       text: textToSynthesize,
       caption: finalCaption,
       duration_scale: finalDurationScale,
-      ref_wavs: refWavs.length > 0 ? refWavs : undefined,
-      speaker_embed: speakerEmbed ? speakerEmbed : undefined,
-      lora_adapter: loraAdapter ? loraAdapter : undefined,
-      no_ref: noRef || (refWavs.length === 0 && !speakerEmbed),
-    });
+      ref_wavs: targetRefWavs.length > 0 ? targetRefWavs : undefined,
+      speaker_embed: targetSpeakerEmbed ? targetSpeakerEmbed : undefined,
+      lora_adapter: targetLoraAdapter ? targetLoraAdapter : undefined,
+      no_ref: targetRefWavs.length === 0 && !targetSpeakerEmbed,
+      character_id: activeChar?.id,
+      speaker_id: activeChar?.speaker_id,
+    } as any);
 
     if (candidates && candidates.length > 0) {
       const generatedAudioPath = candidates[0].path;

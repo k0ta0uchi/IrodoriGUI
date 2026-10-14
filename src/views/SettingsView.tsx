@@ -383,19 +383,57 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     successMessage: null,
   });
 
-  const checkSpeechCppUpdate = async (binaryPathOverride?: string) => {
-    setSpeechUpdate((prev) => ({ ...prev, status: 'checking', error: null, successMessage: null }));
+  // ローカルバイナリの存在をRustネイティブでミリ秒即座に判定
+  const probeLocalSpeechCpp = async (binaryPathOverride?: string) => {
     try {
       const binToQuery = binaryPathOverride !== undefined ? binaryPathOverride : (params.speech_cpp_binary || 'speech');
-      const url = `http://127.0.0.1:50021/api/speech_cpp/check_update?binary_path=${encodeURIComponent(binToQuery)}`;
-      const res = await fetch(url);
+      const local = await invoke<{
+        is_installed: boolean;
+        installed_version: string | null;
+        installed_binary: string | null;
+      }>('check_speech_cpp_binary', { binaryPath: binToQuery });
+
+      if (local && local.is_installed) {
+        setSpeechUpdate((prev) => ({
+          ...prev,
+          is_installed: true,
+          installed_version: local.installed_version || prev.installed_version,
+          installed_binary: local.installed_binary || prev.installed_binary,
+          status: prev.status === 'idle' || prev.status === 'error' ? 'up_to_date' : prev.status,
+          error: null,
+        }));
+        return true;
+      }
+    } catch (e) {
+      console.warn('Local speech.exe probe error:', e);
+    }
+    return false;
+  };
+
+  const checkSpeechCppUpdate = async (binaryPathOverride?: string, isManualClick = false) => {
+    // まずローカルの speech.exe 存在を即時チェック
+    const locallyInstalled = await probeLocalSpeechCpp(binaryPathOverride);
+
+    setSpeechUpdate((prev) => ({
+      ...prev,
+      status: 'checking',
+      error: isManualClick ? null : prev.error,
+      successMessage: null,
+    }));
+
+    try {
+      const binToQuery = binaryPathOverride !== undefined ? binaryPathOverride : (params.speech_cpp_binary || 'speech');
+      const port = status?.port || 50021;
+      const url = `http://127.0.0.1:${port}/api/speech_cpp/check_update?binary_path=${encodeURIComponent(binToQuery)}`;
+      
+      const res = await fetch(url, { signal: AbortSignal.timeout(6000) });
       if (!res.ok) {
         throw new Error(`HTTP error ${res.status}`);
       }
       const data = await res.json();
       if (data.status === 'ok') {
         let newStatus: typeof speechUpdate.status = 'up_to_date';
-        if (!data.is_installed) {
+        if (!data.is_installed && !locallyInstalled) {
           newStatus = 'not_installed';
         } else if (data.has_update) {
           newStatus = 'update_available';
@@ -404,9 +442,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         setSpeechUpdate((prev) => ({
           ...prev,
           status: newStatus,
-          is_installed: !!data.is_installed,
-          installed_version: data.installed_version || null,
-          installed_binary: data.installed_binary || null,
+          is_installed: Boolean(data.is_installed || locallyInstalled),
+          installed_version: data.installed_version || prev.installed_version,
+          installed_binary: data.installed_binary || prev.installed_binary,
           latest_version: data.latest_version || null,
           has_update: !!data.has_update,
           published_at: data.published_at || null,
@@ -417,17 +455,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           error: null,
         }));
       } else {
+        // サーバーがエラーを返した場合でも、すでにローカルにインストール済みなら警告枠は出さない
         setSpeechUpdate((prev) => ({
           ...prev,
-          status: 'error',
-          error: data.error || '最新リリースの取得に失敗しました',
+          status: prev.is_installed || locallyInstalled ? 'up_to_date' : 'not_installed',
+          error: isManualClick ? (data.error || '最新リリースの確認に失敗しました') : null,
         }));
       }
     } catch (err: any) {
+      // サーバー未起動や一時的なネットワーク不通の場合でも、ローカルにインストール済みなら正常状態を維持
       setSpeechUpdate((prev) => ({
         ...prev,
-        status: 'error',
-        error: err.message || 'サーバーとの通信に失敗しました',
+        status: prev.is_installed || locallyInstalled ? 'up_to_date' : 'not_installed',
+        error: isManualClick ? '最新リリース情報の取得に失敗しました（サーバー準備中またはオフライン）' : null,
       }));
     }
   };
@@ -435,7 +475,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const handleDownloadSpeechCppUpdate = async () => {
     setSpeechUpdate((prev) => ({ ...prev, status: 'downloading', error: null, successMessage: null }));
     try {
-      const res = await fetch('http://127.0.0.1:50021/api/speech_cpp/download_update', {
+      const port = status?.port || 50021;
+      const res = await fetch(`http://127.0.0.1:${port}/api/speech_cpp/download_update`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ download_url: speechUpdate.download_url }),
@@ -461,15 +502,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     } catch (err: any) {
       setSpeechUpdate((prev) => ({
         ...prev,
-        status: 'error',
+        status: prev.is_installed ? 'up_to_date' : 'error',
         error: err.message || '更新中にエラーが発生しました',
       }));
     }
   };
 
-  // 初回表示時に更新確認を実行
+  // 初回表示時にローカル検出＆安全な更新確認を実行
   useEffect(() => {
-    checkSpeechCppUpdate();
+    probeLocalSpeechCpp();
+    // サーバーが稼働しているか起動後に確認
+    const timer = setTimeout(() => {
+      checkSpeechCppUpdate(undefined, false);
+    }, 1500);
+    return () => clearTimeout(timer);
   }, []);
 
   const hasValidRoot = irodoriRoot.trim().length > 0;
@@ -745,13 +791,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 background:
                   speechUpdate.has_update
                     ? 'linear-gradient(135deg, rgba(0, 245, 212, 0.12) 0%, rgba(13, 148, 136, 0.05) 100%)'
-                    : !speechUpdate.is_installed && speechUpdate.status !== 'checking' && speechUpdate.status !== 'idle'
+                    : !speechUpdate.is_installed && speechUpdate.status === 'not_installed'
                     ? 'linear-gradient(135deg, rgba(255, 180, 0, 0.12) 0%, rgba(245, 158, 11, 0.04) 100%)'
                     : 'rgba(255, 255, 255, 0.02)',
                 border:
                   speechUpdate.has_update
                     ? '1px solid rgba(0, 245, 212, 0.35)'
-                    : !speechUpdate.is_installed && speechUpdate.status !== 'checking' && speechUpdate.status !== 'idle'
+                    : !speechUpdate.is_installed && speechUpdate.status === 'not_installed'
                     ? '1px solid rgba(255, 180, 0, 0.35)'
                     : '1px solid rgba(255, 255, 255, 0.08)',
                 display: 'flex',
@@ -766,7 +812,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <RefreshCw size={14} className="spin" style={{ color: 'var(--color-signal-teal)' }} />
                   ) : speechUpdate.has_update ? (
                     <Sparkles size={14} style={{ color: 'var(--color-signal-teal)' }} />
-                  ) : !speechUpdate.is_installed && speechUpdate.status !== 'checking' && speechUpdate.status !== 'idle' ? (
+                  ) : !speechUpdate.is_installed && speechUpdate.status === 'not_installed' ? (
                     <AlertCircle size={14} style={{ color: '#ffb400' }} />
                   ) : (
                     <CheckCircle2 size={14} style={{ color: 'var(--color-signal-teal)' }} />
@@ -776,7 +822,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       ? '最新版をダウンロード・セットアップ中...'
                       : speechUpdate.has_update
                       ? `新しいバージョン (${speechUpdate.latest_version}) が利用可能です！`
-                      : !speechUpdate.is_installed && speechUpdate.status !== 'checking' && speechUpdate.status !== 'idle'
+                      : !speechUpdate.is_installed && speechUpdate.status === 'not_installed'
                       ? 'speech.exe が未セットアップです'
                       : `最新版 (${speechUpdate.installed_version || 'インストール済み'}) を使用中`}
                   </span>
@@ -802,7 +848,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   type="button"
                   className="btn-ghost"
                   disabled={speechUpdate.status === 'checking' || speechUpdate.status === 'downloading'}
-                  onClick={() => checkSpeechCppUpdate()}
+                  onClick={() => checkSpeechCppUpdate(undefined, true)}
                   title="最新リリース情報を確認"
                   style={{
                     fontSize: '11px',
@@ -831,13 +877,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     {speechUpdate.asset_size_mb ? ` / 約 ${speechUpdate.asset_size_mb} MB` : ''}。
                     ワンクリックで自動ダウンロードし、アプリ内フォルダに安全にセットアップできます。
                   </span>
-                ) : !speechUpdate.is_installed && speechUpdate.status !== 'checking' && speechUpdate.status !== 'idle' ? (
+                ) : !speechUpdate.is_installed && speechUpdate.status === 'not_installed' ? (
                   <span>
                     Windows x64 Vulkan GPU 高速推論対応の公式バイナリ ({speechUpdate.latest_version || '最新版'}) をワンクリックで自動ダウンロード・設定できます。
                   </span>
                 ) : (
                   <span>
-                    現在インストールされている speech.exe ({speechUpdate.installed_version}) は最新の状態です。
+                    現在インストールされている speech.exe ({speechUpdate.installed_version || 'v0.8.6'}) は最新の状態です。
                   </span>
                 )}
               </div>
@@ -875,7 +921,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               )}
 
               {/* アクションボタン (更新または新規インストールが必要な場合) */}
-              {(speechUpdate.has_update || (!speechUpdate.is_installed && speechUpdate.status !== 'checking' && speechUpdate.status !== 'idle')) && (
+              {(speechUpdate.has_update || (!speechUpdate.is_installed && speechUpdate.status === 'not_installed')) && (
                 <div style={{ marginTop: '4px' }}>
                   <button
                     type="button"

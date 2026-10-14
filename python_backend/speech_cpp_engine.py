@@ -327,17 +327,164 @@ class SpeechCppEngine:
         except Exception as exc:
             raise SpeechCppError(f"speech.cpp への合成リクエストに失敗しました: {exc}") from exc
 
+    def prepare_reference_audio(self, wav_path: str, max_seconds: float = 60.0) -> str:
+        """
+        Ensure reference WAV is within speech.cpp 120s limit.
+        If longer than max_seconds, slices to a cache file.
+        """
+        if not os.path.exists(wav_path):
+            return wav_path
+        if wav_path.lower().endswith((".safetensors", ".gguf")):
+            return wav_path
+
+        try:
+            with wave.open(wav_path, "rb") as wf:
+                framerate = wf.getframerate()
+                nframes = wf.getnframes()
+                duration = nframes / float(framerate) if framerate > 0 else 0
+                if duration <= max_seconds:
+                    return wav_path
+
+                cache_dir = APP_DIR / "cache" / "speech_cpp_refs"
+                cache_dir.mkdir(parents=True, exist_ok=True)
+                stem = Path(wav_path).stem
+                sliced_path = cache_dir / f"{stem}_sliced_{int(max_seconds)}s.wav"
+
+                # Check if sliced file already exists and is up to date
+                src_mtime = os.path.getmtime(wav_path)
+                if sliced_path.exists() and os.path.getmtime(sliced_path) >= src_mtime:
+                    return str(sliced_path.resolve())
+
+                num_frames = int(framerate * max_seconds)
+                frames = wf.readframes(num_frames)
+                params = wf.getparams()
+
+                with wave.open(str(sliced_path), "wb") as out_wf:
+                    out_wf.setnchannels(params.nchannels)
+                    out_wf.setsampwidth(params.sampwidth)
+                    out_wf.setframerate(params.framerate)
+                    out_wf.writeframes(frames)
+
+                print(f"[speech.cpp engine] Sliced reference WAV '{stem}' from {duration:.1f}s to {max_seconds:.1f}s for stability.", flush=True)
+                return str(sliced_path.resolve())
+        except Exception as e:
+            print(f"[speech.cpp engine] Warning: could not inspect/slice WAV '{wav_path}': {e}", flush=True)
+            return wav_path
+
+    def get_or_create_voice_file(self, ref_inputs: list[str]) -> Optional[str]:
+        """
+        Generate or reuse a compiled GGUF voice file from reference WAVs or .speaker.safetensors.
+        Using compiled .voice.gguf avoids repeating DACVAE audio encoding on every inference request.
+        """
+        if not ref_inputs:
+            return None
+
+        valid_refs: list[str] = []
+        for r in ref_inputs:
+            if not r or not os.path.exists(r):
+                continue
+            prepared = self.prepare_reference_audio(r)
+            if os.path.exists(prepared):
+                valid_refs.append(prepared)
+
+        if not valid_refs:
+            return None
+
+        # If already a .gguf voice file, return as is
+        if len(valid_refs) == 1 and valid_refs[0].lower().endswith(".gguf"):
+            return valid_refs[0]
+
+        # Compute deterministic cache hash
+        import hashlib
+        hasher = hashlib.sha256()
+        hasher.update(self.model_path.encode("utf-8"))
+        for p in valid_refs:
+            hasher.update(str(p).encode("utf-8"))
+            try:
+                stat = os.stat(p)
+                hasher.update(f"{stat.st_mtime}_{stat.st_size}".encode("utf-8"))
+            except Exception:
+                pass
+        voice_hash = hasher.hexdigest()[:20]
+
+        cache_dir = APP_DIR / "cache" / "speech_cpp_voices"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        cached_voice_path = cache_dir / f"voice_{voice_hash}.gguf"
+
+        if cached_voice_path.exists() and cached_voice_path.stat().st_size > 1000:
+            return str(cached_voice_path.resolve())
+
+        # Compile voice file via `speech voice MODEL inputs... OUT.gguf`
+        binary = self.resolve_binary()
+        env = resolve_speech_cpp_env()
+        tmp_voice_path = cached_voice_path.with_suffix(".tmp.gguf")
+
+        cmd = [binary, "voice", self.model_path]
+        cmd.extend(valid_refs)
+        cmd.append(str(tmp_voice_path))
+        if self.device != "cpu":
+            cmd.extend(["--device", "gpu"])
+        else:
+            cmd.extend(["--device", "cpu"])
+
+        t0 = time.time()
+        print(f"[speech.cpp engine] Compiling voice profile for {len(valid_refs)} reference(s)...", flush=True)
+        try:
+            res = subprocess.run(
+                cmd,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=120.0,
+                creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+            )
+            if res.returncode != 0 and self.device != "cpu":
+                # Fallback to CPU if GPU voice encoding failed
+                print(f"[speech.cpp engine] GPU voice creation failed, falling back to CPU: {res.stderr.strip()}", flush=True)
+                cmd_cpu = [binary, "voice", self.model_path] + valid_refs + [str(tmp_voice_path), "--device", "cpu"]
+                res = subprocess.run(
+                    cmd_cpu,
+                    env=env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    timeout=180.0,
+                    creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+                )
+
+            if res.returncode == 0 and tmp_voice_path.exists():
+                if cached_voice_path.exists():
+                    try:
+                        cached_voice_path.unlink()
+                    except Exception:
+                        pass
+                tmp_voice_path.replace(cached_voice_path)
+                print(f"[speech.cpp engine] Compiled and cached voice profile in {time.time() - t0:.2f}s -> {cached_voice_path.name}", flush=True)
+                return str(cached_voice_path.resolve())
+            else:
+                print(f"[speech.cpp engine] Warning: 'speech voice' failed (code {res.returncode}): {res.stderr.strip()}. Falling back to direct WAV reference.", flush=True)
+                return valid_refs[0]
+        except Exception as err:
+            print(f"[speech.cpp engine] Warning: Voice compilation error: {err}. Falling back to direct WAV reference.", flush=True)
+            return valid_refs[0]
+
     def synthesize_via_cli(
         self,
         text: str,
-        voice_wav: Optional[str] = None,
+        voice_wav: Optional[str | list[str]] = None,
         instructions: Optional[str] = None,
+        prompt: Optional[str] = None,
+        duration_scale: Optional[float] = None,
+        speed: Optional[float] = None,
+        cfg_scale_speaker: Optional[float] = None,
+        seed: Optional[int] = None,
         output_wav_path: Optional[str] = None,
         timeout_sec: float = 60.0,
     ) -> Tuple[bytes, float]:
         """
         Synthesize speech via one-shot CLI invocation (`speech tts ...`).
-        Useful for standalone benchmark runs or fallback when server mode is not desired.
+        Supports reference audio WAVs, speaker.safetensors, voice.gguf, and prompt steering.
         """
         binary = self.resolve_binary()
         env = resolve_speech_cpp_env()
@@ -350,10 +497,32 @@ class SpeechCppEngine:
             created_tmp = True
 
         cmd = [binary, "tts", self.model_path, "-o", tmp_output]
-        if voice_wav and os.path.exists(voice_wav):
-            cmd.extend(["--add-voice", f"ref={voice_wav}", "--voice", "ref"])
-        if instructions:
-            cmd.extend(["--instructions", instructions])
+
+        # Resolve reference audio conditioning
+        ref_list: list[str] = []
+        if isinstance(voice_wav, list):
+            ref_list = [v for v in voice_wav if v and os.path.exists(v)]
+        elif isinstance(voice_wav, str) and voice_wav.strip() and os.path.exists(voice_wav.strip()):
+            ref_list = [voice_wav.strip()]
+
+        if ref_list:
+            voice_file = self.get_or_create_voice_file(ref_list)
+            if voice_file and os.path.exists(voice_file):
+                cmd.extend(["--add-voice", f"voice_ref={voice_file}", "--voice", "voice_ref"])
+            else:
+                # Direct fallback
+                first_ref = self.prepare_reference_audio(ref_list[0])
+                cmd.extend(["--add-voice", f"voice_ref={first_ref}", "--voice", "voice_ref"])
+
+        if instructions and str(instructions).strip():
+            cmd.extend(["--instructions", str(instructions).strip()])
+        if duration_scale is not None and float(duration_scale) > 0:
+            cmd.extend(["--duration-scale", str(float(duration_scale))])
+        if speed is not None and float(speed) > 0:
+            cmd.extend(["--speed", str(float(speed))])
+        if seed is not None and int(seed) >= 0:
+            cmd.extend(["--seed", str(int(seed))])
+
         if self.device == "cpu":
             cmd.extend(["--device", "cpu"])
         cmd.append(text)
@@ -389,18 +558,27 @@ class SpeechCppEngine:
     def synthesize(
         self,
         text: str,
-        voice_wav: Optional[str] = None,
+        voice_wav: Optional[str | list[str]] = None,
         instructions: Optional[str] = None,
+        prompt: Optional[str] = None,
+        duration_scale: Optional[float] = None,
+        speed: Optional[float] = None,
+        cfg_scale_speaker: Optional[float] = None,
+        seed: Optional[int] = None,
         output_format: str = "wav",
         use_server: bool = True,
         timeout_sec: float = 60.0,
     ) -> Tuple[bytes, float]:
         """
-        Synthesize speech using resident server (default) or CLI mode.
-        When a custom reference WAV file is provided, CLI mode (--add-voice) is used
-        because speech.cpp resident server expects pre-registered voice names.
+        Synthesize speech using resident server (for unconditioned voice) or CLI mode.
+        When custom reference audio is provided, CLI mode with voice compilation cache is used.
         """
-        has_custom_ref_wav = bool(voice_wav and os.path.exists(voice_wav))
+        has_custom_ref_wav = False
+        if isinstance(voice_wav, list) and len(voice_wav) > 0 and any(os.path.exists(v) for v in voice_wav if v):
+            has_custom_ref_wav = True
+        elif isinstance(voice_wav, str) and voice_wav.strip() and os.path.exists(voice_wav.strip()):
+            has_custom_ref_wav = True
+
         if use_server and not has_custom_ref_wav:
             try:
                 return self.synthesize_via_server(
@@ -418,6 +596,11 @@ class SpeechCppEngine:
                 text=text,
                 voice_wav=voice_wav,
                 instructions=instructions,
+                prompt=prompt,
+                duration_scale=duration_scale,
+                speed=speed,
+                cfg_scale_speaker=cfg_scale_speaker,
+                seed=seed,
                 timeout_sec=timeout_sec,
             )
 
