@@ -397,12 +397,15 @@ class SpeechCppEngine:
     ) -> Tuple[bytes, float]:
         """
         Synthesize speech using resident server (default) or CLI mode.
+        When a custom reference WAV file is provided, CLI mode (--add-voice) is used
+        because speech.cpp resident server expects pre-registered voice names.
         """
-        if use_server:
+        has_custom_ref_wav = bool(voice_wav and os.path.exists(voice_wav))
+        if use_server and not has_custom_ref_wav:
             try:
                 return self.synthesize_via_server(
                     text=text,
-                    voice_wav=voice_wav,
+                    voice_wav=None,
                     instructions=instructions,
                     output_format=output_format,
                     timeout_sec=timeout_sec,
