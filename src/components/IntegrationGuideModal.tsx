@@ -10,6 +10,7 @@ import {
   X,
   Sparkles,
 } from 'lucide-react';
+import { getBackendUrl } from '../utils/backendUrl';
 
 interface IntegrationGuideModalProps {
   isOpen: boolean;
@@ -27,7 +28,7 @@ export const IntegrationGuideModal: React.FC<IntegrationGuideModalProps> = ({
 
   if (!isOpen) return null;
 
-  const apiUrl = 'http://127.0.0.1:50021';
+  const apiUrl = getBackendUrl();
 
   const handleCopyUrl = async () => {
     try {

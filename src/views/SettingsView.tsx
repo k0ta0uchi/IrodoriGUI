@@ -35,6 +35,7 @@ import { GenerationParams, ServerStatus, BackendType } from '../types';
 import { invoke } from '@tauri-apps/api/core';
 import { openFileDialog, saveFileDialog } from '../utils/dialog';
 import { exportSettingsToJson, importSettingsFromJson } from '../utils/settingsBackup';
+import { getApiUrl, getFileUrl, BACKEND_PORT } from '../utils/backendUrl';
 import {
   DEFAULT_GENERATION_PARAMS,
   isParamModified,
@@ -235,7 +236,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     if (isPurgingVram) return;
     setIsPurgingVram(true);
     try {
-      const res = await fetch('http://127.0.0.1:50021/api/purge_vram', { method: 'POST' });
+      const res = await fetch(getApiUrl('/api/purge_vram'), { method: 'POST' });
       const data = await res.json();
       alert('GPUメモリとシステムキャッシュを解放しました。\n' + (data.message || ''));
     } catch (e: any) {
@@ -256,7 +257,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
     const content = exportSettingsToJson(params);
     try {
-      const res = await fetch('http://127.0.0.1:50021/api/save_text_file', {
+      const res = await fetch(getApiUrl('/api/save_text_file'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ file_path: targetPath, content }),
@@ -282,7 +283,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     if (!paths || paths.length === 0) return;
 
     try {
-      const res = await fetch(`http://127.0.0.1:50021/api/file?path=${encodeURIComponent(paths[0])}`);
+      const res = await fetch(getFileUrl(paths[0]));
       const content = await res.text();
       const imported = importSettingsFromJson(content);
       if (imported) {
@@ -423,8 +424,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
     try {
       const binToQuery = binaryPathOverride !== undefined ? binaryPathOverride : (params.speech_cpp_binary || 'speech');
-      const port = status?.port || 50021;
-      const url = `http://127.0.0.1:${port}/api/speech_cpp/check_update?binary_path=${encodeURIComponent(binToQuery)}`;
+      const url = `${getApiUrl('/api/speech_cpp/check_update')}?binary_path=${encodeURIComponent(binToQuery)}`;
       
       const res = await fetch(url, { signal: AbortSignal.timeout(6000) });
       if (!res.ok) {
@@ -475,8 +475,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const handleDownloadSpeechCppUpdate = async () => {
     setSpeechUpdate((prev) => ({ ...prev, status: 'downloading', error: null, successMessage: null }));
     try {
-      const port = status?.port || 50021;
-      const res = await fetch(`http://127.0.0.1:${port}/api/speech_cpp/download_update`, {
+      const res = await fetch(getApiUrl('/api/speech_cpp/download_update'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ download_url: speechUpdate.download_url }),

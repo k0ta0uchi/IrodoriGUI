@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import { Play, Pause, Download, Volume2, Wand2, Repeat } from 'lucide-react';
 import { saveFileDialog } from '../utils/dialog';
 import { formatAudioSec, getNextPlaybackRate } from '../utils/audioPlaybackHelpers';
+import { getApiUrl, getFileUrl } from '../utils/backendUrl';
 
 interface SegmentAudioBarProps {
   filePath: string;
@@ -20,7 +21,7 @@ export const SegmentAudioBar: React.FC<SegmentAudioBarProps> = ({ filePath, defa
 
   const audioUrl = filePath.startsWith('data:')
     ? filePath
-    : `http://127.0.0.1:50021/api/file?path=${encodeURIComponent(filePath)}`;
+    : getFileUrl(filePath);
 
   useEffect(() => {
     const audio = new Audio(audioUrl);
@@ -100,7 +101,7 @@ export const SegmentAudioBar: React.FC<SegmentAudioBarProps> = ({ filePath, defa
     if (!targetPath) return;
 
     try {
-      const res = await fetch(`http://127.0.0.1:50021/api/file?path=${encodeURIComponent(filePath)}`);
+      const res = await fetch(getFileUrl(filePath));
       const blob = await res.blob();
       // Read blob as text/bytes and write via backend or fetch save
       const reader = new FileReader();
@@ -118,7 +119,7 @@ export const SegmentAudioBar: React.FC<SegmentAudioBarProps> = ({ filePath, defa
     if (isNormalizing) return;
     setIsNormalizing(true);
     try {
-      const res = await fetch('http://127.0.0.1:50021/api/normalize_wav', {
+      const res = await fetch(getApiUrl('/api/normalize_wav'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ input_path: filePath, target_db: -16.0 }),
@@ -130,7 +131,7 @@ export const SegmentAudioBar: React.FC<SegmentAudioBarProps> = ({ filePath, defa
         }
         if (audioRef.current) {
           audioRef.current.pause();
-          audioRef.current.src = `http://127.0.0.1:50021/api/file?path=${encodeURIComponent(data.output_path)}&t=${Date.now()}`;
+          audioRef.current.src = `${getFileUrl(data.output_path)}&t=${Date.now()}`;
           audioRef.current.load();
         }
       } else {

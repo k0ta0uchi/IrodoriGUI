@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Cpu, HardDrive } from 'lucide-react';
 import { SystemStats } from '../types';
 import { invoke } from '@tauri-apps/api/core';
+import { getApiUrl } from '../utils/backendUrl';
 
 interface SystemMonitorProps {
   serverRunning?: boolean;
@@ -27,7 +28,7 @@ export const SystemMonitor: React.FC<SystemMonitorProps> = () => {
 
       // 2. Direct HTTP fetch fallback to Python server
       try {
-        const res = await fetch('http://127.0.0.1:50021/api/system_stats');
+        const res = await fetch(getApiUrl('/api/system_stats'));
         if (res.ok) {
           const data = await res.json();
           if (data && data.ram && isMounted) {

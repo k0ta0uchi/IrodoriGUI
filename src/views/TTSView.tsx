@@ -78,6 +78,7 @@ import { assistSegmentsPunctuation } from '../utils/punctuationAssist';
 import { addPeriodsToSegments, removePeriodsFromSegments } from '../utils/periodNormalizer';
 import { swapSpeakerInSegments } from '../utils/speakerSwap';
 import { mergeAdjacentSegments } from '../utils/segmentMerge';
+import { getApiUrl, getFileUrl } from '../utils/backendUrl';
 import { stripQuotesFromSegments, wrapQuotesOnSegments } from '../utils/quoteNormalizer';
 import {
   isSegmentOverlength,
@@ -647,7 +648,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
     if (sequenceAudioRef.current) {
       sequenceAudioRef.current.src = seg.outputPath.startsWith('data:')
         ? seg.outputPath
-        : `http://127.0.0.1:50021/api/file?path=${encodeURIComponent(seg.outputPath)}`;
+        : getFileUrl(seg.outputPath);
       sequenceAudioRef.current.play().catch((err) => {
         console.warn('Playback error during sequence:', err);
         handleStopSequencePlay();
@@ -754,7 +755,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
     if (paths.length > 0) {
       try {
         const filePath = paths[0];
-        const res = await fetch(`http://127.0.0.1:50021/api/file?path=${encodeURIComponent(filePath)}`);
+        const res = await fetch(getFileUrl(filePath));
         const content = await res.text();
         if (content && content.trim()) {
           const isCsvOrTsv = filePath.endsWith('.csv') || filePath.endsWith('.tsv');
@@ -806,7 +807,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
     if (!savePath) return;
 
     try {
-      const res = await fetch('http://127.0.0.1:50021/api/save_text_file', {
+      const res = await fetch(getApiUrl('/api/save_text_file'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ path: savePath, content: jsonStr }),
@@ -833,7 +834,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
     if (paths.length === 0) return;
 
     try {
-      const res = await fetch(`http://127.0.0.1:50021/api/file?path=${encodeURIComponent(paths[0])}`);
+      const res = await fetch(getFileUrl(paths[0]));
       const content = await res.text();
       const session = importProjectSession(content);
       if (session && session.segments.length > 0) {
@@ -877,7 +878,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
     if (!savePath) return;
 
     try {
-      const res = await fetch('http://127.0.0.1:50021/api/save_text_file', {
+      const res = await fetch(getApiUrl('/api/save_text_file'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ path: savePath, content: srtContent }),
@@ -1133,7 +1134,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
 
       const url = currentSeg.outputPath!.startsWith('data:')
         ? currentSeg.outputPath!
-        : `http://127.0.0.1:50021/api/file?path=${encodeURIComponent(currentSeg.outputPath!)}`;
+        : getFileUrl(currentSeg.outputPath!);
       const audio = new Audio(url);
       audio.volume = Math.min(1.0, currentSeg.volume ?? 1.0);
       audioRef.current = audio;
@@ -1196,7 +1197,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
 
     setIsMerging(true);
     try {
-      const res = await fetch('http://127.0.0.1:50021/api/merge_wavs', {
+      const res = await fetch(getApiUrl('/api/merge_wavs'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1539,7 +1540,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
       // 自動プレビュー再生
       if (autoPreview) {
         try {
-          const audioUrl = `http://127.0.0.1:50021/api/file?path=${encodeURIComponent(generatedAudioPath)}`;
+          const audioUrl = getFileUrl(generatedAudioPath);
           const previewAudio = new Audio(audioUrl);
           previewAudio.play().catch((err) => {
             console.warn('Auto preview playback prevented:', err);
@@ -1608,7 +1609,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
         script_text: scriptSummary,
       };
 
-      const res = await fetch('http://127.0.0.1:50021/api/batch_export_audio', {
+      const res = await fetch(getApiUrl('/api/batch_export_audio'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),

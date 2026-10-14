@@ -80,20 +80,20 @@ pub async fn check_python_status(
             if let Ok(info) = res.json::<Value>().await {
                 Ok(StatusResponse {
                     is_running: true,
-                    port,
+                    port: state.public_port,
                     server_info: Some(info),
                 })
             } else {
                 Ok(StatusResponse {
                     is_running: true,
-                    port,
+                    port: state.public_port,
                     server_info: None,
                 })
             }
         }
         Err(_) => Ok(StatusResponse {
             is_running: false,
-            port,
+            port: state.public_port,
             server_info: None,
         }),
     }

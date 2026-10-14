@@ -1,9 +1,11 @@
 mod python_manager;
 mod commands;
 mod history_db;
+mod server;
 
 use history_db::HistoryDb;
-use python_manager::{cleanup_all_python_backends, PythonServerState};
+use python_manager::{cleanup_all_python_backends, PythonServerState, PUBLIC_PORT, PYTHON_PORT};
+use server::{start_proxy_server, ProxyServerState};
 use tauri::{Manager, RunEvent, WindowEvent};
 
 pub fn run() {
@@ -11,21 +13,32 @@ pub fn run() {
     let default_panic_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |panic_info| {
         eprintln!("[Rust Panic Hook] Fatal crash detected! Force terminating Python backend...");
-        cleanup_all_python_backends(50021);
+        cleanup_all_python_backends(PYTHON_PORT);
         default_panic_hook(panic_info);
     }));
 
-    let python_state = PythonServerState::new(50021);
+    let python_state = PythonServerState::new(PYTHON_PORT, PUBLIC_PORT);
     let history_db = HistoryDb::new();
     
     // Start Python server on app startup (with lingering process detection & kill)
     let _ = python_state.start_server();
+
+    // Setup Axum reverse proxy: listen on PUBLIC_PORT (50021) and forward to Python on PYTHON_PORT (50030)
+    let (proxy_shutdown_tx, proxy_shutdown_rx) = tokio::sync::oneshot::channel();
+    let proxy_state = ProxyServerState::new(proxy_shutdown_tx);
+
+    tauri::async_runtime::spawn(async move {
+        if let Err(e) = start_proxy_server(PUBLIC_PORT, PYTHON_PORT, proxy_shutdown_rx).await {
+            eprintln!("[Rust Axum Proxy] Server error: {}", e);
+        }
+    });
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_shell::init())
         .manage(python_state)
         .manage(history_db)
+        .manage(proxy_state)
         .invoke_handler(tauri::generate_handler![
             commands::generate_speech,
             commands::preload_model,
@@ -63,8 +76,10 @@ pub fn run() {
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed = event {
                 println!("[Tauri WindowEvent] Window closing, terminating Python backend...");
-                let state = window.state::<PythonServerState>();
-                state.stop_server();
+                let p_state = window.state::<PythonServerState>();
+                p_state.stop_server();
+                let proxy_state = window.state::<ProxyServerState>();
+                proxy_state.stop();
             }
         })
         .build(tauri::generate_context!())
@@ -74,7 +89,7 @@ pub fn run() {
     app.run(|_app_handle, event| match event {
         RunEvent::Exit | RunEvent::ExitRequested { .. } => {
             println!("[Tauri RunEvent] Application exiting, cleaning up all Python processes...");
-            cleanup_all_python_backends(50021);
+            cleanup_all_python_backends(PYTHON_PORT);
         }
         _ => {}
     });

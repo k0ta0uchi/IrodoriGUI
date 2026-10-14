@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { X, Play, Pause, RotateCcw, Check, Sparkles, Volume2 } from 'lucide-react';
 import { GenerationRecord } from '../types';
+import { getFileUrl } from '../utils/backendUrl';
 
 interface ABCompareModalProps {
   recordA: GenerationRecord;
@@ -23,8 +24,8 @@ export const ABCompareModal: React.FC<ABCompareModalProps> = ({
   const audioARef = useRef<HTMLAudioElement | null>(null);
   const audioBRef = useRef<HTMLAudioElement | null>(null);
 
-  const urlA = `http://127.0.0.1:50021/api/file?path=${encodeURIComponent(recordA.path)}`;
-  const urlB = `http://127.0.0.1:50021/api/file?path=${encodeURIComponent(recordB.path)}`;
+  const urlA = getFileUrl(recordA.path);
+  const urlB = getFileUrl(recordB.path);
 
   // Parse parameters
   const paramsA = recordA.params_json ? JSON.parse(recordA.params_json) : {};
