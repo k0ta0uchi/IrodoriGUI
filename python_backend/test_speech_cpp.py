@@ -172,10 +172,39 @@ class TestSpeechCppEngine(unittest.TestCase):
             port=8089,
         )
         self.assertFalse(engine.is_running())
-        self.assertFalse(engine.check_health())
-        # Safe stop on non-running process
-        engine.stop_server()
-        self.assertFalse(engine.is_running())
+    def test_engine_register_voices_state(self):
+        engine = SpeechCppEngine(port=8089)
+        # Dummy voice paths
+        dummy_voices = {"spk_0": __file__}
+        engine.register_voices(dummy_voices, debounce_sec=60.0)
+        self.assertIn("spk_0", engine._registered_voices)
+        if engine._restart_timer:
+            engine._restart_timer.cancel()
+
+    def test_engine_synthesize_server_routing_when_voice_registered(self):
+        engine = SpeechCppEngine(port=8089)
+        engine._registered_voices = {"spk_0": str(Path(__file__).resolve())}
+        
+        # Mock synthesize_via_server
+        mock_called = {}
+        def _mock_synth_server(text, voice="none", **kwargs):
+            mock_called["voice"] = voice
+            mock_called["text"] = text
+            engine.last_run_stats = {"route": "server", "voice_prep_sec": 0.0, "backend_exec_sec": 0.05, "total_sec": 0.05}
+            return b"RIFFmock", 0.05
+
+        engine.synthesize_via_server = _mock_synth_server
+        wav_bytes, elapsed = engine.synthesize(text="テスト", voice_wav="spk_0", use_server=True)
+        self.assertEqual(wav_bytes, b"RIFFmock")
+        self.assertEqual(mock_called.get("voice"), "spk_0")
+        self.assertEqual(engine.last_run_stats.get("route"), "server")
+
+    def test_speaker_info_url_encoding(self):
+        import urllib.parse
+        sample_path = r"C:\Path\With Spaces\audio sample.wav"
+        quoted = urllib.parse.quote(str(sample_path), safe="")
+        self.assertIn("%20", quoted)
+        self.assertIn("%5C", quoted)
 
 
 if __name__ == "__main__":

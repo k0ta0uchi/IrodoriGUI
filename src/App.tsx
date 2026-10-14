@@ -245,9 +245,18 @@ export const App: React.FC = () => {
     port: 50021,
   });
 
-  // Re-preload model in the Python server when precision/device/compile settings change
+  // Persist inference backend to Rust config for clean next startup (skips PyTorch preload if speech.cpp)
   useEffect(() => {
-    if (!serverStatus.is_running || params.preload_model_on_startup === false) return;
+    if (params.inference_backend) {
+      invoke('set_inference_backend', { backend: params.inference_backend }).catch((e) =>
+        console.warn('Failed to persist inference_backend to Rust config:', e)
+      );
+    }
+  }, [params.inference_backend]);
+
+  // Re-preload model in the Python server only when PyTorch backend is active and settings change
+  useEffect(() => {
+    if (!serverStatus.is_running || params.preload_model_on_startup === false || params.inference_backend !== 'pytorch') return;
     const timer = setTimeout(() => {
       invoke('preload_model', {
         params: {
@@ -264,6 +273,7 @@ export const App: React.FC = () => {
     return () => clearTimeout(timer);
   }, [
     serverStatus.is_running,
+    params.inference_backend,
     params.preload_model_on_startup,
     params.checkpoint,
     params.model_device,

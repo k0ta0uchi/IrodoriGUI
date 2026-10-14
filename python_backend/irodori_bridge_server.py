@@ -461,6 +461,56 @@ def preload_model_in_background(
     t = threading.Thread(target=_loader, daemon=True)
     t.start()
 
+def sync_speech_cpp_voices_async(characters: list[dict[str, Any]]) -> None:
+    """
+    Background worker that pre-compiles .voice.gguf files for characters
+    and registers them with SpeechCppEngine resident server to enable zero-latency synthesis.
+    Runs asynchronously in a background thread to avoid blocking UI sync.
+    """
+    def _worker():
+        try:
+            if get_speech_cpp_engine is None:
+                return
+            engine = get_speech_cpp_engine(
+                binary_path=GLOBAL_SETTINGS.get("speech_cpp_binary", "speech"),
+                model_path=GLOBAL_SETTINGS.get("speech_cpp_model", "irodori-tts-mf"),
+                device=GLOBAL_SETTINGS.get("speech_cpp_device", "vulkan"),
+                port=int(GLOBAL_SETTINGS.get("speech_cpp_port", 50022)),
+            )
+
+            voice_map: dict[str, str] = {}
+            for c in characters:
+                spk_id = c.get("speaker_id")
+                if spk_id is None:
+                    continue
+                v_name = f"spk_{spk_id}"
+
+                refs: list[str] = []
+                c_refs = c.get("ref_wavs")
+                c_embed = c.get("speaker_embed")
+                if c_refs and isinstance(c_refs, list):
+                    refs.extend([str(w).strip() for w in c_refs if w and os.path.exists(str(w).strip())])
+                elif c_embed and os.path.exists(str(c_embed).strip()):
+                    refs.append(str(c_embed).strip())
+
+                if not refs:
+                    continue
+
+                try:
+                    voice_file = engine.get_or_create_voice_file(refs)
+                    if voice_file and os.path.exists(voice_file):
+                        voice_map[v_name] = voice_file
+                except Exception as ex:
+                    print(f"[IrodoriBridge] Failed to compile voice for character {c.get('name')}: {ex}", file=sys.stderr, flush=True)
+
+            if voice_map:
+                print(f"[IrodoriBridge] Registering {len(voice_map)} voice profile(s) with speech.cpp resident server: {list(voice_map.keys())}", flush=True)
+                engine.register_voices(voice_map, debounce_sec=1.5)
+        except Exception as e:
+            print(f"[IrodoriBridge] sync_speech_cpp_voices_async error: {e}", file=sys.stderr, flush=True)
+
+    threading.Thread(target=_worker, daemon=True, name="SpeechCppVoiceSyncWorker").start()
+
 def build_safe_sampling_request(**kwargs) -> Any:
     """Build a SamplingRequest instance containing only the fields supported by the imported irodori_tts."""
     try:
@@ -833,7 +883,7 @@ class IrodoriBridgeHandler(BaseHTTPRequestHandler):
                         try:
                             b_data = p.read_bytes()
                             if resource_format == "url":
-                                voice_samples_b64.append(f"http://127.0.0.1:50021/api/file?path={encodeURIComponent(str(p))}")
+                                voice_samples_b64.append(f"http://127.0.0.1:50021/api/file?path={urllib.parse.quote(str(p), safe='')}")
                             else:
                                 voice_samples_b64.append(base64.b64encode(b_data).decode("utf-8"))
                         except Exception:
@@ -966,6 +1016,7 @@ class IrodoriBridgeHandler(BaseHTTPRequestHandler):
                 data = json.loads(raw_data.decode("utf-8"))
                 if isinstance(data, list):
                     CHARACTERS_CACHE = data
+                    sync_speech_cpp_voices_async(list(CHARACTERS_CACHE))
                     if DEBUG_LOGS_ENABLED:
                         print(f"[IrodoriBridge] Synced {len(CHARACTERS_CACHE)} characters from UI.", flush=True)
                     self._send_json(200, {"status": "ok", "count": len(CHARACTERS_CACHE)})
@@ -1345,11 +1396,23 @@ class IrodoriBridgeHandler(BaseHTTPRequestHandler):
                 port=int(GLOBAL_SETTINGS.get("speech_cpp_port", 50022)),
             )
 
-            print(f"[VOICEVOX API speech.cpp] Generating voice for speaker={speaker_id}, refs={target_refs}, text='{text[:20]}'", flush=True)
+            speed_scale = float(query_json.get("speedScale", 1.0)) if query_json else 1.0
+            duration_scale = 1.0 / max(0.2, speed_scale)
+
+            # Prefer registered voice name if available in resident server
+            spk_name = f"spk_{speaker_id}"
+            if spk_name in getattr(engine, "_registered_voices", {}):
+                voice_input = spk_name
+            else:
+                voice_input = target_refs if target_refs else None
+
+            print(f"[VOICEVOX API speech.cpp] Generating voice for speaker={speaker_id} (voice_input={voice_input}), speed={speed_scale}, text='{text[:20]}'", flush=True)
             wav_bytes, elapsed = engine.synthesize(
                 text=text,
-                voice_wav=target_refs if target_refs else None,
+                voice_wav=voice_input,
                 instructions=caption,
+                duration_scale=duration_scale,
+                speed=speed_scale,
                 output_format="wav",
                 use_server=True,
             )
@@ -1632,11 +1695,19 @@ class IrodoriBridgeHandler(BaseHTTPRequestHandler):
             cfg_scale_speaker = clean_params.get("cfg_scale_speaker")
             seed = clean_params.get("seed")
 
-            print(f"[IrodoriBridge speech.cpp] Starting speech.cpp synthesis: text='{text[:30]}...', refs={target_refs}", flush=True)
+            # Check if resolved character corresponds to a registered resident voice
+            voice_input: Any = target_refs if target_refs else None
+            resolved_spk_id = target_char.get("speaker_id") if target_char else (params.get("speaker_id") or clean_params.get("speaker_id"))
+            if resolved_spk_id is not None:
+                cand_name = f"spk_{resolved_spk_id}"
+                if cand_name in getattr(engine, "_registered_voices", {}):
+                    voice_input = cand_name
+
+            print(f"[IrodoriBridge speech.cpp] Starting speech.cpp synthesis: text='{text[:30]}...', voice_input={voice_input}", flush=True)
             t_start = time.time()
             wav_bytes, elapsed = engine.synthesize(
                 text=text,
-                voice_wav=target_refs if target_refs else None,
+                voice_wav=voice_input,
                 instructions=caption,
                 prompt=prompt,
                 duration_scale=duration_scale,

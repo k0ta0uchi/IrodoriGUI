@@ -113,6 +113,7 @@ class SpeechCppEngine:
         self._last_error: Optional[str] = None
         self._loaded_model_id: Optional[str] = None
         self._registered_voices: Dict[str, str] = {}  # voice_name -> wav_path
+        self._restart_timer: Optional[threading.Timer] = None
         self.last_run_stats: Dict[str, Any] = {}
 
     def resolve_binary(self) -> str:
@@ -196,6 +197,11 @@ class SpeechCppEngine:
             cmd = [binary, "serve", self.model_path, "--port", str(self.port)]
             if self.device == "cpu":
                 cmd.extend(["--device", "cpu"])
+
+            # Attach pre-registered voices for resident zero-latency synthesis
+            for v_name, v_path in self._registered_voices.items():
+                if v_path and os.path.exists(v_path):
+                    cmd.extend(["--add-voice", f"{v_name}={v_path}"])
 
             self._last_error = None
             log_buffer: list[str] = []
@@ -282,11 +288,45 @@ class SpeechCppEngine:
                     pass
             self.process = None
 
+    def register_voices(self, voices: Dict[str, str], debounce_sec: float = 1.0) -> None:
+        """
+        Register voices (name -> .voice.gguf or WAV file path) and trigger a debounced server restart
+        if there are changes to the registered voice set.
+        """
+        valid_voices = {k: str(Path(v).resolve()) for k, v in voices.items() if v and os.path.exists(v)}
+        if valid_voices == self._registered_voices:
+            return  # No change
+
+        with self._lock:
+            self._registered_voices = valid_voices
+            if self._restart_timer:
+                try:
+                    self._restart_timer.cancel()
+                except Exception:
+                    pass
+
+            def _do_restart():
+                print(f"[SpeechCppEngine] Restarting speech serve with {len(self._registered_voices)} registered voice(s): {list(self._registered_voices.keys())}", flush=True)
+                try:
+                    self.stop_server()
+                    self.start_server(timeout_sec=60.0)
+                    print(f"[SpeechCppEngine] speech serve restart complete. Registered voices are ready.", flush=True)
+                except Exception as err:
+                    print(f"[SpeechCppEngine] Error restarting speech serve: {err}", file=sys.stderr, flush=True)
+
+            self._restart_timer = threading.Timer(debounce_sec, _do_restart)
+            self._restart_timer.daemon = True
+            self._restart_timer.start()
+
     def synthesize_via_server(
         self,
         text: str,
-        voice_wav: Optional[str] = None,
+        voice: str = "none",
         instructions: Optional[str] = None,
+        duration_scale: Optional[float] = None,
+        speed: Optional[float] = None,
+        seed: Optional[int] = None,
+        steps: Optional[int] = None,
         output_format: str = "wav",
         timeout_sec: float = 60.0,
     ) -> Tuple[bytes, float]:
@@ -298,15 +338,23 @@ class SpeechCppEngine:
             self.start_server(timeout_sec=60.0)
 
         url = f"http://127.0.0.1:{self.port}/v1/audio/speech"
-        model_name = self._loaded_model_id or self.model_path
         payload: Dict[str, Any] = {
-            "model": model_name,
             "input": text,
             "response_format": output_format,
-            "voice": voice_wav if (voice_wav and os.path.exists(voice_wav)) else "none",
+            "voice": voice if voice else "none",
         }
-        if instructions:
-            payload["instructions"] = instructions
+        if self._loaded_model_id:
+            payload["model"] = self._loaded_model_id
+        if instructions and str(instructions).strip():
+            payload["instructions"] = str(instructions).strip()
+        if seed is not None and int(seed) >= 0:
+            payload["seed"] = int(seed)
+        if speed is not None and float(speed) > 0:
+            payload["speed"] = float(speed)
+        if duration_scale is not None and float(duration_scale) > 0:
+            payload["duration_scale"] = float(duration_scale)
+        if steps is not None and int(steps) > 0:
+            payload["steps"] = int(steps)
 
         data = json.dumps(payload).encode("utf-8")
         req = urllib.request.Request(
@@ -586,28 +634,70 @@ class SpeechCppEngine:
         timeout_sec: float = 60.0,
     ) -> Tuple[bytes, float]:
         """
-        Synthesize speech using resident server (for unconditioned voice) or CLI mode.
-        When custom reference audio is provided, CLI mode with voice compilation cache is used.
+        Synthesize speech using resident server (for unconditioned voice or pre-registered voices)
+        or CLI mode (for unregistered on-the-fly reference WAVs).
         """
-        has_custom_ref_wav = False
-        if isinstance(voice_wav, list) and len(voice_wav) > 0 and any(os.path.exists(v) for v in voice_wav if v):
-            has_custom_ref_wav = True
-        elif isinstance(voice_wav, str) and voice_wav.strip() and os.path.exists(voice_wav.strip()):
-            has_custom_ref_wav = True
+        matched_voice_name: Optional[str] = None
+        prep_sec = 0.0
 
-        if use_server and not has_custom_ref_wav:
+        if voice_wav:
+            # Case 1: directly provided registered voice name like "spk_0" or "none"
+            if isinstance(voice_wav, str) and (voice_wav in self._registered_voices or voice_wav == "none"):
+                matched_voice_name = voice_wav
+            else:
+                # Case 2: reference WAV list or path
+                t_prep_0 = time.time()
+                ref_list: list[str] = []
+                if isinstance(voice_wav, list):
+                    ref_list = [v for v in voice_wav if v and os.path.exists(v)]
+                elif isinstance(voice_wav, str) and voice_wav.strip() and os.path.exists(voice_wav.strip()):
+                    ref_list = [voice_wav.strip()]
+
+                if ref_list:
+                    compiled_voice = self.get_or_create_voice_file(ref_list)
+                    prep_sec = time.time() - t_prep_0
+                    if compiled_voice:
+                        compiled_norm = str(Path(compiled_voice).resolve())
+                        for v_name, v_path in self._registered_voices.items():
+                            if str(Path(v_path).resolve()) == compiled_norm:
+                                matched_voice_name = v_name
+                                break
+        else:
+            matched_voice_name = "none"
+
+        # If resident server is requested and voice is registered (or unconditioned), use resident server
+        if use_server and matched_voice_name is not None:
             try:
-                return self.synthesize_via_server(
+                audio_bytes, elapsed = self.synthesize_via_server(
                     text=text,
-                    voice_wav=None,
+                    voice=matched_voice_name,
                     instructions=instructions,
+                    duration_scale=duration_scale,
+                    speed=speed,
+                    seed=seed,
                     output_format=output_format,
                     timeout_sec=timeout_sec,
                 )
+                if prep_sec > 0:
+                    self.last_run_stats["voice_prep_sec"] = round(prep_sec, 4)
+                    self.last_run_stats["total_sec"] = round(elapsed + prep_sec, 4)
+                return audio_bytes, elapsed + prep_sec
             except Exception as srv_err:
-                # If resident server cannot start or failed, raise clear error
-                raise SpeechCppError(f"speech.cpp 推論エラー: {srv_err}") from srv_err
+                print(f"[SpeechCppEngine] Resident server synthesis failed ({srv_err}), falling back to CLI...", file=sys.stderr, flush=True)
+                # Fall back to CLI if server fails
+                return self.synthesize_via_cli(
+                    text=text,
+                    voice_wav=voice_wav,
+                    instructions=instructions,
+                    prompt=prompt,
+                    duration_scale=duration_scale,
+                    speed=speed,
+                    cfg_scale_speaker=cfg_scale_speaker,
+                    seed=seed,
+                    timeout_sec=timeout_sec,
+                )
         else:
+            # Voice is not yet registered on resident server; synthesize via CLI
             return self.synthesize_via_cli(
                 text=text,
                 voice_wav=voice_wav,

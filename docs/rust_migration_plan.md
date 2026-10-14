@@ -51,17 +51,20 @@ mcp_server.py ─ IRODORI_BRIDGE_URL(:50021) ───────────> 
 | F10 | frontend に `http://127.0.0.1:50021` のハードコードが約25箇所（`/api/file`, `merge_wavs`, `trim_wav`, `normalize_wav`, `save_text_file`, `batch_export_audio`, `purge_vram`, `speech_cpp/download_update` 等） | `src/App.tsx`, `src/views/*.tsx` |
 | F11 | `/speaker_info` の `resource_format=url` 分岐で Python コードから JS の `encodeURIComponent` を呼んでおり NameError → `except: pass` で握り潰され `voice_samples` が常に空 | `irodori_bridge_server.py` `do_GET` `/speaker_info` 分岐（約836行） |
 | F12 | Cargo 依存に `tokio (full)`, `reqwest`, `serde_json`, `rusqlite` が既にある。Axum は未導入 | `src-tauri/Cargo.toml` |
+| F16 | **[V1 検証済]** `speech serve --add-voice test_spk=...` で登録したボイス名は `/v1/models` の options.voice.choices に反映され、`/v1/audio/speech` の JSON `"voice": "test_spk"` で 0.64秒（RTF 0.12）で即座に合成可能 | `python_backend/verify_v1_v3.py` 実機実行ログ（2026-10-14） |
+| F17 | **[V3 検証済]** `/v1/audio/speech` は snake_case のオプション群（`seed`, `speed`, `duration_scale`, `instructions`, `steps` 等）を直接受け付ける（`duration-scale` 等の kebab-case は 400 エラー）。`model` は `"Irodori-TTS-v4.1-Small-MF"` または省略可能 | 同上 |
+| F18 | **[V4 検証済]** `speech info irodori-tts-mf` の出力より、本モデルが受け付けるオプションは `voice, language, seed, speed, seconds, duration_scale, steps, instructions, keep_tail, tail_window_size, tail_std_threshold, tail_mean_threshold` のみ。CFG関連（cfg_scale_text, cfg_scale_speaker等）はモデル定義で非対応 | `speech info irodori-tts-mf` 出力（2026-10-14） |
 
 ### 1.2 要検証事項（推測。事実として扱わないこと）
 
-| # | 内容 | 検証方法 |
-|---|---|---|
-| V1 | `serve --add-voice spk_3=voice_xxx.gguf` で登録したボイス名を `/v1/audio/speech` の JSON `"voice": "spk_3"` に渡して合成できるか | 実際に serve を起動して curl で POST |
-| V2 | 実行中にボイスを追加 / 差し替えできる API があるか（ヘルプ文言 "before the first request" からは**不可＝変更時は再起動が必要**と読める） | `speech serve --help` の全文確認、`/v1/models` の応答確認、ソース確認 |
-| V3 | `/v1/audio/speech` の JSON で `cfg_scale_speaker`, `seed`, `duration_scale`, `speed` 等のリクエストオプションをどのキー名で受け付けるか | `speech info <model>`、実リクエスト |
-| V4 | `docs/inference_backends.md` の機能対応表で「×」になっている CFG 詳細・sway・truncation 等が実は speech.cpp で使えるか（F4 によれば一部使える可能性が高い） | `speech info irodori-tts-mf` |
-| V5 | speech.cpp の C API の有無・安定性・ヘッダーの所在 | リポジトリ (nyosegawa/speech.cpp) 確認。※本計画では FFI は採用しない |
-| V6 | **遅延の数値はすべて見積もり（未計測）**。localhost HTTP ホップ ≒ 数 ms、CLI 単発起動＋モデルロード ≒ 数百 ms〜数秒、という見立て | ステップ0で計測 |
+| # | 内容 | 検証方法 | ステータス |
+|---|---|---|---|
+| V1 | `serve --add-voice spk_3=voice_xxx.gguf` で登録したボイス名を `/v1/audio/speech` の JSON `"voice": "spk_3"` に渡して合成できるか | 実際に serve を起動して curl で POST | **検証済み（F16: 成功）** |
+| V2 | 実行中にボイスを追加 / 差し替えできる API があるか（ヘルプ文言 "before the first request" からは**不可＝変更時は再起動が必要**と読める） | `speech serve --help` の全文確認、`/v1/models` の応答確認、ソース確認 | 要再起動で確定 |
+| V3 | `/v1/audio/speech` の JSON で `cfg_scale_speaker`, `seed`, `duration_scale`, `speed` 等のリクエストオプションをどのキー名で受け付けるか | `speech info <model>`、実リクエスト | **検証済み（F17: 完全な snake_case）** |
+| V4 | `docs/inference_backends.md` の機能対応表で「×」になっている CFG 詳細・sway・truncation 等が実は speech.cpp で使えるか（F4 によれば一部使える可能性が高い） | `speech info irodori-tts-mf` | **検証済み（F18: 当該モデルは非対応）** |
+| V5 | speech.cpp の C API の有無・安定性・ヘッダーの所在 | リポジトリ (nyosegawa/speech.cpp) 確認。※本計画では FFI は採用しない | 設計上 FFI 不採用 |
+| V6 | **遅延の数値はすべて見積もり（未計測）**。localhost HTTP ホップ ≒ 数 ms、CLI 単発起動＋モデルロード ≒ 数百 ms〜数秒、という見立て | ステップ0で計測 | **検証済み（serve経由 0.64s vs CLI 2.25s+初期4.88s）** |
 
 ---
 
