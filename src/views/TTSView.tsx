@@ -1,8 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import {
   Play,
-  Pause,
-  SkipForward,
   Plus,
   Trash2,
   FileAudio,
@@ -49,6 +47,7 @@ import {
 import { EmojiPalette } from '../components/EmojiPalette';
 import { DropZone } from '../components/DropZone';
 import { AudioPlayer } from '../components/AudioPlayer';
+import { AutoplayControls } from '../components/AutoplayControls';
 import { QuickSettingsBar } from '../components/QuickSettingsBar';
 import { DictionaryModal } from '../components/DictionaryModal';
 import { SegmentAudioBar } from '../components/SegmentAudioBar';
@@ -521,6 +520,8 @@ export const TTSView: React.FC<TTSViewProps> = ({
   const previewQueueRef = useRef<PreviewQueue | null>(null);
   if (!previewQueueRef.current) previewQueueRef.current = createPreviewQueue();
   const isBatchSynthesizingRef = useRef<boolean>(false);
+  // 一括生成中に停止したら、その一括生成で後から生成される音声も自動再生しない（次の一括生成で解除）
+  const isBatchPreviewStoppedRef = useRef<boolean>(false);
   const [previewState, setPreviewState] = useState<PreviewQueueState>(() => previewQueueRef.current!.getState());
   useEffect(() => {
     const queue = previewQueueRef.current!;
@@ -1546,7 +1547,8 @@ export const TTSView: React.FC<TTSViewProps> = ({
       setSelectedSegmentIds((prev) => new Set([...prev, segId]));
 
       // 自動プレビュー再生（重ならないよう 1 本ずつ）
-      if (autoPreview && previewQueueRef.current) {
+      const previewStopped = isBatchSynthesizingRef.current && isBatchPreviewStoppedRef.current;
+      if (autoPreview && previewQueueRef.current && !previewStopped) {
         try {
           const audioUrl = getFileUrl(generatedAudioPath);
           const volume = seg.volume ?? 1.0;
@@ -1639,6 +1641,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
     if (validSegs.length === 0) return;
 
     previewQueueRef.current?.clear();
+    isBatchPreviewStoppedRef.current = false;
     isBatchSynthesizingRef.current = true;
     try {
       for (let i = 0; i < validSegs.length; i++) {
@@ -1652,6 +1655,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
       }
     } finally {
       isBatchSynthesizingRef.current = false;
+      isBatchPreviewStoppedRef.current = false;
       setBatchProgress(null);
     }
   };
@@ -2186,83 +2190,6 @@ export const TTSView: React.FC<TTSViewProps> = ({
               />
               <span>⚡ 自動再生</span>
             </label>
-
-            {/* 自動再生の操作（再生中のみ表示）: 一時停止 / 再開・この行をスキップ・停止 */}
-            {previewState.isPlaying && (
-              <div
-                role="group"
-                aria-label="自動再生の操作"
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  borderRadius: 'var(--radius-buttons)',
-                  border: '1px solid rgba(228, 242, 34, 0.4)',
-                  overflow: 'hidden',
-                }}
-              >
-                <span
-                  style={{ fontSize: '11px', color: 'var(--color-acid-lime)', padding: '0 7px', whiteSpace: 'nowrap' }}
-                  title={previewState.pending > 0 ? `自動再生中: ${previewState.currentLabel ?? ''}（あと ${previewState.pending} 件待ち）` : `自動再生中: ${previewState.currentLabel ?? ''}`}
-                >
-                  {previewState.currentLabel ?? '再生中'}
-                  {previewState.pending > 0 ? ` +${previewState.pending}` : ''}
-                </span>
-                <button
-                  type="button"
-                style={{
-                  background: 'transparent',
-                  border: 'none',
-                  borderLeft: '1px solid var(--color-graphite)',
-                  color: 'var(--color-fog)',
-                  padding: '4px 7px',
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                }}
-                  onClick={() => (previewState.isPaused ? previewQueueRef.current?.resume() : previewQueueRef.current?.pause())}
-                  title={previewState.isPaused ? '自動再生を再開' : '自動再生を一時停止'}
-                  aria-label={previewState.isPaused ? '自動再生を再開' : '自動再生を一時停止'}
-                >
-                  {previewState.isPaused ? <Play size={13} fill="currentColor" /> : <Pause size={13} fill="currentColor" />}
-                </button>
-                <button
-                  type="button"
-                style={{
-                  background: 'transparent',
-                  border: 'none',
-                  borderLeft: '1px solid var(--color-graphite)',
-                  color: 'var(--color-fog)',
-                  padding: '4px 7px',
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                }}
-                  onClick={() => previewQueueRef.current?.skip()}
-                  title="この行をスキップして次へ"
-                  aria-label="この行をスキップして次へ"
-                >
-                  <SkipForward size={13} />
-                </button>
-                <button
-                  type="button"
-                style={{
-                  background: 'transparent',
-                  border: 'none',
-                  borderLeft: '1px solid var(--color-graphite)',
-                  color: 'var(--color-fog)',
-                  padding: '4px 7px',
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                }}
-                  onClick={() => previewQueueRef.current?.clear()}
-                  title="自動再生を停止（待ちの音声も破棄）"
-                  aria-label="自動再生を停止"
-                >
-                  <Square size={12} fill="currentColor" />
-                </button>
-              </div>
-            )}
 
             {/* Undo / Redo ミニグループ */}
             <div style={{ display: 'inline-flex', borderRadius: 'var(--radius-buttons)', border: '1px solid var(--color-graphite)', overflow: 'hidden' }}>
@@ -4067,66 +3994,112 @@ export const TTSView: React.FC<TTSViewProps> = ({
       <div
         style={{
           position: 'sticky',
-          bottom: 0,
+          // .content-area has 24px padding: stick to its scroll edge, not 24px above it,
+          // so rows never scroll through a gap below the bar
+          bottom: '-24px',
           zIndex: 90,
-          background: 'rgba(15, 16, 17, 0.94)',
-          backdropFilter: 'blur(16px)',
-          borderTop: '1px solid var(--color-graphite)',
-          boxShadow: '0 -8px 24px rgba(0, 0, 0, 0.6)',
-          padding: '10px 16px',
+          background: 'var(--color-obsidian)',
+          borderTop: `1px solid ${batchProgress || previewState.isPlaying ? 'rgba(228, 242, 34, 0.55)' : 'var(--color-smoke)'}`,
+          boxShadow: '0 -10px 28px rgba(0, 0, 0, 0.75)',
+          padding: '12px 16px 14px',
           margin: '12px -16px -16px -16px',
           borderRadius: '0 0 var(--radius-cards) var(--radius-cards)',
           display: 'flex',
           alignItems: 'center',
-          justifyContent: 'space-between',
           flexWrap: 'wrap',
-          gap: '10px',
+          columnGap: '16px',
+          rowGap: '10px',
         }}
       >
-        {/* 左側: 統計サマリー */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', fontSize: '12px', color: 'var(--color-fog)' }}>
+        {/* 一括生成の進捗ライン */}
+        {batchProgress && (
+          <div
+            aria-hidden="true"
+            style={{
+              position: 'absolute',
+              top: '-1px',
+              left: 0,
+              height: '3px',
+              width: `${Math.round((batchProgress.current / Math.max(1, batchProgress.total)) * 100)}%`,
+              background: 'var(--color-acid-lime)',
+              boxShadow: '0 0 8px rgba(228, 242, 34, 0.6)',
+              transition: 'width 0.3s ease',
+            }}
+          />
+        )}
+
+        {/* 左: 統計サマリー */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', fontSize: '13px', color: 'var(--color-mist)', flexShrink: 0, whiteSpace: 'nowrap' }}>
           <span>
-            有効 <strong style={{ color: 'var(--color-paper)' }}>{scriptStats.activeSegments}</strong> 行{scriptStats.totalSegments !== scriptStats.activeSegments ? ` (全 ${scriptStats.totalSegments} 行)` : ''} ｜
-            計 <strong style={{ color: 'var(--color-paper)' }}>{scriptStats.totalCharacters}</strong> 文字 ｜
-            推定尺 <strong style={{ color: 'var(--color-acid-lime)' }}>{scriptStats.formattedDuration}</strong>
+            有効 <strong style={{ color: 'var(--color-paper)' }}>{scriptStats.activeSegments}</strong> 行
+            {scriptStats.totalSegments !== scriptStats.activeSegments ? `（全 ${scriptStats.totalSegments}）` : ''}
+            <span style={{ color: 'var(--color-smoke)', margin: '0 6px' }}>│</span>
+            <strong style={{ color: 'var(--color-paper)' }}>{scriptStats.totalCharacters}</strong> 文字
+            <span style={{ color: 'var(--color-smoke)', margin: '0 6px' }}>│</span>
+            推定 <strong style={{ color: 'var(--color-acid-lime)' }}>{scriptStats.formattedDuration}</strong>
           </span>
           {scriptStats.completedSegments > 0 && (
-            <span className="badge badge-green" style={{ fontSize: '10.5px' }}>
-              ✓ 生成済み: {scriptStats.completedSegments} / {scriptStats.activeSegments} 件 ({scriptStats.progressPercent}%)
+            <span className="badge badge-green" style={{ fontSize: '11.5px' }}>
+              ✓ 生成済み {scriptStats.completedSegments}/{scriptStats.activeSegments}（{scriptStats.progressPercent}%）
             </span>
           )}
+        </div>
 
+        {/* 中央: いま進行中のこと（一括生成・自動再生） */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '14px', flex: '1 1 260px', minWidth: 0 }}>
           {batchProgress && (
-            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', background: 'rgba(228, 242, 34, 0.1)', border: '1px solid var(--color-acid-lime)', padding: '2px 10px', borderRadius: 'var(--radius-buttons)' }}>
-              <span className="animate-spin" style={{ display: 'inline-block', width: '8px', height: '8px', borderRadius: '50%', border: '2px solid var(--color-acid-lime)', borderTopColor: 'transparent' }} />
-              <span style={{ fontSize: '11.5px', color: 'var(--color-acid-lime)', fontWeight: 600 }}>
-                一括生成中 [{batchProgress.current} / {batchProgress.total}]: 「{batchProgress.activeText}」
+            <div
+              style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', minWidth: 0, flex: '1 1 auto' }}
+              title={`一括生成中 ${batchProgress.current} / ${batchProgress.total}: ${batchProgress.activeText}`}
+            >
+              <span className="animate-spin" style={{ display: 'inline-block', width: '10px', height: '10px', flexShrink: 0, borderRadius: '50%', border: '2px solid var(--color-acid-lime)', borderTopColor: 'transparent' }} />
+              <span style={{ fontSize: '12.5px', fontWeight: 600, color: 'var(--color-acid-lime)', whiteSpace: 'nowrap', flexShrink: 0 }}>
+                生成 {batchProgress.current}/{batchProgress.total}
+              </span>
+              <span style={{ fontSize: '12px', color: 'var(--color-mist)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 }}>
+                「{batchProgress.activeText}」
               </span>
             </div>
           )}
+          <AutoplayControls
+            state={previewState}
+            onTogglePause={() => (previewState.isPaused ? previewQueueRef.current?.resume() : previewQueueRef.current?.pause())}
+            onSkip={() => previewQueueRef.current?.skip()}
+            onStop={() => {
+              previewQueueRef.current?.clear();
+              if (isBatchSynthesizingRef.current) isBatchPreviewStoppedRef.current = true;
+            }}
+          />
+        </div>
 
+        {/* 右: アクションボタン群 */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0, marginLeft: 'auto' }}>
           {selectedSegmentIds.size > 0 && characters.length > 0 && (
-            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', background: 'rgba(255, 255, 255, 0.05)', padding: '2px 8px', borderRadius: 'var(--radius-buttons)', border: '1px solid var(--color-graphite)' }}>
-              <Users size={12} style={{ color: 'var(--color-fog)' }} />
-              <span style={{ fontSize: '11px', color: 'var(--color-mist)' }}>選択{selectedSegmentIds.size}行の話者:</span>
+            <div
+              style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', whiteSpace: 'nowrap', flexShrink: 0 }}
+              title={`選択中の ${selectedSegmentIds.size} 行の話者を一括設定`}
+            >
+              <Users size={13} style={{ color: 'var(--color-mist)' }} />
               <select
                 style={{
                   background: 'var(--color-carbon)',
                   color: 'var(--color-paper)',
-                  border: '1px solid var(--color-graphite)',
-                  fontSize: '11px',
-                  padding: '2px 6px',
+                  border: '1px solid var(--color-smoke)',
+                  fontSize: '12px',
+                  padding: '5px 6px',
                   borderRadius: '4px',
                   outline: 'none',
                   cursor: 'pointer',
+                  maxWidth: '170px',
                 }}
                 onChange={(e) => {
                   const val = e.target.value;
                   handleBulkSetSpeaker(val === '' ? undefined : parseInt(val));
                 }}
                 defaultValue=""
+                aria-label={`選択中の ${selectedSegmentIds.size} 行の話者を一括設定`}
               >
-                <option value="" disabled>話者を一括設定...</option>
+                <option value="" disabled>選択 {selectedSegmentIds.size} 行の話者…</option>
                 {sortedCharacters.map((c) => {
                   const isPinned = getPinnedCharacterIds().includes(c.id);
                   return (
@@ -4138,20 +4111,17 @@ export const TTSView: React.FC<TTSViewProps> = ({
               </select>
             </div>
           )}
-        </div>
 
-        {/* 右側: アクションボタン群 */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
           <label
             style={{
               display: 'inline-flex',
               alignItems: 'center',
               gap: '5px',
-              fontSize: '11.5px',
-              color: autoScrollFollow ? 'var(--color-acid-lime)' : 'var(--color-fog)',
+              fontSize: '12.5px',
+              color: autoScrollFollow ? 'var(--color-acid-lime)' : 'var(--color-mist)',
               cursor: 'pointer',
               userSelect: 'none',
-              marginRight: '4px',
+              whiteSpace: 'nowrap',
             }}
             title="生成や再生に合わせて現在行を画面内に自動スクロール"
           >
@@ -4168,7 +4138,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
             <button
               type="button"
               className="btn-secondary"
-              style={{ fontSize: '12px', padding: '7px 12px' }}
+              style={{ fontSize: '12.5px', padding: '7px 12px', whiteSpace: 'nowrap' }}
               onClick={isPlayingAll ? handleStopAll : handlePlayAll}
             >
               <Play size={13} />
@@ -4179,14 +4149,13 @@ export const TTSView: React.FC<TTSViewProps> = ({
           <button
             type="button"
             className="btn-primary"
-            style={{ padding: '8px 18px', fontSize: '13px', display: 'flex', alignItems: 'center', gap: '6px' }}
+            style={{ padding: '8px 18px', fontSize: '13px', display: 'flex', alignItems: 'center', gap: '6px', whiteSpace: 'nowrap' }}
             disabled={isGenerating || segments.every((s) => !s.text.trim())}
             onClick={handleSynthesizeAll}
             title="すべての行を一括生成 (Ctrl+Shift+Enter)"
           >
             <Play size={14} />
             <span>{isGenerating ? '一括生成中...' : '⚡ すべての行を一括生成'}</span>
-            <kbd style={{ fontSize: '10px', background: 'rgba(0,0,0,0.2)', padding: '1px 5px', borderRadius: '3px' }}>Ctrl+Shift+Enter</kbd>
           </button>
         </div>
       </div>
