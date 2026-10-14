@@ -2,10 +2,13 @@ mod python_manager;
 mod commands;
 mod history_db;
 mod server;
+mod state_store;
+mod voicevox;
 
 use history_db::HistoryDb;
 use python_manager::{cleanup_all_python_backends, PythonServerState, PUBLIC_PORT, PYTHON_PORT};
 use server::{start_proxy_server, ProxyServerState};
+use state_store::StateStore;
 use tauri::{Manager, RunEvent, WindowEvent};
 
 pub fn run() {
@@ -19,6 +22,7 @@ pub fn run() {
 
     let python_state = PythonServerState::new(PYTHON_PORT, PUBLIC_PORT);
     let history_db = HistoryDb::new();
+    let state_store = StateStore::new();
     
     // Start Python server on app startup (with lingering process detection & kill)
     let _ = python_state.start_server();
@@ -26,9 +30,10 @@ pub fn run() {
     // Setup Axum reverse proxy: listen on PUBLIC_PORT (50021) and forward to Python on PYTHON_PORT (50030)
     let (proxy_shutdown_tx, proxy_shutdown_rx) = tokio::sync::oneshot::channel();
     let proxy_state = ProxyServerState::new(proxy_shutdown_tx);
+    let proxy_store = state_store.clone();
 
     tauri::async_runtime::spawn(async move {
-        if let Err(e) = start_proxy_server(PUBLIC_PORT, PYTHON_PORT, proxy_shutdown_rx).await {
+        if let Err(e) = start_proxy_server(PUBLIC_PORT, PYTHON_PORT, proxy_store, proxy_shutdown_rx).await {
             eprintln!("[Rust Axum Proxy] Server error: {}", e);
         }
     });
@@ -39,6 +44,7 @@ pub fn run() {
         .manage(python_state)
         .manage(history_db)
         .manage(proxy_state)
+        .manage(state_store)
         .invoke_handler(tauri::generate_handler![
             commands::generate_speech,
             commands::preload_model,
@@ -61,6 +67,10 @@ pub fn run() {
             commands::get_backend_logs,
             commands::check_speech_cpp_binary,
             commands::set_inference_backend,
+            commands::get_characters,
+            commands::save_characters,
+            commands::get_generation_settings,
+            commands::save_generation_settings,
         ])
         .setup(|app| {
             let state = app.state::<PythonServerState>();
