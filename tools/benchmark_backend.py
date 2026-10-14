@@ -216,6 +216,20 @@ class BackendBenchmarkRunner:
         except Exception as exc:
             elapsed = time.perf_counter() - t_start
             mem_after = measure_memory_usage()
+            err_msg = str(exc)
+            if isinstance(exc, urllib.error.HTTPError):
+                try:
+                    resp_body = exc.read().decode("utf-8", errors="replace")
+                    body_json = json.loads(resp_body)
+                    if "error" in body_json:
+                        err_msg = str(body_json["error"])
+                    elif "detail" in body_json:
+                        err_msg = str(body_json["detail"])
+                    else:
+                        err_msg = resp_body.strip()
+                except Exception:
+                    pass
+
             return {
                 "success": False,
                 "ttft_sec": None,
@@ -228,7 +242,7 @@ class BackendBenchmarkRunner:
                 "ram_after_gb": mem_after["ram_used_gb"],
                 "vram_before_gb": mem_before["vram_used_gb"],
                 "vram_after_gb": mem_after["vram_used_gb"],
-                "error": str(exc),
+                "error": err_msg,
             }
 
     def run_benchmark(
