@@ -560,6 +560,7 @@ mod real_binary_tests {
         store.save_settings(settings.clone(), None).unwrap();
 
         let speech = SpeechCppSupervisor::new();
+        let settings_for_sync = settings.clone();
         speech.sync_voices(characters, settings).await;
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -616,6 +617,41 @@ mod real_binary_tests {
         let (status, body) = generate(json!({"text": "存在しない参照", "ref_wavs": ["C:/does/not/exist.wav"]})).await;
         println!("missing ref -> {} {}", status, body);
         assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        // No reference and no character: default voice ("voice": "none") on the server route
+        let (status, body) = generate(json!({"text": "参照なし"})).await;
+        println!("no-ref generate -> {} {}", status, body);
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["route"], "server");
+
+        // duration_scale is sent as duration_scale (not speed): 1.5 must give longer audio than 1.0
+        let wav_len = |body: &Value| std::fs::metadata(body["output_paths"][0].as_str().unwrap()).unwrap().len();
+        let (_, normal) = generate(json!({"text": "長さの比較です。", "character_id": "c1", "seed": 3, "duration_scale": 1.0})).await;
+        let (_, slow) = generate(json!({"text": "長さの比較です。", "character_id": "c1", "seed": 3, "duration_scale": 1.5})).await;
+        println!("duration_scale 1.0 -> {} bytes, 1.5 -> {} bytes", wav_len(&normal), wav_len(&slow));
+        assert!(wav_len(&slow) > wav_len(&normal));
+
+        // Same seed twice: reported only (GPU kernels may not be bit-exact)
+        let (_, s1) = generate(json!({"text": "シードの確認", "character_id": "c1", "seed": 5})).await;
+        let (_, s2) = generate(json!({"text": "シードの確認", "character_id": "c1", "seed": 5})).await;
+        let same = std::fs::read(s1["output_paths"][0].as_str().unwrap()).unwrap()
+            == std::fs::read(s2["output_paths"][0].as_str().unwrap()).unwrap();
+        println!("same seed -> identical output: {}", same);
+        assert_eq!(speech.start_count(), 1);
+
+        // Changing the character's reference: background sync restarts the running server once,
+        // after which the new reference is served from the resident server
+        let updated: Vec<Character> = serde_json::from_value(json!([{
+            "id": "c1", "speaker_id": 7, "name": "テスト", "ref_wavs": [adhoc_wav]
+        }]))
+        .unwrap();
+        speech.sync_voices(updated, settings_for_sync).await;
+        assert_eq!(speech.start_count(), 2, "voice change must restart the running server once");
+        let (status, body) = generate(json!({"text": "新しい声", "ref_wavs": [adhoc_wav], "character_id": "c1"})).await;
+        println!("after voice change -> {} {}", status, body);
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["route"], "server");
+        assert_eq!(speech.start_count(), 2);
 
         speech.stop_server();
     }

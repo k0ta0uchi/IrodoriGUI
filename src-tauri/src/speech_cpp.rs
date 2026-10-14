@@ -536,16 +536,15 @@ impl SpeechCppSupervisor {
     /// Make sure the server runs with `cfg` and the desired voices, (re)starting it if needed,
     /// and hold it (read lock) for the caller's request.
     pub async fn ensure_running(&self, cfg: &SpeechCppConfig) -> Result<RwLockReadGuard<'_, ServerState>, SpeechError> {
+        let busy = || SpeechError::Busy("speech.cpp サーバーの再起動待ちがタイムアウトしました。しばらくしてから再試行してください。".to_string());
         {
             let desired = self.desired_voices.lock().clone();
-            let guard = self.state.read().await;
+            let guard = tokio::time::timeout(RESTART_WAIT, self.state.read()).await.map_err(|_| busy())?;
             if self.is_current(&guard, cfg, &desired) {
                 return Ok(guard);
             }
         }
-        let mut guard = tokio::time::timeout(RESTART_WAIT, self.state.write())
-            .await
-            .map_err(|_| SpeechError::Busy("speech.cpp サーバーの再起動待ちがタイムアウトしました。しばらくしてから再試行してください。".to_string()))?;
+        let mut guard = tokio::time::timeout(RESTART_WAIT, self.state.write()).await.map_err(|_| busy())?;
         let desired = self.desired_voices.lock().clone();
         if !self.is_current(&guard, cfg, &desired) {
             self.start_locked(&mut guard, cfg, desired).await?;
