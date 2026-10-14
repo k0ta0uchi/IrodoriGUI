@@ -1,6 +1,7 @@
 mod python_manager;
 mod commands;
 mod history_db;
+mod process_guard;
 mod server;
 mod speech_cpp;
 mod state_store;

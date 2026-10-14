@@ -21,6 +21,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
+use crate::process_guard::{speech_cpp_cache_root, tie_to_app_lifetime};
 use crate::python_manager::{add_backend_log, PythonServerState, PUBLIC_PORT, PYTHON_PORT};
 use crate::state_store::Character;
 
@@ -342,8 +343,8 @@ fn prepare_reference_audio(path: &str) -> String {
     }
 }
 
-/// `Command` for speech.exe: no console window, and the model cache redirected to a drive that
-/// already holds speech.cpp models (same rule as the Python backend's `resolve_speech_cpp_env`).
+/// `Command` for speech.exe: no console window, and the model cache redirected to another drive
+/// when one already holds the models or C: is low on space (see `process_guard::choose_cache_root`).
 fn speech_command(binary: &Path) -> Command {
     let mut cmd = Command::new(binary);
     #[cfg(target_os = "windows")]
@@ -351,13 +352,9 @@ fn speech_command(binary: &Path) -> Command {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x08000000;
         cmd.creation_flags(CREATE_NO_WINDOW);
-        for drive in ["E:\\", "J:\\", "D:\\"] {
-            let cache = Path::new(drive).join("speech_cpp_cache");
-            if cache.join("speech.cpp").join("models").exists() {
-                cmd.env("LOCALAPPDATA", cache);
-                break;
-            }
-        }
+    }
+    if let Some(cache) = speech_cpp_cache_root() {
+        cmd.env("LOCALAPPDATA", cache);
     }
     cmd
 }
@@ -587,6 +584,10 @@ impl SpeechCppSupervisor {
         let mut child = cmd
             .spawn()
             .map_err(|e| SpeechError::Failed(format!("speech.exe の起動に失敗しました: {}", e)))?;
+        // Killed by the OS with the app, even after a crash that skips `stop_server`
+        if let Err(e) = tie_to_app_lifetime(&child) {
+            add_backend_log("warn", &format!("[speech.cpp] speech serve をアプリ終了時に自動停止させる設定に失敗しました: {}", e), None);
+        }
         if let Some(out) = child.stdout.take() {
             forward_output(out);
         }
