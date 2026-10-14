@@ -106,6 +106,7 @@ class SpeechCppEngine:
         self.binary_path = binary_path
         self.model_path = model_path
         self.device = device
+        self.requested_port = port
         self.port = port
         self.process: Optional[subprocess.Popen] = None
         self._lock = threading.Lock()
@@ -114,7 +115,15 @@ class SpeechCppEngine:
         self._loaded_model_id: Optional[str] = None
         self._registered_voices: Dict[str, str] = {}  # voice_name -> wav_path
         self._restart_timer: Optional[threading.Timer] = None
+        self._voice_compile_locks: Dict[str, threading.Lock] = {}
+        self._compile_lock_mutex = threading.Lock()
         self.last_run_stats: Dict[str, Any] = {}
+
+    def _get_compile_lock(self, voice_hash: str) -> threading.Lock:
+        with self._compile_lock_mutex:
+            if voice_hash not in self._voice_compile_locks:
+                self._voice_compile_locks[voice_hash] = threading.Lock()
+            return self._voice_compile_locks[voice_hash]
 
     def resolve_binary(self) -> str:
         """Resolve executable path for speech.cpp."""
@@ -466,63 +475,81 @@ class SpeechCppEngine:
         cache_dir.mkdir(parents=True, exist_ok=True)
         cached_voice_path = cache_dir / f"voice_{voice_hash}.gguf"
 
-        if cached_voice_path.exists() and cached_voice_path.stat().st_size > 1000:
-            return str(cached_voice_path.resolve())
+        # Acquire hash-specific compile lock to prevent concurrent redundant voice compilation
+        with self._get_compile_lock(voice_hash):
+            if cached_voice_path.exists() and cached_voice_path.stat().st_size > 1000:
+                return str(cached_voice_path.resolve())
 
-        # Compile voice file via `speech voice MODEL inputs... OUT.gguf`
-        binary = self.resolve_binary()
-        env = resolve_speech_cpp_env()
-        tmp_voice_path = cached_voice_path.with_suffix(".tmp.gguf")
+            # Compile voice file via `speech voice MODEL inputs... OUT.gguf`
+            binary = self.resolve_binary()
+            env = resolve_speech_cpp_env()
+            import uuid
+            unique_suffix = f"{os.getpid()}_{uuid.uuid4().hex[:8]}"
+            tmp_voice_path = cache_dir / f"voice_{voice_hash}_tmp_{unique_suffix}.gguf"
 
-        cmd = [binary, "voice", self.model_path]
-        cmd.extend(valid_refs)
-        cmd.append(str(tmp_voice_path))
-        if self.device != "cpu":
-            cmd.extend(["--device", "gpu"])
-        else:
-            cmd.extend(["--device", "cpu"])
+            cmd = [binary, "voice", self.model_path]
+            cmd.extend(valid_refs)
+            cmd.append(str(tmp_voice_path))
+            if self.device != "cpu":
+                cmd.extend(["--device", "gpu"])
+            else:
+                cmd.extend(["--device", "cpu"])
 
-        t0 = time.time()
-        print(f"[speech.cpp engine] Compiling voice profile for {len(valid_refs)} reference(s)...", flush=True)
-        try:
-            res = subprocess.run(
-                cmd,
-                env=env,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                timeout=120.0,
-                creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
-            )
-            if res.returncode != 0 and self.device != "cpu":
-                # Fallback to CPU if GPU voice encoding failed
-                print(f"[speech.cpp engine] GPU voice creation failed, falling back to CPU: {res.stderr.strip()}", flush=True)
-                cmd_cpu = [binary, "voice", self.model_path] + valid_refs + [str(tmp_voice_path), "--device", "cpu"]
+            t0 = time.time()
+            print(f"[speech.cpp engine] Compiling voice profile for {len(valid_refs)} reference(s)...", flush=True)
+            try:
                 res = subprocess.run(
-                    cmd_cpu,
+                    cmd,
                     env=env,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                     text=True,
-                    timeout=180.0,
+                    timeout=120.0,
                     creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
                 )
+                if res.returncode != 0 and self.device != "cpu":
+                    # Fallback to CPU if GPU voice encoding failed
+                    print(f"[speech.cpp engine] GPU voice creation failed, falling back to CPU: {res.stderr.strip()}", flush=True)
+                    cmd_cpu = [binary, "voice", self.model_path] + valid_refs + [str(tmp_voice_path), "--device", "cpu"]
+                    res = subprocess.run(
+                        cmd_cpu,
+                        env=env,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                        timeout=180.0,
+                        creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+                    )
 
-            if res.returncode == 0 and tmp_voice_path.exists():
-                if cached_voice_path.exists():
+                if res.returncode == 0 and tmp_voice_path.exists():
+                    if cached_voice_path.exists():
+                        try:
+                            cached_voice_path.unlink()
+                        except Exception:
+                            pass
                     try:
-                        cached_voice_path.unlink()
+                        tmp_voice_path.replace(cached_voice_path)
+                    except Exception:
+                        import shutil
+                        shutil.copyfile(tmp_voice_path, cached_voice_path)
+                        try:
+                            tmp_voice_path.unlink()
+                        except Exception:
+                            pass
+                    print(f"[speech.cpp engine] Compiled and cached voice profile in {time.time() - t0:.2f}s -> {cached_voice_path.name}", flush=True)
+                    return str(cached_voice_path.resolve())
+                else:
+                    print(f"[speech.cpp engine] Warning: 'speech voice' failed (code {res.returncode}): {res.stderr.strip()}. Falling back to direct WAV reference.", flush=True)
+                    return valid_refs[0]
+            except Exception as err:
+                print(f"[speech.cpp engine] Warning: Voice compilation error: {err}. Falling back to direct WAV reference.", flush=True)
+                return valid_refs[0]
+            finally:
+                if tmp_voice_path.exists():
+                    try:
+                        tmp_voice_path.unlink()
                     except Exception:
                         pass
-                tmp_voice_path.replace(cached_voice_path)
-                print(f"[speech.cpp engine] Compiled and cached voice profile in {time.time() - t0:.2f}s -> {cached_voice_path.name}", flush=True)
-                return str(cached_voice_path.resolve())
-            else:
-                print(f"[speech.cpp engine] Warning: 'speech voice' failed (code {res.returncode}): {res.stderr.strip()}. Falling back to direct WAV reference.", flush=True)
-                return valid_refs[0]
-        except Exception as err:
-            print(f"[speech.cpp engine] Warning: Voice compilation error: {err}. Falling back to direct WAV reference.", flush=True)
-            return valid_refs[0]
 
     def synthesize_via_cli(
         self,
@@ -556,10 +583,23 @@ class SpeechCppEngine:
         # Resolve reference audio conditioning
         t_prep_start = time.time()
         ref_list: list[str] = []
-        if isinstance(voice_wav, list):
+
+        # Check if voice_wav is a registered voice name like "spk_0"
+        if isinstance(voice_wav, str) and voice_wav in self._registered_voices:
+            resolved_path = self._registered_voices[voice_wav]
+            if resolved_path and os.path.exists(resolved_path):
+                ref_list = [resolved_path]
+            else:
+                raise SpeechCppError(f"登録ボイス '{voice_wav}' の音声ファイルが見つかりません: {resolved_path}")
+        elif isinstance(voice_wav, list):
             ref_list = [v for v in voice_wav if v and os.path.exists(v)]
-        elif isinstance(voice_wav, str) and voice_wav.strip() and os.path.exists(voice_wav.strip()):
-            ref_list = [voice_wav.strip()]
+            if voice_wav and not ref_list:
+                raise SpeechCppError(f"指定された参照音声ファイルが存在しません: {voice_wav}")
+        elif isinstance(voice_wav, str) and voice_wav.strip() and voice_wav != "none":
+            if os.path.exists(voice_wav.strip()):
+                ref_list = [voice_wav.strip()]
+            else:
+                raise SpeechCppError(f"指定された参照音声ファイルが存在しません: '{voice_wav}'")
 
         if ref_list:
             voice_file = self.get_or_create_voice_file(ref_list)
@@ -629,6 +669,7 @@ class SpeechCppEngine:
         speed: Optional[float] = None,
         cfg_scale_speaker: Optional[float] = None,
         seed: Optional[int] = None,
+        steps: Optional[int] = None,
         output_format: str = "wav",
         use_server: bool = True,
         timeout_sec: float = 60.0,
@@ -675,6 +716,7 @@ class SpeechCppEngine:
                     duration_scale=duration_scale,
                     speed=speed,
                     seed=seed,
+                    steps=steps,
                     output_format=output_format,
                     timeout_sec=timeout_sec,
                 )
@@ -684,10 +726,13 @@ class SpeechCppEngine:
                 return audio_bytes, elapsed + prep_sec
             except Exception as srv_err:
                 print(f"[SpeechCppEngine] Resident server synthesis failed ({srv_err}), falling back to CLI...", file=sys.stderr, flush=True)
-                # Fall back to CLI if server fails
+                # Resolve voice_wav to real file path if it was a registered voice name
+                cli_voice = voice_wav
+                if isinstance(cli_voice, str) and cli_voice in self._registered_voices:
+                    cli_voice = self._registered_voices[cli_voice]
                 return self.synthesize_via_cli(
                     text=text,
-                    voice_wav=voice_wav,
+                    voice_wav=cli_voice,
                     instructions=instructions,
                     prompt=prompt,
                     duration_scale=duration_scale,
@@ -698,9 +743,12 @@ class SpeechCppEngine:
                 )
         else:
             # Voice is not yet registered on resident server; synthesize via CLI
+            cli_voice = voice_wav
+            if isinstance(cli_voice, str) and cli_voice in self._registered_voices:
+                cli_voice = self._registered_voices[cli_voice]
             return self.synthesize_via_cli(
                 text=text,
-                voice_wav=voice_wav,
+                voice_wav=cli_voice,
                 instructions=instructions,
                 prompt=prompt,
                 duration_scale=duration_scale,
@@ -720,7 +768,7 @@ def get_speech_cpp_engine(
     binary_path: str = "speech",
     model_path: str = "irodori-tts-mf",
     device: str = "vulkan",
-    port: int = 8080,
+    port: int = 50022,
 ) -> SpeechCppEngine:
     """Get or initialize global SpeechCppEngine instance."""
     global _GLOBAL_SPEECH_ENGINE
@@ -730,9 +778,11 @@ def get_speech_cpp_engine(
             or _GLOBAL_SPEECH_ENGINE.binary_path != binary_path
             or _GLOBAL_SPEECH_ENGINE.model_path != model_path
             or _GLOBAL_SPEECH_ENGINE.device != device
-            or _GLOBAL_SPEECH_ENGINE.port != port
+            or _GLOBAL_SPEECH_ENGINE.requested_port != port
         ):
+            preserved_voices: Dict[str, str] = {}
             if _GLOBAL_SPEECH_ENGINE is not None:
+                preserved_voices = dict(_GLOBAL_SPEECH_ENGINE._registered_voices)
                 _GLOBAL_SPEECH_ENGINE.stop_server()
             _GLOBAL_SPEECH_ENGINE = SpeechCppEngine(
                 binary_path=binary_path,
@@ -740,4 +790,6 @@ def get_speech_cpp_engine(
                 device=device,
                 port=port,
             )
+            if preserved_voices:
+                _GLOBAL_SPEECH_ENGINE._registered_voices = preserved_voices
         return _GLOBAL_SPEECH_ENGINE

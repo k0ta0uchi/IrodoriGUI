@@ -461,13 +461,21 @@ def preload_model_in_background(
     t = threading.Thread(target=_loader, daemon=True)
     t.start()
 
+_VOICE_SYNC_GENERATION: int = 0
+_VOICE_SYNC_LOCK = threading.Lock()
+
 def sync_speech_cpp_voices_async(characters: list[dict[str, Any]]) -> None:
     """
     Background worker that pre-compiles .voice.gguf files for characters
     and registers them with SpeechCppEngine resident server to enable zero-latency synthesis.
-    Runs asynchronously in a background thread to avoid blocking UI sync.
+    Uses generation counter to discard stale results when characters are modified rapidly.
     """
-    def _worker():
+    global _VOICE_SYNC_GENERATION
+    with _VOICE_SYNC_LOCK:
+        _VOICE_SYNC_GENERATION += 1
+        current_gen = _VOICE_SYNC_GENERATION
+
+    def _worker(gen_id: int, char_list: list[dict[str, Any]]):
         try:
             if get_speech_cpp_engine is None:
                 return
@@ -479,7 +487,12 @@ def sync_speech_cpp_voices_async(characters: list[dict[str, Any]]) -> None:
             )
 
             voice_map: dict[str, str] = {}
-            for c in characters:
+            for c in char_list:
+                # Early abort if a newer generation was triggered
+                if gen_id != _VOICE_SYNC_GENERATION:
+                    print(f"[IrodoriBridge] Aborting stale voice sync generation {gen_id} in favor of {_VOICE_SYNC_GENERATION}", flush=True)
+                    return
+
                 spk_id = c.get("speaker_id")
                 if spk_id is None:
                     continue
@@ -503,13 +516,14 @@ def sync_speech_cpp_voices_async(characters: list[dict[str, Any]]) -> None:
                 except Exception as ex:
                     print(f"[IrodoriBridge] Failed to compile voice for character {c.get('name')}: {ex}", file=sys.stderr, flush=True)
 
-            if voice_map:
-                print(f"[IrodoriBridge] Registering {len(voice_map)} voice profile(s) with speech.cpp resident server: {list(voice_map.keys())}", flush=True)
+            # Final check: only apply registration if this worker is still the latest generation
+            if gen_id == _VOICE_SYNC_GENERATION and voice_map:
+                print(f"[IrodoriBridge] Registering {len(voice_map)} voice profile(s) (gen {gen_id}) with speech.cpp resident server: {list(voice_map.keys())}", flush=True)
                 engine.register_voices(voice_map, debounce_sec=1.5)
         except Exception as e:
             print(f"[IrodoriBridge] sync_speech_cpp_voices_async error: {e}", file=sys.stderr, flush=True)
 
-    threading.Thread(target=_worker, daemon=True, name="SpeechCppVoiceSyncWorker").start()
+    threading.Thread(target=_worker, args=(current_gen, list(characters)), daemon=True, name=f"SpeechCppVoiceSyncWorker-{current_gen}").start()
 
 def build_safe_sampling_request(**kwargs) -> Any:
     """Build a SamplingRequest instance containing only the fields supported by the imported irodori_tts."""
@@ -1397,7 +1411,6 @@ class IrodoriBridgeHandler(BaseHTTPRequestHandler):
             )
 
             speed_scale = float(query_json.get("speedScale", 1.0)) if query_json else 1.0
-            duration_scale = 1.0 / max(0.2, speed_scale)
 
             # Prefer registered voice name if available in resident server
             spk_name = f"spk_{speaker_id}"
@@ -1411,7 +1424,6 @@ class IrodoriBridgeHandler(BaseHTTPRequestHandler):
                 text=text,
                 voice_wav=voice_input,
                 instructions=caption,
-                duration_scale=duration_scale,
                 speed=speed_scale,
                 output_format="wav",
                 use_server=True,
@@ -1648,14 +1660,14 @@ class IrodoriBridgeHandler(BaseHTTPRequestHandler):
             elif speaker_embed and str(speaker_embed).strip():
                 target_refs.append(str(speaker_embed).strip())
 
-            # Fallback to CHARACTERS_CACHE if no direct reference audio was provided
-            if not target_refs:
-                char_id = params.get("character_id") or clean_params.get("character_id")
-                spk_id = params.get("speaker_id") if params.get("speaker_id") is not None else clean_params.get("speaker_id")
-                if spk_id is None and "speaker" in params:
-                    spk_id = params.get("speaker")
+            # Resolve character if character_id or speaker_id is provided
+            target_char = None
+            char_id = params.get("character_id") or clean_params.get("character_id")
+            spk_id = params.get("speaker_id") if params.get("speaker_id") is not None else clean_params.get("speaker_id")
+            if spk_id is None and "speaker" in params:
+                spk_id = params.get("speaker")
 
-                target_char = None
+            if char_id or spk_id is not None:
                 for c in CHARACTERS_CACHE:
                     if char_id and str(c.get("id")) == str(char_id):
                         target_char = c
@@ -1663,6 +1675,11 @@ class IrodoriBridgeHandler(BaseHTTPRequestHandler):
                     if spk_id is not None and str(c.get("speaker_id")) == str(spk_id):
                         target_char = c
                         break
+
+            # Fallback to CHARACTERS_CACHE if no direct reference audio was provided
+            if not target_refs:
+                if target_char is None and CHARACTERS_CACHE:
+                    target_char = CHARACTERS_CACHE[0]
 
                 if target_char:
                     char_refs = target_char.get("ref_wavs") or []
@@ -1682,11 +1699,18 @@ class IrodoriBridgeHandler(BaseHTTPRequestHandler):
             if get_speech_cpp_engine is None:
                 raise RuntimeError("speech_cpp_engine モジュールが利用できません。")
 
+            port = int(GLOBAL_SETTINGS.get("speech_cpp_port", 50022))
+            if params.get("speech_cpp_port"):
+                try:
+                    port = int(params["speech_cpp_port"])
+                except Exception:
+                    pass
+
             engine = get_speech_cpp_engine(
                 binary_path=params.get("speech_cpp_binary") or GLOBAL_SETTINGS.get("speech_cpp_binary", "speech"),
                 model_path=params.get("speech_cpp_model") or GLOBAL_SETTINGS.get("speech_cpp_model", "irodori-tts-mf"),
                 device=params.get("speech_cpp_device") or GLOBAL_SETTINGS.get("speech_cpp_device", "vulkan"),
-                port=int(params.get("speech_cpp_port") or GLOBAL_SETTINGS.get("speech_cpp_port", 50022)),
+                port=port,
             )
 
             prompt = clean_params.get("prompt")
