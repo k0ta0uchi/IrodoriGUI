@@ -6,6 +6,7 @@ Ensures capability matrix, parameter sanitization, error reporting, and engine l
 
 import os
 import sys
+import threading
 import unittest
 from pathlib import Path
 
@@ -173,11 +174,247 @@ class TestSpeechCppEngine(unittest.TestCase):
         )
         self.assertFalse(engine.is_running())
         self.assertFalse(engine.check_health())
-        # Safe stop on non-running process
         engine.stop_server()
         self.assertFalse(engine.is_running())
+
+    def test_cli_fallback_resolves_registered_voice_and_detects_unknown(self):
+        """Review item 2: ensure fallback to CLI resolves voice name to gguf and refuses silent fallback."""
+        from unittest.mock import patch, MagicMock
+
+        engine = SpeechCppEngine(port=8089)
+        test_gguf = str(Path(__file__).resolve())
+        engine._registered_voices = {"spk_3": test_gguf}
+
+        # 1. When server fails, CLI fallback must include --add-voice with resolved path
+        engine.synthesize_via_server = MagicMock(side_effect=RuntimeError("Server crashed"))
+
+        def mock_subprocess_run(cmd, *args, **kwargs):
+            if "-o" in cmd:
+                out_idx = cmd.index("-o") + 1
+                Path(cmd[out_idx]).write_bytes(b"RIFF\x00\x00\x00\x00WAVEfmt dummy")
+            mock_proc = MagicMock()
+            mock_proc.returncode = 0
+            mock_proc.stdout = "OK"
+            mock_proc.stderr = ""
+            return mock_proc
+
+        with patch.object(engine, "resolve_binary", return_value="speech.exe"), \
+             patch.object(engine, "get_or_create_voice_file", return_value=test_gguf), \
+             patch("subprocess.run", side_effect=mock_subprocess_run) as mock_run:
+
+            wav_bytes, elapsed = engine.synthesize(text="テスト", voice_wav="spk_3", use_server=True)
+            self.assertTrue(wav_bytes.startswith(b"RIFF"))
+            cmd_args = mock_run.call_args[0][0]
+            self.assertIn("--add-voice", cmd_args)
+            idx = cmd_args.index("--add-voice")
+            self.assertIn(test_gguf, cmd_args[idx + 1])
+
+        # 2. When voice is unknown and file does not exist, it must raise SpeechCppError (no silent fallback)
+        with self.assertRaises(SpeechCppError) as ctx:
+            engine.synthesize(text="テスト", voice_wav="non_existent_spk_xyz", use_server=False)
+        self.assertIn("non_existent_spk_xyz", str(ctx.exception))
+
+    def test_handle_speech_cpp_generate_unbound_local_regression(self):
+        """Review item 1: ensure UI generate with ref_wavs does not trigger UnboundLocalError for target_char."""
+        from unittest.mock import patch, MagicMock
+        from irodori_bridge_server import IrodoriBridgeHandler, CHARACTERS_CACHE
+
+        mock_handler = MagicMock()
+        sent_response = {}
+        def mock_send_json(status, data):
+            sent_response["status"] = status
+            sent_response["data"] = data
+        mock_handler._send_json = mock_send_json
+
+        mock_engine = MagicMock()
+        mock_engine.synthesize.return_value = (b"RIFFdummydata", 0.12)
+        mock_engine.last_run_stats = {"route": "server", "voice_prep_sec": 0.01, "backend_exec_sec": 0.11, "total_sec": 0.12}
+
+        # Setup character in cache
+        orig_cache = list(CHARACTERS_CACHE)
+        CHARACTERS_CACHE.clear()
+        CHARACTERS_CACHE.append({
+            "id": "char_test_1",
+            "speaker_id": 5,
+            "name": "テストキャラ",
+            "prompt": "元気な声",
+            "ref_wavs": [str(Path(__file__).resolve())],
+        })
+
+        try:
+            # UI sends ref_wavs directly AND character_id
+            params = {
+                "text": "UIからのテスト生成です",
+                "ref_wavs": [str(Path(__file__).resolve())],
+                "character_id": "char_test_1",
+                "caption": "",
+                "steps": 20,
+            }
+
+            with patch("irodori_bridge_server.get_speech_cpp_engine", return_value=mock_engine):
+                IrodoriBridgeHandler.handle_speech_cpp_generate(mock_handler, params)
+
+            self.assertEqual(sent_response.get("status"), 200)
+            self.assertEqual(sent_response["data"].get("status"), "success")
+            mock_engine.synthesize.assert_called_once()
+        finally:
+            CHARACTERS_CACHE.clear()
+            CHARACTERS_CACHE.extend(orig_cache)
+
+    def test_handle_speech_cpp_generate_no_ref_does_not_substitute_first_character(self):
+        """No character selected + no reference must not fall back to the first cached character."""
+        from unittest.mock import patch, MagicMock
+        from irodori_bridge_server import IrodoriBridgeHandler, CHARACTERS_CACHE
+
+        mock_handler = MagicMock()
+        sent_response = {}
+        def mock_send_json(status, data):
+            sent_response["status"] = status
+        mock_handler._send_json = mock_send_json
+
+        mock_engine = MagicMock()
+        mock_engine.synthesize.return_value = (b"RIFFdummydata", 0.1)
+        mock_engine.last_run_stats = {}
+        mock_engine._registered_voices = {}
+
+        orig_cache = list(CHARACTERS_CACHE)
+        CHARACTERS_CACHE.clear()
+        CHARACTERS_CACHE.append({
+            "id": "char_first",
+            "speaker_id": 0,
+            "name": "先頭キャラ",
+            "caption": "first-caption",
+            "ref_wavs": [str(Path(__file__).resolve())],
+        })
+
+        try:
+            # UI payload when no character is selected and no reference audio is set
+            params = {"text": "参照なしで生成", "no_ref": True}
+            with patch("irodori_bridge_server.get_speech_cpp_engine", return_value=mock_engine), \
+                 patch("irodori_bridge_server.OUTPUT_DIR", Path(self._tmp_dir())):
+                IrodoriBridgeHandler.handle_speech_cpp_generate(mock_handler, params)
+
+            self.assertEqual(sent_response.get("status"), 200)
+            kwargs = mock_engine.synthesize.call_args.kwargs
+            self.assertIsNone(kwargs.get("voice_wav"))
+            self.assertIsNone(kwargs.get("instructions"))
+        finally:
+            CHARACTERS_CACHE.clear()
+            CHARACTERS_CACHE.extend(orig_cache)
+
+    def test_get_engine_drops_voices_when_model_changes(self):
+        """Voice gguf files are model-specific and must not be carried over to another model."""
+        import speech_cpp_engine as sce
+
+        orig_engine = sce._GLOBAL_SPEECH_ENGINE
+        try:
+            sce._GLOBAL_SPEECH_ENGINE = None
+            engine_a = sce.get_speech_cpp_engine(binary_path="speech", model_path="model-a", device="cpu", port=8089)
+            engine_a._registered_voices = {"spk_0": str(Path(__file__).resolve())}
+
+            # Same model, different port: voices are carried over
+            engine_a2 = sce.get_speech_cpp_engine(binary_path="speech", model_path="model-a", device="cpu", port=8090)
+            self.assertIsNot(engine_a2, engine_a)
+            self.assertIn("spk_0", engine_a2._registered_voices)
+
+            # Different model: voices are dropped
+            engine_b = sce.get_speech_cpp_engine(binary_path="speech", model_path="model-b", device="cpu", port=8090)
+            self.assertEqual(engine_b._registered_voices, {})
+        finally:
+            sce._GLOBAL_SPEECH_ENGINE = orig_engine
+
+    def test_voice_sync_unregisters_when_no_character_has_voice(self):
+        """When no character has reference audio, an empty voice map must still be registered."""
+        from unittest.mock import patch, MagicMock
+        import irodori_bridge_server as bridge
+
+        mock_engine = MagicMock()
+        with patch.object(bridge, "get_speech_cpp_engine", return_value=mock_engine), \
+             patch.dict(bridge.GLOBAL_SETTINGS, {"inference_backend": "speech_cpp"}):
+            bridge.sync_speech_cpp_voices_async([{"id": "c1", "speaker_id": 1, "name": "参照なし", "ref_wavs": []}])
+            self._join_voice_sync_workers()
+
+        mock_engine.register_voices.assert_called_once()
+        self.assertEqual(mock_engine.register_voices.call_args[0][0], {})
+
+    def test_voice_sync_skipped_when_pytorch_backend_active(self):
+        """While PyTorch is the active backend, voices must not be compiled and speech serve must not be touched."""
+        from unittest.mock import patch, MagicMock
+        import irodori_bridge_server as bridge
+
+        mock_engine = MagicMock()
+        mock_engine.get_or_create_voice_file.return_value = str(Path(__file__).resolve())
+        with patch.object(bridge, "get_speech_cpp_engine", return_value=mock_engine), \
+             patch.dict(bridge.GLOBAL_SETTINGS, {"inference_backend": "pytorch"}):
+            bridge.sync_speech_cpp_voices_async([
+                {"id": "c1", "speaker_id": 1, "name": "参照あり", "ref_wavs": [str(Path(__file__).resolve())]}
+            ])
+            self._join_voice_sync_workers()
+
+        mock_engine.get_or_create_voice_file.assert_not_called()
+        mock_engine.register_voices.assert_not_called()
+
+    def test_register_voices_does_not_start_stopped_server(self):
+        """Registering voices must not launch speech serve when it is not already running."""
+        from unittest.mock import patch
+
+        engine = SpeechCppEngine(port=8089)
+        with patch.object(engine, "start_server") as mock_start, \
+             patch.object(engine, "stop_server") as mock_stop:
+            engine.register_voices({"spk_0": __file__}, debounce_sec=0.01)
+            engine._restart_timer.join(timeout=5.0)
+
+        mock_start.assert_not_called()
+        mock_stop.assert_not_called()
+        self.assertIn("spk_0", engine._registered_voices)
+
+    def _join_voice_sync_workers(self) -> None:
+        for t in list(threading.enumerate()):
+            if t.name.startswith("SpeechCppVoiceSyncWorker"):
+                t.join(timeout=5.0)
+
+    def _tmp_dir(self) -> str:
+        import tempfile
+        d = tempfile.mkdtemp(prefix="irodori_test_")
+        self.addCleanup(lambda: __import__("shutil").rmtree(d, ignore_errors=True))
+        return d
+
+    def test_engine_register_voices_state(self):
+        engine = SpeechCppEngine(port=8089)
+        # Dummy voice paths
+        dummy_voices = {"spk_0": __file__}
+        engine.register_voices(dummy_voices, debounce_sec=60.0)
+        self.assertIn("spk_0", engine._registered_voices)
+        if engine._restart_timer:
+            engine._restart_timer.cancel()
+
+    def test_engine_synthesize_server_routing_when_voice_registered(self):
+        engine = SpeechCppEngine(port=8089)
+        engine._registered_voices = {"spk_0": str(Path(__file__).resolve())}
+        
+        # Mock synthesize_via_server
+        mock_called = {}
+        def _mock_synth_server(text, voice="none", **kwargs):
+            mock_called["voice"] = voice
+            mock_called["text"] = text
+            engine.last_run_stats = {"route": "server", "voice_prep_sec": 0.0, "backend_exec_sec": 0.05, "total_sec": 0.05}
+            return b"RIFFmock", 0.05
+
+        engine.synthesize_via_server = _mock_synth_server
+        wav_bytes, elapsed = engine.synthesize(text="テスト", voice_wav="spk_0", use_server=True)
+        self.assertEqual(wav_bytes, b"RIFFmock")
+        self.assertEqual(mock_called.get("voice"), "spk_0")
+        self.assertEqual(engine.last_run_stats.get("route"), "server")
+
+    def test_speaker_info_url_encoding(self):
+        import urllib.parse
+        sample_path = r"C:\Path\With Spaces\audio sample.wav"
+        quoted = urllib.parse.quote(str(sample_path), safe="")
+        self.assertIn("%20", quoted)
+        self.assertIn("%5C", quoted)
 
 
 if __name__ == "__main__":
     unittest.main()
+
 

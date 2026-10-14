@@ -51,17 +51,20 @@ mcp_server.py ─ IRODORI_BRIDGE_URL(:50021) ───────────> 
 | F10 | frontend に `http://127.0.0.1:50021` のハードコードが約25箇所（`/api/file`, `merge_wavs`, `trim_wav`, `normalize_wav`, `save_text_file`, `batch_export_audio`, `purge_vram`, `speech_cpp/download_update` 等） | `src/App.tsx`, `src/views/*.tsx` |
 | F11 | `/speaker_info` の `resource_format=url` 分岐で Python コードから JS の `encodeURIComponent` を呼んでおり NameError → `except: pass` で握り潰され `voice_samples` が常に空 | `irodori_bridge_server.py` `do_GET` `/speaker_info` 分岐（約836行） |
 | F12 | Cargo 依存に `tokio (full)`, `reqwest`, `serde_json`, `rusqlite` が既にある。Axum は未導入 | `src-tauri/Cargo.toml` |
+| F16 | **[V1 検証済]** `speech serve --add-voice test_spk=...` で登録したボイス名は `/v1/models` の options.voice.choices に反映され、`/v1/audio/speech` の JSON `"voice": "test_spk"` で 0.64秒（RTF 0.12）で即座に合成可能 | `python_backend/verify_v1_v3.py` 実機実行ログ（2026-10-14） |
+| F17 | **[V3 検証済]** `/v1/audio/speech` は snake_case のオプション群（`seed`, `speed`, `duration_scale`, `instructions`, `steps` 等）を直接受け付ける（`duration-scale` 等の kebab-case は 400 エラー）。`model` は `"Irodori-TTS-v4.1-Small-MF"` または省略可能 | 同上 |
+| F18 | **[V4 検証済]** `speech info irodori-tts-mf` の出力より、本モデルが受け付けるオプションは `voice, language, seed, speed, seconds, duration_scale, steps, instructions, keep_tail, tail_window_size, tail_std_threshold, tail_mean_threshold` のみ。CFG関連（cfg_scale_text, cfg_scale_speaker等）はモデル定義で非対応 | `speech info irodori-tts-mf` 出力（2026-10-14） |
 
 ### 1.2 要検証事項（推測。事実として扱わないこと）
 
-| # | 内容 | 検証方法 |
-|---|---|---|
-| V1 | `serve --add-voice spk_3=voice_xxx.gguf` で登録したボイス名を `/v1/audio/speech` の JSON `"voice": "spk_3"` に渡して合成できるか | 実際に serve を起動して curl で POST |
-| V2 | 実行中にボイスを追加 / 差し替えできる API があるか（ヘルプ文言 "before the first request" からは**不可＝変更時は再起動が必要**と読める） | `speech serve --help` の全文確認、`/v1/models` の応答確認、ソース確認 |
-| V3 | `/v1/audio/speech` の JSON で `cfg_scale_speaker`, `seed`, `duration_scale`, `speed` 等のリクエストオプションをどのキー名で受け付けるか | `speech info <model>`、実リクエスト |
-| V4 | `docs/inference_backends.md` の機能対応表で「×」になっている CFG 詳細・sway・truncation 等が実は speech.cpp で使えるか（F4 によれば一部使える可能性が高い） | `speech info irodori-tts-mf` |
-| V5 | speech.cpp の C API の有無・安定性・ヘッダーの所在 | リポジトリ (nyosegawa/speech.cpp) 確認。※本計画では FFI は採用しない |
-| V6 | **遅延の数値はすべて見積もり（未計測）**。localhost HTTP ホップ ≒ 数 ms、CLI 単発起動＋モデルロード ≒ 数百 ms〜数秒、という見立て | ステップ0で計測 |
+| # | 内容 | 検証方法 | ステータス |
+|---|---|---|---|
+| V1 | `serve --add-voice spk_3=voice_xxx.gguf` で登録したボイス名を `/v1/audio/speech` の JSON `"voice": "spk_3"` に渡して合成できるか | 実際に serve を起動して curl で POST | **検証済み（F16: 成功）** |
+| V2 | 実行中にボイスを追加 / 差し替えできる API があるか（ヘルプ文言 "before the first request" からは**不可＝変更時は再起動が必要**と読める） | `speech serve --help` の全文確認、`/v1/models` の応答確認、ソース確認 | 要再起動で確定 |
+| V3 | `/v1/audio/speech` の JSON で `cfg_scale_speaker`, `seed`, `duration_scale`, `speed` 等のリクエストオプションをどのキー名で受け付けるか | `speech info <model>`、実リクエスト | **検証済み（F17: 完全な snake_case）** |
+| V4 | `docs/inference_backends.md` の機能対応表で「×」になっている CFG 詳細・sway・truncation 等が実は speech.cpp で使えるか（F4 によれば一部使える可能性が高い） | `speech info irodori-tts-mf` | **検証済み（F18: 当該モデルは非対応）** |
+| V5 | speech.cpp の C API の有無・安定性・ヘッダーの所在 | リポジトリ (nyosegawa/speech.cpp) 確認。※本計画では FFI は採用しない | 設計上 FFI 不採用 |
+| V6 | **遅延の数値はすべて見積もり（未計測）**。localhost HTTP ホップ ≒ 数 ms、CLI 単発起動＋モデルロード ≒ 数百 ms〜数秒、という見立て | ステップ0で計測 | **検証済み（serve経由 0.64s vs CLI 2.25s+初期4.88s）** |
 
 ---
 
@@ -215,14 +218,15 @@ UI (React) ──invoke()/convertFileSrc──> Tauri/Rust
 
 ## 6. 未決事項（実装者またはユーザーが決定し、本ドキュメントに追記すること）
 
-| # | 内容 | 推奨 |
-|---|---|---|
-| D1 | Python 起動時のバックエンド判定方法（ステップ1-b） | 案A: `AppConfig` に `inference_backend` を永続化し Rust が起動引数を決定 |
-| D2 | serve 再起動中のリクエスト扱い（待機 or 503） | タイムアウト付き待機（例: 60 秒）、超過で 503 + 明確なメッセージ |
-| D3 | 状態の永続化先（`config.json` 拡張 or SQLite） | キャラクター数が多くなる想定なら SQLite、そうでなければ `config.json` |
-| D4 | `/api/file` を外部互換のために残すか | UI は asset protocol に移行し、HTTP 版は許可ディレクトリ制限付きで残す |
-| D5 | キャラクター 0 件 / 該当なし時の VOICEVOX 合成の挙動（現状: 参照音声なしで黙って成功、F8） | 0 件時は明確なエラー、該当なし時は先頭キャラへフォールバック（現行互換） |
-| D6 | speech.cpp 経路への無音パディング・speedScale/volumeScale 反映（F13）を導入するか | 導入する。ただし移植とは別コミットにして差分を明示 |
+| # | 内容 | 推奨 | 決定ステータス |
+|---|---|---|---|
+| D1 | Python 起動時のバックエンド判定方法（ステップ1-b） | 案A: `AppConfig` に `inference_backend` を永続化し Rust が起動引数を決定 | **【決定】案A 採用**（Rust の `AppConfig` に保存し、`set_inference_backend` コマンドで同期。speech.cpp 選択時は `--preload` を付与せず起動） |
+| D2 | serve 再起動中のリクエスト扱い（待機 or 503） | タイムアウト付き待機（例: 60 秒）、超過で 503 + 明確なメッセージ | **【決定】タイムアウト付き待機（60秒）採用**（再起動完了まで待機し、60秒超過時に 503 と分かりやすいメッセージを返却） |
+| D3 | 状態の永続化先（`config.json` 拡張 or SQLite） | キャラクター数が多くなる想定なら SQLite、そうでなければ `config.json` | ステップ3着手時に決定 |
+| D4 | `/api/file` を外部互換のために残すか | UI は asset protocol に移行し、HTTP 版は許可ディレクトリ制限付きで残す | ステップ5着手時に決定 |
+| D5 | キャラクター 0 件 / 該当なし時の VOICEVOX 合成の挙動（現状: 参照音声なしで黙って成功、F8） | 0 件時は明確なエラー、該当なし時は先頭キャラへフォールバック（現行互換） | ステップ3着手時に決定 |
+| D6 | speech.cpp 経路への無音パディング・speedScale/volumeScale 反映（F13）を導入するか | 導入する。ただし移植とは別コミットにして差分を明示 | ステップ4着手時に決定 |
+| D7 | PyTorch 選択中もボイス（`.voice.gguf`）を事前コンパイルしておくか | — | **【決定】しない**（2026-10-14 ユーザー判断）。ボイス同期は `inference_backend == "speech_cpp"` のときだけ実行し、speech.cpp への切替時・モデル変更時に開始する。`register_voices` は起動中の serve だけを再起動し、停止中なら次回起動時に登録ボイスを付与する |
 
 ---
 

@@ -37,11 +37,33 @@ pub async fn set_irodori_root(
     state: State<'_, PythonServerState>,
     path: String,
 ) -> Result<bool, String> {
+    let current_backend = {
+        let cfg = state.config.lock().map_err(|e| e.to_string())?;
+        cfg.inference_backend.clone()
+    };
     let new_cfg = crate::python_manager::AppConfig {
         irodori_tts_root: path,
+        inference_backend: current_backend,
     };
     state.save_config(new_cfg)?;
     let _ = state.start_server();
+    Ok(true)
+}
+
+#[tauri::command]
+pub async fn set_inference_backend(
+    state: State<'_, PythonServerState>,
+    backend: String,
+) -> Result<bool, String> {
+    let current_root = {
+        let cfg = state.config.lock().map_err(|e| e.to_string())?;
+        cfg.irodori_tts_root.clone()
+    };
+    let new_cfg = crate::python_manager::AppConfig {
+        irodori_tts_root: current_root,
+        inference_backend: backend,
+    };
+    state.save_config(new_cfg)?;
     Ok(true)
 }
 

@@ -47,6 +47,7 @@ pub fn run() {
             commands::batch_copy_files,
             commands::get_backend_logs,
             commands::check_speech_cpp_binary,
+            commands::set_inference_backend,
         ])
         .setup(|app| {
             let state = app.state::<PythonServerState>();

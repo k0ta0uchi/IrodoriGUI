@@ -69,9 +69,15 @@ pub fn get_buffered_logs() -> Vec<BackendLogEntry> {
     LOG_BUFFER.lock().clone()
 }
 
+fn default_inference_backend() -> String {
+    "pytorch".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     pub irodori_tts_root: String,
+    #[serde(default = "default_inference_backend")]
+    pub inference_backend: String,
 }
 
 impl AppConfig {
@@ -112,6 +118,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             irodori_tts_root: Self::detect_default_irodori_root(),
+            inference_backend: default_inference_backend(),
         }
     }
 }
@@ -333,17 +340,22 @@ impl PythonServerState {
             .arg("-u") // Unbuffered stdout/stderr
             .arg(&script_to_use)
             .arg("--port")
-            .arg(&port_str)
-            .arg("--preload")
-            .arg("--device")
-            .arg("auto")
-            .arg("--precision")
-            .arg("bf16")
-            .arg("--codec-device")
-            .arg("auto")
-            .arg("--codec-precision")
-            .arg("bf16")
-            .stdout(Stdio::piped())
+            .arg(&port_str);
+
+        // Preload PyTorch model only when PyTorch backend is selected (skips VRAM allocation for speech.cpp)
+        if current_config.inference_backend != "speech_cpp" {
+            cmd.arg("--preload")
+                .arg("--device")
+                .arg("auto")
+                .arg("--precision")
+                .arg("bf16")
+                .arg("--codec-device")
+                .arg("auto")
+                .arg("--codec-precision")
+                .arg("bf16");
+        }
+
+        cmd.stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .env("IRODORI_TTS_ROOT", &current_config.irodori_tts_root)
             .env("PYTHONIOENCODING", "utf-8")

@@ -198,6 +198,11 @@ class BackendBenchmarkRunner:
             elif generated_path.exists():
                 saved_dest = str(generated_path)
 
+            tb = data.get("timing_breakdown") or {}
+            route = data.get("route") or tb.get("route")
+            if not route and backend == "speech_cpp":
+                route = "cli" if ref_wav else "server"
+
             return {
                 "success": True,
                 "ttft_sec": round(ttft, 4) if ttft else None,
@@ -206,6 +211,9 @@ class BackendBenchmarkRunner:
                 "rtf": rtf,
                 "sample_rate": sr,
                 "audio_path": saved_dest,
+                "route": route,
+                "timing_breakdown": tb,
+                "stage_timings": data.get("stage_timings"),
                 "ram_before_gb": mem_before["ram_used_gb"],
                 "ram_after_gb": mem_after["ram_used_gb"],
                 "vram_before_gb": mem_before["vram_used_gb"],
@@ -318,7 +326,12 @@ class BackendBenchmarkRunner:
                 backend_records.append(m_res)
                 if m_res["success"]:
                     rtf_str = f"RTF={m_res['rtf']:.3f}" if m_res['rtf'] is not None else ""
-                    print(f" ✓ {m_res['elapsed_sec']:.2f}s (音声: {m_res['audio_duration_sec']:.2f}s, {rtf_str})")
+                    route_info = f" [{m_res['route'].upper()}]" if m_res.get("route") else ""
+                    tb = m_res.get("timing_breakdown") or {}
+                    breakdown_str = ""
+                    if tb.get("backend_exec_sec") is not None:
+                        breakdown_str = f" (推論: {tb['backend_exec_sec']:.2f}s, 前処理: {tb.get('voice_prep_sec', 0.0):.2f}s, Py: {tb.get('python_overhead_sec', 0.0):.3f}s)"
+                    print(f" ✓ {m_res['elapsed_sec']:.2f}s{route_info}{breakdown_str} (音声: {m_res['audio_duration_sec']:.2f}s, {rtf_str})")
                 else:
                     print(f" ✗ エラー: {m_res['error']}")
 
@@ -390,7 +403,11 @@ class BackendBenchmarkRunner:
             "backend",
             "run_index",
             "success",
+            "route",
             "elapsed_sec",
+            "backend_exec_sec",
+            "voice_prep_sec",
+            "python_overhead_sec",
             "audio_duration_sec",
             "rtf",
             "ttft_sec",
@@ -409,13 +426,18 @@ class BackendBenchmarkRunner:
 
             for b_name, b_data in results.get("results_by_backend", {}).items():
                 for run in b_data.get("runs", []):
+                    tb = run.get("timing_breakdown") or {}
                     writer.writerow([
                         b_id,
                         ts,
                         b_name,
                         run.get("run_index", 1),
                         run.get("success", False),
+                        run.get("route") or "",
                         run.get("elapsed_sec"),
+                        tb.get("backend_exec_sec"),
+                        tb.get("voice_prep_sec"),
+                        tb.get("python_overhead_sec"),
                         run.get("audio_duration_sec"),
                         run.get("rtf"),
                         run.get("ttft_sec"),
@@ -528,12 +550,19 @@ def generate_html_report(results: Dict[str, Any], html_path: Path) -> Path:
             vram_fmt = f"{r.get('vram_after_gb')} GB" if r.get("vram_after_gb") is not None else "-"
             err_msg = r.get("error") or ""
 
+            route_badge = f'<span class="badge" style="background: rgba(0,245,212,0.15); color: #00f5d4;">{r.get("route", "").upper()}</span>' if r.get("route") else '-'
+            tb = r.get("timing_breakdown") or {}
+            breakdown_note = ""
+            if tb.get("backend_exec_sec") is not None:
+                breakdown_note = f'<br><span style="font-size:10.5px; color:#8b949e;">推論:{tb["backend_exec_sec"]:.2f}s 準備:{tb.get("voice_prep_sec", 0.0):.2f}s Py:{tb.get("python_overhead_sec", 0.0):.3f}s</span>'
+
             table_rows_html += f"""
             <tr>
               <td><strong>{b_name}</strong></td>
               <td>Run #{r.get('run_index', 1)}</td>
               <td>{status_badge}</td>
-              <td class="num">{elapsed_fmt}</td>
+              <td>{route_badge}</td>
+              <td class="num">{elapsed_fmt}{breakdown_note}</td>
               <td class="num">{dur_fmt}</td>
               <td class="num highlight">{rtf_fmt}</td>
               <td class="num">{ttft_fmt}</td>
@@ -805,7 +834,8 @@ def generate_html_report(results: Dict[str, Any], html_path: Path) -> Path:
               <th>バックエンド</th>
               <th>試行</th>
               <th>状態</th>
-              <th>所要時間</th>
+              <th>経路</th>
+              <th>所要時間 (内訳)</th>
               <th>音声長</th>
               <th>RTF</th>
               <th>TTFT</th>
