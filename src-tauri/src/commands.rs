@@ -67,30 +67,21 @@ pub async fn set_inference_backend(
     Ok(true)
 }
 
+/// Engine status for the UI. The engine is the Rust server on the public port (always up while the
+/// app runs); `server_info` is its `/api/status`, which includes the Python worker's details when
+/// the worker runs.
 #[tauri::command]
 pub async fn check_python_status(
     state: State<'_, PythonServerState>,
 ) -> Result<StatusResponse, String> {
-    let port = state.port;
-    let client = reqwest::Client::new();
-    let url = format!("http://127.0.0.1:{}/api/status", port);
-
-    match client.get(&url).timeout(std::time::Duration::from_secs(2)).send().await {
-        Ok(res) => {
-            if let Ok(info) = res.json::<Value>().await {
-                Ok(StatusResponse {
-                    is_running: true,
-                    port: state.public_port,
-                    server_info: Some(info),
-                })
-            } else {
-                Ok(StatusResponse {
-                    is_running: true,
-                    port: state.public_port,
-                    server_info: None,
-                })
-            }
-        }
+    let url = format!("http://127.0.0.1:{}/api/status", state.public_port);
+    let client = reqwest::Client::builder().no_proxy().build().unwrap_or_default();
+    match client.get(&url).timeout(std::time::Duration::from_secs(3)).send().await {
+        Ok(res) => Ok(StatusResponse {
+            is_running: true,
+            port: state.public_port,
+            server_info: res.json::<Value>().await.ok(),
+        }),
         Err(_) => Ok(StatusResponse {
             is_running: false,
             port: state.public_port,
@@ -244,24 +235,8 @@ fn get_windows_vram() -> Option<(f64, f64, f64, f64, String)> {
     }
 }
 
-#[tauri::command]
-pub async fn fetch_system_stats(
-    state: State<'_, PythonServerState>,
-) -> Result<Value, String> {
-    let port = state.port;
-    let client = reqwest::Client::new();
-    let url = format!("http://127.0.0.1:{}/api/system_stats", port);
-
-    // 1. Try fetching full RAM + VRAM from Python first if available
-    if let Ok(res) = client.get(&url).timeout(std::time::Duration::from_millis(800)).send().await {
-        if let Ok(data) = res.json::<Value>().await {
-            if data.get("ram").is_some() {
-                return Ok(data);
-            }
-        }
-    }
-
-    // 2. Fallback: Instant Windows native RAM + NVIDIA VRAM
+/// RAM and VRAM measured natively, independent of the inference backend (also `/api/system_stats`).
+pub fn native_system_stats() -> Result<Value, String> {
     #[cfg(target_os = "windows")]
     {
         let (ram_total, ram_used, ram_free, ram_percent) = get_windows_ram().unwrap_or((0.0, 0.0, 0.0, 0.0));
@@ -271,7 +246,7 @@ pub async fn fetch_system_stats(
             (false, 0.0, 0.0, 0.0, 0.0, "N/A".to_string())
         };
 
-        return Ok(serde_json::json!({
+        Ok(serde_json::json!({
             "ram": {
                 "total_gb": ram_total,
                 "used_gb": ram_used,
@@ -286,11 +261,18 @@ pub async fn fetch_system_stats(
                 "free_gb": vram_free,
                 "percent": vram_percent,
             }
-        }));
+        }))
     }
 
     #[cfg(not(target_os = "windows"))]
     Err("Failed to fetch system stats".to_string())
+}
+
+#[tauri::command]
+pub async fn fetch_system_stats() -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(native_system_stats)
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

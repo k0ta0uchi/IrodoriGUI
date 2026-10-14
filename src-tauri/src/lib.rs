@@ -5,7 +5,9 @@ mod local_api;
 mod process_guard;
 mod server;
 mod speech_cpp;
+mod speech_cpp_updater;
 mod state_store;
+mod support_api;
 mod voicevox;
 mod wav_tools;
 
