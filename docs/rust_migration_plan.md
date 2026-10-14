@@ -225,7 +225,7 @@ UI (React) ──invoke()/convertFileSrc──> Tauri/Rust
 | D3 | 状態の永続化先（`config.json` 拡張 or SQLite） | キャラクター数が多くなる想定なら SQLite、そうでなければ `config.json` | ステップ3着手時に決定 |
 | D4 | `/api/file` を外部互換のために残すか | UI は asset protocol に移行し、HTTP 版は許可ディレクトリ制限付きで残す | ステップ5着手時に決定 |
 | D5 | キャラクター 0 件 / 該当なし時の VOICEVOX 合成の挙動（現状: 参照音声なしで黙って成功、F8） | 0 件時は明確なエラー、該当なし時は先頭キャラへフォールバック（現行互換） | ステップ3着手時に決定 |
-| D6 | speech.cpp 経路への無音パディング・speedScale/volumeScale 反映（F13）を導入するか | 導入する。ただし移植とは別コミットにして差分を明示 | **【決定】導入する**（2026-10-14 ユーザー判断）。`/api/generate` は `pad_start_ms`/`pad_end_ms` をリクエスト → 設定 → 既定値 50/150 の順で適用、VOICEVOX `/synthesis` は設定の値と `volumeScale`（乗算後クリップ）を適用し、`speedScale` は `duration_scale = 1 / max(0.2, speedScale)` に換算（`speed` には渡さない）。出力は PCM16 モノラル。`pre`/`postPhonemeLength` とリサンプリングは PyTorch 版同様に未対応。実測: 既定値で出力が +0.200 秒（48kHz で 9,600 サンプル）長くなる |
+| D6 | speech.cpp 経路への無音パディング・speedScale/volumeScale 反映（F13）を導入するか | 導入する。ただし移植とは別コミットにして差分を明示 | **【決定】導入する**（2026-10-14 ユーザー判断）。`/api/generate` は `pad_start_ms`/`pad_end_ms` をリクエスト → 設定 → 既定値 50/150 の順で適用、VOICEVOX `/synthesis` は設定の値と `volumeScale`（乗算後クリップ）を適用し、`speedScale` は `duration_scale = 1 / max(0.2, speedScale)` に換算（`speed` には渡さない）。出力は PCM16 モノラル。`pre`/`postPhonemeLength` は PyTorch 版同様に未使用。**残る差異**: speech.cpp の `/synthesis` は 48kHz のまま返す（PyTorch 版は `outputSamplingRate`、既定 24kHz に変換する）。実測: 既定値で出力が +0.200 秒（48kHz で 9,600 サンプル）長くなる |
 | D7 | PyTorch 選択中もボイス（`.voice.gguf`）を事前コンパイルしておくか | — | **【決定】しない**（2026-10-14 ユーザー判断）。ボイス同期は `inference_backend == "speech_cpp"` のときだけ実行し、speech.cpp への切替時・モデル変更時に開始する。`register_voices` は起動中の serve だけを再起動し、停止中なら次回起動時に登録ボイスを付与する |
 
 ---
