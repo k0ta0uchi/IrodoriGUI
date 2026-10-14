@@ -80,6 +80,7 @@ import { swapSpeakerInSegments } from '../utils/speakerSwap';
 import { mergeAdjacentSegments } from '../utils/segmentMerge';
 import { getApiUrl, getFileUrl } from '../utils/backendUrl';
 import { batchExportAudio, saveTextFile } from '../utils/fileIo';
+import { createPreviewQueue, PreviewQueue } from '../utils/previewQueue';
 import { stripQuotesFromSegments, wrapQuotesOnSegments } from '../utils/quoteNormalizer';
 import {
   isSegmentOverlength,
@@ -514,6 +515,11 @@ export const TTSView: React.FC<TTSViewProps> = ({
   const [autoPreview, setAutoPreview] = useState<boolean>(() => {
     return localStorage.getItem('irodori_auto_preview') === 'true';
   });
+  // 自動再生は一度に 1 音声だけ（一括生成中は生成順に順番待ち、単発生成は割り込み再生）
+  const previewQueueRef = useRef<PreviewQueue | null>(null);
+  if (!previewQueueRef.current) previewQueueRef.current = createPreviewQueue();
+  const isBatchSynthesizingRef = useRef<boolean>(false);
+  useEffect(() => () => previewQueueRef.current?.clear(), []);
   const [dictionary, setDictionary] = useState<DictEntry[]>(() => loadDictionary());
   const [showDictModal, setShowDictModal] = useState<boolean>(false);
 
@@ -1102,6 +1108,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
       audioRef.current.pause();
       audioRef.current = null;
     }
+    previewQueueRef.current?.clear();
 
     setIsPlayingAll(true);
     let currentIndex = 0;
@@ -1528,14 +1535,16 @@ export const TTSView: React.FC<TTSViewProps> = ({
       );
       setSelectedSegmentIds((prev) => new Set([...prev, segId]));
 
-      // 自動プレビュー再生
-      if (autoPreview) {
+      // 自動プレビュー再生（重ならないよう 1 本ずつ）
+      if (autoPreview && previewQueueRef.current) {
         try {
           const audioUrl = getFileUrl(generatedAudioPath);
-          const previewAudio = new Audio(audioUrl);
-          previewAudio.play().catch((err) => {
-            console.warn('Auto preview playback prevented:', err);
-          });
+          const volume = seg.volume ?? 1.0;
+          if (isBatchSynthesizingRef.current) {
+            previewQueueRef.current.enqueue(audioUrl, volume);
+          } else {
+            previewQueueRef.current.playNow(audioUrl, volume);
+          }
         } catch (err) {
           console.warn('Auto preview error:', err);
         }
@@ -1618,16 +1627,22 @@ export const TTSView: React.FC<TTSViewProps> = ({
     const validSegs = segments.filter((s) => s.text.trim() && !s.muted && !s.isSilence);
     if (validSegs.length === 0) return;
 
-    for (let i = 0; i < validSegs.length; i++) {
-      const seg = validSegs[i];
-      setBatchProgress({
-        current: i + 1,
-        total: validSegs.length,
-        activeText: seg.text.slice(0, 24) + (seg.text.length > 24 ? '...' : ''),
-      });
-      await handleSynthesizeSingle(seg.id);
+    previewQueueRef.current?.clear();
+    isBatchSynthesizingRef.current = true;
+    try {
+      for (let i = 0; i < validSegs.length; i++) {
+        const seg = validSegs[i];
+        setBatchProgress({
+          current: i + 1,
+          total: validSegs.length,
+          activeText: seg.text.slice(0, 24) + (seg.text.length > 24 ? '...' : ''),
+        });
+        await handleSynthesizeSingle(seg.id);
+      }
+    } finally {
+      isBatchSynthesizingRef.current = false;
+      setBatchProgress(null);
     }
-    setBatchProgress(null);
   };
 
   const handleSynthesizeSingleWithNewSeed = async (segId: string) => {
@@ -2153,6 +2168,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
                 checked={autoPreview}
                 onChange={(e) => {
                   setAutoPreview(e.target.checked);
+                  if (!e.target.checked) previewQueueRef.current?.clear();
                   localStorage.setItem('irodori_auto_preview', String(e.target.checked));
                 }}
                 style={{ accentColor: 'var(--color-acid-lime)', cursor: 'pointer' }}
