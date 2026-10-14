@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 import zipfile
@@ -182,9 +183,45 @@ def download_and_install_speech_cpp(
     """
     Download the speech.cpp Windows release zip from GitHub, extract speech.exe into target_dir,
     and verify the installation.
+    Safe against Windows file-locking (PermissionError) by stopping running engines and using
+    staging directories with file replacement fallbacks.
     """
     dest_dir = target_dir or DEFAULT_INSTALL_DIR
     dest_dir.mkdir(parents=True, exist_ok=True)
+
+    # Clean up any lingering old/temporary binaries in dest_dir
+    for old_file in dest_dir.glob("*.old*"):
+        try:
+            old_file.unlink()
+        except Exception:
+            pass
+
+    # Stop any currently running speech.exe processes
+    try:
+        from speech_cpp_engine import get_speech_cpp_engine
+        engine = get_speech_cpp_engine()
+        if engine:
+            engine.stop_server()
+    except Exception:
+        try:
+            from python_backend.speech_cpp_engine import get_speech_cpp_engine
+            engine = get_speech_cpp_engine()
+            if engine:
+                engine.stop_server()
+        except Exception:
+            pass
+
+    if sys.platform == "win32":
+        try:
+            subprocess.run(
+                ["taskkill", "/f", "/im", "speech.exe"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+            )
+            time.sleep(0.3)
+        except Exception:
+            pass
 
     # If download_url not supplied, check latest update to find it
     if not download_url:
@@ -197,38 +234,64 @@ def download_and_install_speech_cpp(
     tmp_fd, tmp_zip_path = tempfile.mkstemp(suffix=".zip", prefix="speech_cpp_download_")
     os.close(tmp_fd)
 
+    # Create temporary extraction staging directory
+    staging_dir = Path(tempfile.mkdtemp(prefix="speech_cpp_extract_"))
+
     try:
         print(f"[SpeechCppUpdater] Downloading from: {download_url}", flush=True)
         req = urllib.request.Request(download_url, headers={"User-Agent": USER_AGENT})
         with urllib.request.urlopen(req, timeout=120.0) as resp, open(tmp_zip_path, "wb") as out_f:
             shutil.copyfileobj(resp, out_f)
 
-        print(f"[SpeechCppUpdater] Extracting zip to: {dest_dir}", flush=True)
+        print(f"[SpeechCppUpdater] Extracting zip to staging area: {staging_dir}", flush=True)
         with zipfile.ZipFile(tmp_zip_path, "r") as zip_ref:
-            # Extract all files safely
-            zip_ref.extractall(dest_dir)
+            zip_ref.extractall(staging_dir)
 
-        # Locate speech.exe within dest_dir or its subfolders
+        # Locate speech.exe within staging_dir
         located_exe: Optional[Path] = None
-        for cand in dest_dir.rglob("speech.exe"):
+        for cand in staging_dir.rglob("speech.exe"):
             if cand.is_file():
                 located_exe = cand
                 break
 
         if not located_exe:
-            # Try without .exe for non-windows compatibility
-            for cand in dest_dir.rglob("speech"):
+            for cand in staging_dir.rglob("speech"):
                 if cand.is_file():
                     located_exe = cand
                     break
 
         if not located_exe:
-            raise FileNotFoundError(f"展開されたZIPアーカイブ内に speech.exe が見つかりませんでした。")
+            raise FileNotFoundError("展開されたZIPアーカイブ内に speech.exe が見つかりませんでした。")
 
-        # If it was in a subfolder, move/copy speech.exe directly to dest_dir
+        # Safely replace existing destination file
         final_exe_path = dest_dir / "speech.exe"
-        if located_exe.resolve() != final_exe_path.resolve():
+        if final_exe_path.exists():
+            try:
+                # Try direct replacement first
+                shutil.copyfile(located_exe, final_exe_path)
+            except PermissionError:
+                # File is locked by OS: Rename existing to .old, then copy
+                old_backup = dest_dir / f"speech.exe.old_{int(time.time())}"
+                try:
+                    final_exe_path.rename(old_backup)
+                    shutil.copyfile(located_exe, final_exe_path)
+                    try:
+                        old_backup.unlink()
+                    except Exception:
+                        pass
+                except Exception as exc:
+                    raise PermissionError(
+                        f"speech.exe の更新に失敗しました。speech.exe が他のプロセスで使用中である可能性があります: {exc}"
+                    ) from exc
+        else:
             shutil.copyfile(located_exe, final_exe_path)
+
+        # Also copy any accompanying DLLs if present
+        for dll in staging_dir.rglob("*.dll"):
+            try:
+                shutil.copyfile(dll, dest_dir / dll.name)
+            except Exception:
+                pass
 
         # Verify installed version
         is_inst, ver, res_path = get_installed_version(str(final_exe_path))
@@ -245,6 +308,11 @@ def download_and_install_speech_cpp(
         if os.path.exists(tmp_zip_path):
             try:
                 os.remove(tmp_zip_path)
+            except Exception:
+                pass
+        if staging_dir.exists():
+            try:
+                shutil.rmtree(staging_dir, ignore_errors=True)
             except Exception:
                 pass
 
