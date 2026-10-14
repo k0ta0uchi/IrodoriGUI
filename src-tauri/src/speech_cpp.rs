@@ -346,6 +346,105 @@ fn prepare_reference_audio(path: &str) -> String {
     }
 }
 
+/// Output post-processing applied to speech.cpp audio, matching the PyTorch backend's
+/// `save_pcm16_wav` (and its VOICEVOX `volumeScale` handling) so both backends sound the same.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PostProcess {
+    pub volume: f64,
+    pub pad_start_ms: u32,
+    pub pad_end_ms: u32,
+}
+
+/// Default silence padding (ms) before / after speech, same as the PyTorch backend and the UI.
+pub const DEFAULT_PAD_START_MS: u32 = 50;
+pub const DEFAULT_PAD_END_MS: u32 = 150;
+
+impl PostProcess {
+    /// Padding from `primary` (e.g. request params), else the store settings, else the defaults.
+    pub fn padding_from(primary: Option<&Value>, settings: &Value) -> Self {
+        let pick = |key: &str, default: u32| {
+            primary
+                .and_then(|p| p.get(key))
+                .and_then(non_negative_ms)
+                .or_else(|| settings.get(key).and_then(non_negative_ms))
+                .unwrap_or(default)
+        };
+        Self {
+            volume: 1.0,
+            pad_start_ms: pick("pad_start_ms", DEFAULT_PAD_START_MS),
+            pad_end_ms: pick("pad_end_ms", DEFAULT_PAD_END_MS),
+        }
+    }
+}
+
+fn non_negative_ms(v: &Value) -> Option<u32> {
+    let n = v.as_f64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))?;
+    n.is_finite().then(|| n.max(0.0).min(60_000.0) as u32)
+}
+
+/// VOICEVOX `speedScale` → speech.cpp `duration_scale` (same conversion as the PyTorch backend).
+pub fn duration_scale_for_speed_scale(speed_scale: f64) -> f64 {
+    let s = if speed_scale.is_finite() { speed_scale } else { 1.0 };
+    1.0 / s.max(0.2)
+}
+
+/// Apply volume (clamped) and silence padding, producing 16-bit PCM mono like the PyTorch backend
+/// (multi-channel input keeps its first channel). 16-bit input at volume 1.0 keeps its samples
+/// bit-exact.
+pub fn postprocess_wav(wav: &[u8], pp: &PostProcess) -> Result<Vec<u8>, String> {
+    let mut reader = hound::WavReader::new(std::io::Cursor::new(wav))
+        .map_err(|e| format!("speech.cpp の出力 WAV を読み込めません: {}", e))?;
+    let spec = reader.spec();
+    let channels = spec.channels.max(1) as usize;
+    let volume = if pp.volume.is_finite() { pp.volume.max(0.0) } else { 1.0 };
+
+    let samples: Vec<i16> = match (spec.sample_format, spec.bits_per_sample) {
+        (hound::SampleFormat::Int, 16) => reader
+            .samples::<i16>()
+            .step_by(channels)
+            .map(|s| s.map(|v| (v as f64 * volume).round().clamp(-32768.0, 32767.0) as i16))
+            .collect::<Result<_, _>>(),
+        (hound::SampleFormat::Int, bits) => {
+            let full_scale = (1i64 << (bits - 1)) as f64;
+            reader
+                .samples::<i32>()
+                .step_by(channels)
+                .map(|s| s.map(|v| ((v as f64 / full_scale * volume).clamp(-1.0, 1.0) * 32767.0) as i16))
+                .collect::<Result<_, _>>()
+        }
+        (hound::SampleFormat::Float, _) => reader
+            .samples::<f32>()
+            .step_by(channels)
+            .map(|s| s.map(|v| ((v as f64 * volume).clamp(-1.0, 1.0) * 32767.0) as i16))
+            .collect::<Result<_, _>>(),
+    }
+    .map_err(|e| format!("speech.cpp の出力 WAV のサンプルを読み込めません: {}", e))?;
+
+    let pad = |ms: u32| (spec.sample_rate as u64 * ms as u64 / 1000) as usize;
+    let out_spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: spec.sample_rate,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut out = std::io::Cursor::new(Vec::with_capacity(44 + 2 * (samples.len() + pad(pp.pad_start_ms) + pad(pp.pad_end_ms))));
+    let written = (|| -> Result<(), hound::Error> {
+        let mut writer = hound::WavWriter::new(&mut out, out_spec)?;
+        for _ in 0..pad(pp.pad_start_ms) {
+            writer.write_sample(0i16)?;
+        }
+        for s in &samples {
+            writer.write_sample(*s)?;
+        }
+        for _ in 0..pad(pp.pad_end_ms) {
+            writer.write_sample(0i16)?;
+        }
+        writer.finalize()
+    })();
+    written.map_err(|e| format!("後処理した WAV を書き出せません: {}", e))?;
+    Ok(out.into_inner())
+}
+
 /// `Command` for speech.exe: no console window, and the model cache redirected to another drive
 /// when one already holds the models or C: is low on space (see `process_guard::choose_cache_root`).
 fn speech_command(binary: &Path) -> Command {
@@ -954,6 +1053,73 @@ mod tests {
         assert_eq!(character_refs(&c), vec!["a.wav"]);
         c.ref_wavs.clear();
         assert_eq!(character_refs(&c), vec!["e.speaker.safetensors"]);
+    }
+
+    fn pcm16(rate: u32, channels: u16, samples: &[i16]) -> Vec<u8> {
+        let spec = hound::WavSpec { channels, sample_rate: rate, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+        let mut out = std::io::Cursor::new(Vec::new());
+        let mut w = hound::WavWriter::new(&mut out, spec).unwrap();
+        for s in samples {
+            w.write_sample(*s).unwrap();
+        }
+        w.finalize().unwrap();
+        out.into_inner()
+    }
+
+    fn read_pcm16(wav: &[u8]) -> (hound::WavSpec, Vec<i16>) {
+        let mut r = hound::WavReader::new(std::io::Cursor::new(wav)).unwrap();
+        let spec = r.spec();
+        (spec, r.samples::<i16>().map(Result::unwrap).collect())
+    }
+
+    #[test]
+    fn postprocess_pads_silence_and_keeps_samples_at_unit_volume() {
+        let input = pcm16(48000, 1, &[1000, -2000, 32767, -32768]);
+        let pp = PostProcess { volume: 1.0, pad_start_ms: 50, pad_end_ms: 150 };
+        let (spec, out) = read_pcm16(&postprocess_wav(&input, &pp).unwrap());
+        assert_eq!((spec.channels, spec.sample_rate, spec.bits_per_sample), (1, 48000, 16));
+        assert_eq!(out.len(), 2400 + 4 + 7200);
+        assert!(out[..2400].iter().all(|s| *s == 0));
+        assert_eq!(&out[2400..2404], &[1000, -2000, 32767, -32768]);
+        assert!(out[2404..].iter().all(|s| *s == 0));
+    }
+
+    #[test]
+    fn postprocess_scales_volume_with_clipping_and_takes_first_channel() {
+        let input = pcm16(24000, 2, &[1000, 5, -20000, 5, 30000, 5]);
+        let pp = PostProcess { volume: 2.0, pad_start_ms: 0, pad_end_ms: 0 };
+        let (spec, out) = read_pcm16(&postprocess_wav(&input, &pp).unwrap());
+        assert_eq!((spec.channels, spec.sample_rate), (1, 24000));
+        assert_eq!(out, vec![2000, -32768, 32767]);
+
+        let half = PostProcess { volume: 0.5, ..pp };
+        assert_eq!(read_pcm16(&postprocess_wav(&input, &half).unwrap()).1, vec![500, -10000, 15000]);
+    }
+
+    #[test]
+    fn postprocess_rejects_non_wav_instead_of_passing_it_through() {
+        let pp = PostProcess { volume: 1.0, pad_start_ms: 50, pad_end_ms: 150 };
+        assert!(postprocess_wav(b"not a wav", &pp).is_err());
+    }
+
+    #[test]
+    fn padding_prefers_request_then_settings_then_defaults() {
+        let settings = json!({"pad_start_ms": 10, "pad_end_ms": "20"});
+        let req = json!({"pad_start_ms": 0});
+        let pp = PostProcess::padding_from(Some(&req), &settings);
+        assert_eq!((pp.pad_start_ms, pp.pad_end_ms), (0, 20));
+        let pp = PostProcess::padding_from(None, &json!({}));
+        assert_eq!((pp.pad_start_ms, pp.pad_end_ms), (DEFAULT_PAD_START_MS, DEFAULT_PAD_END_MS));
+        let pp = PostProcess::padding_from(Some(&json!({"pad_start_ms": -5})), &json!({}));
+        assert_eq!(pp.pad_start_ms, 0);
+    }
+
+    #[test]
+    fn speed_scale_maps_to_inverse_duration_scale() {
+        assert_eq!(duration_scale_for_speed_scale(1.0), 1.0);
+        assert_eq!(duration_scale_for_speed_scale(2.0), 0.5);
+        assert_eq!(duration_scale_for_speed_scale(0.1), 5.0);
+        assert_eq!(duration_scale_for_speed_scale(f64::NAN), 1.0);
     }
 
     #[test]
