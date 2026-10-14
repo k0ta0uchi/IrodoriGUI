@@ -83,7 +83,8 @@ python tools/benchmark_backend.py \
   --text "こんにちは！音声合成の比較テストです。自然な発音とイントネーションを評価します。" \
   --ref-wav "C:/Path/To/reference.wav" \
   --runs 3 \
-  --warmup 1
+  --warmup 1 \
+  --open
 ```
 
 #### PyTorch のみ測定 (TeaCache や INT8 の設定を指定)
@@ -92,7 +93,8 @@ python tools/benchmark_backend.py \
   --backend pytorch \
   --pytorch-precision int8-convrot \
   --pytorch-teacache 0.7 \
-  --runs 5
+  --runs 5 \
+  --open
 ```
 
 #### speech.cpp のみ測定 (Vulkan デバイス)
@@ -101,10 +103,18 @@ python tools/benchmark_backend.py \
   --backend speech_cpp \
   --speechcpp-binary "C:/Tools/speech.exe" \
   --speechcpp-device vulkan \
-  --runs 5
+  --runs 5 \
+  --open
+```
+
+#### 既存の JSON 結果から HTML レポートを再生成して開く
+```bash
+python tools/benchmark_backend.py --html-from "benchmark_results/bench_xxxx.json" --open
 ```
 
 ### 結果の保存先
+- **HTML グラフ付きレポート**: `benchmark_results/bench_<timestamp>.html`  
+  *ブラウザで直接開いて、所要時間・RTF・メモリ使用量のインタラクティブグラフや各バックエンドの生成音声 A/B 聴き比べプレイヤーを利用できます。*
 - **JSON 詳細データ**: `benchmark_results/bench_<timestamp>.json`
 - **CSV 表形式データ**: `benchmark_results/bench_<timestamp>.csv`
 - **生成音声ファイル**: `benchmark_results/audio/bench_<timestamp>_<backend>_run<N>.wav`

@@ -45,6 +45,7 @@ wheels/
 
 # Generated Audio Outputs & Local Databases
 generated_outputs/
+benchmark_results/
 *.wav
 *.mp3
 *.flac

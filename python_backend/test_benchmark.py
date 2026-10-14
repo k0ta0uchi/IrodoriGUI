@@ -70,11 +70,19 @@ class TestBackendBenchmark(unittest.TestCase):
         # Verify exported files exist
         json_files = list(self.test_dir.glob("*.json"))
         csv_files = list(self.test_dir.glob("*.csv"))
+        html_files = list(self.test_dir.glob("*.html"))
         audio_files = list((self.test_dir / "audio").glob("*.wav"))
 
         self.assertEqual(len(json_files), 1)
         self.assertEqual(len(csv_files), 1)
+        self.assertEqual(len(html_files), 1)
         self.assertGreaterEqual(len(audio_files), 4)  # 2 warmups + 4 measured runs
+
+        # Verify HTML content contains chart canvas
+        html_content = html_files[0].read_text(encoding="utf-8")
+        self.assertIn("timeChart", html_content)
+        self.assertIn("rtfChart", html_content)
+        self.assertIn("Irodori-TTS 推論バックエンド", html_content)
 
         # Verify CSV contents
         with open(csv_files[0], "r", encoding="utf-8-sig") as f:
