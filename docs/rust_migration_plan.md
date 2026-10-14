@@ -15,9 +15,10 @@
 | 2 Axum を 50021 に立てて Python へ素通し | 完了 | #4 |
 | 3 状態の正を Rust へ、VOICEVOX メタ系を Rust 実装 | 完了 | #5、修正 #7 |
 | 4 speech.cpp 合成を Rust 実装 | 完了 | #6、修正 #7 / #8 |
-| 5 周辺機能の Rust 移植と Python のワーカー化 | **作業中**（5a: D4 とアクセス制限） | — |
+| 5 周辺機能の Rust 移植と Python のワーカー化 | 完了（5a: D4 とアクセス制限 / 5b: WAV 編集 / 5c: 状態表示・更新機能 / 5d: Python の起動管理） | 5a〜5d |
 
-- 最終目標「speech.cpp 選択時は Python を起動しない」は**未達成**。`/api/file`、WAV の結合・トリム・正規化、テキスト保存、一括エクスポート、システム情報、speech.exe 更新がまだ Python にあるため、speech.cpp 選択時も Python は起動している（ステップ5で解消）。
+- 最終目標「speech.cpp 選択時は Python を起動しない」は**達成**（2026-10-14 実機確認）。Python ワーカーは PyTorch 選択時だけ起動し、切り替えに合わせて起動・停止する。起動後は Rust がキャラクター・設定・デバッグ設定を送る。Python が必要な操作を Python 停止中に呼ぶと 503（PyTorch 専用操作は speech.cpp 選択中 409）。
+- Python 側に残る、Rust に置き換え済みのハンドラー（WAV 編集、状態表示、更新機能など）は未削除。WAV 編集は `tools/wav_parity_fixtures.py` の比較元として使っている。
 - 未決事項なし（D1〜D7 すべて決定済み）。§6 を参照。
 - 既知の差異: speech.cpp の `/synthesis` は 48kHz のまま返す（PyTorch 版は `outputSamplingRate`、既定 24kHz に変換）。
 

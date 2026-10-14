@@ -403,6 +403,10 @@ impl PythonServerState {
 
         let pid = child_proc.id();
         GLOBAL_PYTHON_PID.store(pid, Ordering::SeqCst);
+        // Killed by the OS with the app, even after a crash that skips the exit handlers
+        if let Err(e) = crate::process_guard::tie_to_app_lifetime(&child_proc) {
+            add_backend_log("warn", &format!("Python をアプリ終了時に自動停止させる設定に失敗しました: {}", e), None);
+        }
 
         // Capture stdout
         if let Some(stdout) = child_proc.stdout.take() {
@@ -446,6 +450,35 @@ impl PythonServerState {
         Ok(())
     }
 
+    /// Whether the Python worker process is alive.
+    pub fn is_running(&self) -> bool {
+        match self.child.lock() {
+            Ok(mut guard) => guard.as_mut().map(|c| matches!(c.try_wait(), Ok(None))).unwrap_or(false),
+            Err(_) => false,
+        }
+    }
+
+    /// Run the Python worker only while PyTorch is the selected backend: start it (and hand it the
+    /// current characters and settings once it answers) or stop it. No-op if already matching.
+    pub fn ensure_for_backend(&self, backend: &str, store: &Arc<crate::state_store::StateStore>) {
+        // Several settings paths report the same switch at once; only one may start / stop
+        static LIFECYCLE: Mutex<()> = Mutex::new(());
+        let _serialized = LIFECYCLE.lock().unwrap_or_else(|e| e.into_inner());
+        let wanted = backend != "speech_cpp";
+        if wanted == self.is_running() {
+            return;
+        }
+        if wanted {
+            add_backend_log("info", "PyTorch バックエンドが選択されたため Python ワーカーを起動します", None);
+            if self.start_server().is_ok() {
+                push_state_when_ready(self.port, store.clone());
+            }
+        } else {
+            add_backend_log("info", "speech.cpp バックエンドが選択されたため Python ワーカーを停止します", None);
+            self.stop_server();
+        }
+    }
+
     pub fn stop_server(&self) {
         println!("[Rust] Terminating Python bridge server process...");
         let mut lock = self.child.lock().unwrap();
@@ -457,6 +490,61 @@ impl PythonServerState {
         }
         cleanup_all_python_backends(self.port);
     }
+}
+
+type WorkerHook = Box<dyn Fn(&str) + Send + Sync>;
+static WORKER_HOOK: std::sync::OnceLock<WorkerHook> = std::sync::OnceLock::new();
+
+/// Registered at app setup: starts / stops the Python worker for a backend (see `ensure_for_backend`).
+/// Lets the HTTP settings route, which has no access to the Tauri state, follow backend switches.
+pub fn register_worker_hook(hook: impl Fn(&str) + Send + Sync + 'static) {
+    let _ = WORKER_HOOK.set(Box::new(hook));
+}
+
+/// Start or stop the Python worker to match `backend` (blocking; no-op before app setup).
+pub fn on_backend_selected(backend: &str) {
+    if let Some(hook) = WORKER_HOOK.get() {
+        hook(backend);
+    }
+}
+
+/// The backend selected in the Rust store (the source of truth), else the persisted `AppConfig`.
+pub fn selected_backend(store: &crate::state_store::StateStore, config: &AppConfig) -> String {
+    store
+        .get_settings()
+        .get("inference_backend")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| config.inference_backend.clone())
+}
+
+/// A freshly started worker knows nothing: once it answers, send it the characters, settings and
+/// debug switch from Rust (otherwise PyTorch synthesis would run without the characters' voices).
+pub fn push_state_when_ready(port: u16, store: Arc<crate::state_store::StateStore>) {
+    tauri::async_runtime::spawn(async move {
+        let client = reqwest::Client::builder().no_proxy().build().unwrap_or_default();
+        let base = format!("http://127.0.0.1:{}", port);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
+        while std::time::Instant::now() < deadline {
+            let up = client
+                .get(format!("{}/api/status", base))
+                .timeout(std::time::Duration::from_secs(2))
+                .send()
+                .await
+                .map(|r| r.status().is_success())
+                .unwrap_or(false);
+            if up {
+                let _ = client.post(format!("{}/api/sync_characters", base)).json(&store.get_characters()).send().await;
+                let _ = client.post(format!("{}/api/sync_settings", base)).json(&store.get_settings()).send().await;
+                let debug = crate::support_api::debug_logs_enabled();
+                let _ = client.post(format!("{}/api/set_debug_logs", base)).json(&serde_json::json!({"enabled": debug})).send().await;
+                add_backend_log("info", "Python ワーカーにキャラクターと設定を送信しました", None);
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+        add_backend_log("warn", "Python ワーカーの起動を確認できなかったため、キャラクターと設定を送信できませんでした", None);
+    });
 }
 
 impl Drop for PythonServerState {

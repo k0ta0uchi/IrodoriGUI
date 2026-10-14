@@ -139,16 +139,24 @@ async fn proxy_handler(
                 "[Axum Proxy] Forward to Python (port {}) failed: {}",
                 config.target_port, err
             );
-            (
-                StatusCode::BAD_GATEWAY,
-                format!(
-                    "Python backend is not ready or unreachable on port {}: {}",
-                    config.target_port, err
-                ),
-            )
-                .into_response()
+            python_unavailable(config.target_port, &err)
         }
     }
+}
+
+/// Answer for a request that needs the Python (PyTorch) worker while it is not running: it only
+/// runs while PyTorch is selected, and takes a while to start after switching.
+pub fn python_unavailable(port: u16, err: &dyn std::fmt::Display) -> Response {
+    eprintln!("[Axum Proxy] Python worker on port {} unavailable: {}", port, err);
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        axum::Json(serde_json::json!({
+            "status": "error",
+            "error": "PyTorch バックエンド（Python ワーカー）が起動していません。PyTorch を選択中の場合は、起動が完了するまでしばらく待ってから再試行してください。",
+            "backend": "pytorch",
+        })),
+    )
+        .into_response()
 }
 
 /// Create the Axum router configured with VOICEVOX routes and proxy fallback with CORS support.
@@ -272,8 +280,22 @@ mod tests {
             let res = client.get(url(path)).send().await.unwrap();
             assert_eq!(res.status(), reqwest::StatusCode::OK, "{}", path);
         }
-        let debug = client.post(url("/api/set_debug_logs")).body(r#"{"enabled": true}"#).send().await.unwrap();
+        // A partial settings update (MCP `update_settings`) merges: the backend stays speech.cpp
+        let partial = client.post(url("/api/sync_settings")).body(r#"{"num_steps": 30}"#).header("Content-Type", "application/json").send().await.unwrap();
+        assert_eq!(partial.status(), reqwest::StatusCode::OK);
+        let merged: serde_json::Value = client.get(url("/api/status")).send().await.unwrap().json().await.unwrap();
+        assert_eq!(merged["inference_backend"], "speech_cpp", "a partial update must not reset the backend");
+
+                let debug = client.post(url("/api/set_debug_logs")).body(r#"{"enabled": true}"#).send().await.unwrap();
         assert_eq!(debug.status(), reqwest::StatusCode::OK);
+
+        // Python-only routes: a clear 503, never a 502
+        for path in ["/api/devices", "/api/precisions"] {
+            let res = client.get(url(path)).send().await.unwrap();
+            assert_eq!(res.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE, "{}", path);
+            let body: serde_json::Value = res.json().await.unwrap();
+            assert_eq!(body["backend"], "pytorch");
+        }
 
         for path in ["/api/purge_vram", "/api/clean_memory", "/api/preload_model"] {
             let res = client.post(url(path)).body("{}").send().await.unwrap();

@@ -122,10 +122,10 @@ export const SegmentAudioBar: React.FC<SegmentAudioBarProps> = ({ filePath, defa
       const res = await fetch(getApiUrl('/api/normalize_wav'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ input_path: filePath, target_db: -16.0 }),
+        body: JSON.stringify({ path: filePath, target_db: -16.0 }),
       });
       const data = await res.json();
-      if (data.success && data.output_path) {
+      if (data.status === 'success' && data.output_path) {
         if (onNormalized) {
           onNormalized(data.output_path);
         }

@@ -36,8 +36,14 @@ pub fn run() {
     // so clients connected to 50021 (YMM4, OneComme) are left alone.
     kill_processes_on_port(PUBLIC_PORT);
 
-    // Start Python server on app startup (with lingering process detection & kill)
-    let _ = python_state.start_server();
+    // The Python worker runs only while PyTorch is selected (with lingering process detection & kill)
+    let startup_backend = {
+        let cfg = python_state.config.lock().map(|c| c.clone()).unwrap_or_default();
+        python_manager::selected_backend(&state_store, &cfg)
+    };
+    if startup_backend != "speech_cpp" && python_state.start_server().is_ok() {
+        python_manager::push_state_when_ready(PYTHON_PORT, state_store.clone());
+    }
 
     // Setup Axum reverse proxy: listen on PUBLIC_PORT (50021) and forward to Python on PYTHON_PORT (50030)
     let (proxy_shutdown_tx, proxy_shutdown_rx) = tokio::sync::oneshot::channel();
@@ -94,6 +100,11 @@ pub fn run() {
         .setup(|app| {
             let state = app.state::<PythonServerState>();
             state.set_app_handle(app.handle().clone());
+            let handle = app.handle().clone();
+            python_manager::register_worker_hook(move |backend| {
+                let store = handle.state::<std::sync::Arc<StateStore>>();
+                handle.state::<PythonServerState>().ensure_for_backend(backend, store.inner());
+            });
             if let Some(window) = app.get_webview_window("main") {
                 if let Some(icon) = app.default_window_icon() {
                     let _ = window.set_icon(icon.clone());
