@@ -131,10 +131,20 @@ except ImportError:
 try:
     from capabilities import is_feature_supported, sanitize_params_for_backend, get_backend_capabilities_summary
     from speech_cpp_engine import SpeechCppEngine, SpeechCppError, get_speech_cpp_engine
+    from speech_cpp_updater import (
+        check_update as speech_cpp_check_update,
+        download_and_install_speech_cpp,
+        get_installed_version as speech_cpp_get_installed_version,
+    )
 except ImportError:
     try:
         from python_backend.capabilities import is_feature_supported, sanitize_params_for_backend, get_backend_capabilities_summary
         from python_backend.speech_cpp_engine import SpeechCppEngine, SpeechCppError, get_speech_cpp_engine
+        from python_backend.speech_cpp_updater import (
+            check_update as speech_cpp_check_update,
+            download_and_install_speech_cpp,
+            get_installed_version as speech_cpp_get_installed_version,
+        )
     except ImportError:
         is_feature_supported = lambda b, f: True
         sanitize_params_for_backend = lambda p, b: dict(p)
@@ -142,7 +152,10 @@ except ImportError:
         SpeechCppEngine = None
         SpeechCppError = RuntimeError
         get_speech_cpp_engine = None
-        print("[IrodoriBridge] Warning: speech_cpp_engine or capabilities module not found.", file=sys.stderr)
+        speech_cpp_check_update = None
+        download_and_install_speech_cpp = None
+        speech_cpp_get_installed_version = None
+        print("[IrodoriBridge] Warning: speech_cpp_engine, capabilities, or speech_cpp_updater module not found.", file=sys.stderr)
 
 # Output directory resolution
 env_output = os.environ.get("IRODORI_OUTPUT_DIR")
@@ -180,6 +193,15 @@ CHARACTERS_CACHE: list[dict[str, Any]] = [
     }
 ]
 
+def get_default_speech_cpp_binary() -> str:
+    local_bin = APP_DIR / "bin" / "speech_cpp" / "speech.exe"
+    if local_bin.exists() and local_bin.is_file():
+        return str(local_bin.resolve())
+    local_bin_posix = APP_DIR / "bin" / "speech_cpp" / "speech"
+    if local_bin_posix.exists() and local_bin_posix.is_file():
+        return str(local_bin_posix.resolve())
+    return "speech"
+
 # Global Generation Settings synced from GUI Settings
 GLOBAL_SETTINGS: dict[str, Any] = {
     "checkpoint": DEFAULT_CHECKPOINT,
@@ -195,7 +217,7 @@ GLOBAL_SETTINGS: dict[str, Any] = {
     "compile_model": False,
     "compile_dynamic": False,
     "inference_backend": "pytorch",
-    "speech_cpp_binary": "speech",
+    "speech_cpp_binary": get_default_speech_cpp_binary(),
     "speech_cpp_model": "irodori-tts-mf",
     "speech_cpp_device": "vulkan",
     "speech_cpp_port": 8080,
@@ -660,6 +682,27 @@ class IrodoriBridgeHandler(BaseHTTPRequestHandler):
             })
         elif path == "/api/system_stats":
             self._send_json(200, get_system_stats())
+        elif path == "/api/speech_cpp/check_update":
+            binary_param = query.get("binary_path", [None])[0]
+            target_binary = binary_param or GLOBAL_SETTINGS.get("speech_cpp_binary")
+            if speech_cpp_check_update:
+                try:
+                    res = speech_cpp_check_update(target_binary)
+                    self._send_json(200, res)
+                except Exception as e:
+                    self._send_json(500, {
+                        "status": "error",
+                        "error": str(e),
+                        "is_installed": False,
+                        "has_update": False,
+                    })
+            else:
+                self._send_json(500, {
+                    "status": "error",
+                    "error": "speech_cpp_updater モジュールが見つかりません。",
+                    "is_installed": False,
+                    "has_update": False,
+                })
         elif path == "/api/devices":
             devices = list_available_runtime_devices()
             device_precisions = {}
@@ -873,6 +916,36 @@ class IrodoriBridgeHandler(BaseHTTPRequestHandler):
                 return
             except Exception as e:
                 self._send_json(400, {"error": f"Failed to switch backend: {e}"})
+                return
+
+        # speech.cpp automated download / update endpoint
+        if path == "/api/speech_cpp/download_update":
+            if not download_and_install_speech_cpp:
+                self._send_json(500, {"status": "error", "error": "speech_cpp_updater モジュールが利用できません。"})
+                return
+
+            download_url = None
+            if raw_data:
+                try:
+                    req_data = json.loads(raw_data.decode("utf-8"))
+                    download_url = req_data.get("download_url")
+                except Exception:
+                    pass
+
+            try:
+                res = download_and_install_speech_cpp(download_url=download_url)
+                if "binary_path" in res:
+                    GLOBAL_SETTINGS["speech_cpp_binary"] = res["binary_path"]
+                self._send_json(200, {
+                    "status": "ok",
+                    "binary_path": res.get("binary_path"),
+                    "version": res.get("version"),
+                    "message": f"speech.cpp ({res.get('version')}) のダウンロード・セットアップが完了しました。"
+                })
+                return
+            except Exception as e:
+                traceback.print_exc()
+                self._send_json(500, {"status": "error", "error": f"speech.cpp のダウンロード・更新に失敗しました: {e}"})
                 return
 
         # Preload model API trigger

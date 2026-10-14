@@ -28,6 +28,8 @@ import {
   Download,
   Upload,
   Trash2,
+  RefreshCw,
+  Bell,
 } from 'lucide-react';
 import { GenerationParams, ServerStatus, BackendType } from '../types';
 import { invoke } from '@tauri-apps/api/core';
@@ -346,8 +348,129 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     });
     if (paths && paths.length > 0) {
       handleChange('speech_cpp_binary', paths[0]);
+      checkSpeechCppUpdate(paths[0]);
     }
   };
+
+  // speech.cpp update management state
+  const [speechUpdate, setSpeechUpdate] = useState<{
+    status: 'idle' | 'checking' | 'downloading' | 'up_to_date' | 'update_available' | 'not_installed' | 'error';
+    is_installed: boolean;
+    installed_version: string | null;
+    installed_binary: string | null;
+    latest_version: string | null;
+    has_update: boolean;
+    published_at: string | null;
+    asset_name: string | null;
+    asset_size_mb: number | null;
+    download_url: string | null;
+    release_notes: string | null;
+    error: string | null;
+    successMessage: string | null;
+  }>({
+    status: 'idle',
+    is_installed: false,
+    installed_version: null,
+    installed_binary: null,
+    latest_version: null,
+    has_update: false,
+    published_at: null,
+    asset_name: null,
+    asset_size_mb: null,
+    download_url: null,
+    release_notes: null,
+    error: null,
+    successMessage: null,
+  });
+
+  const checkSpeechCppUpdate = async (binaryPathOverride?: string) => {
+    setSpeechUpdate((prev) => ({ ...prev, status: 'checking', error: null, successMessage: null }));
+    try {
+      const binToQuery = binaryPathOverride !== undefined ? binaryPathOverride : (params.speech_cpp_binary || 'speech');
+      const url = `http://127.0.0.1:50021/api/speech_cpp/check_update?binary_path=${encodeURIComponent(binToQuery)}`;
+      const res = await fetch(url);
+      if (!res.ok) {
+        throw new Error(`HTTP error ${res.status}`);
+      }
+      const data = await res.json();
+      if (data.status === 'ok') {
+        let newStatus: typeof speechUpdate.status = 'up_to_date';
+        if (!data.is_installed) {
+          newStatus = 'not_installed';
+        } else if (data.has_update) {
+          newStatus = 'update_available';
+        }
+
+        setSpeechUpdate((prev) => ({
+          ...prev,
+          status: newStatus,
+          is_installed: !!data.is_installed,
+          installed_version: data.installed_version || null,
+          installed_binary: data.installed_binary || null,
+          latest_version: data.latest_version || null,
+          has_update: !!data.has_update,
+          published_at: data.published_at || null,
+          asset_name: data.asset_name || null,
+          asset_size_mb: data.asset_size_mb || null,
+          download_url: data.download_url || null,
+          release_notes: data.release_notes || null,
+          error: null,
+        }));
+      } else {
+        setSpeechUpdate((prev) => ({
+          ...prev,
+          status: 'error',
+          error: data.error || '最新リリースの取得に失敗しました',
+        }));
+      }
+    } catch (err: any) {
+      setSpeechUpdate((prev) => ({
+        ...prev,
+        status: 'error',
+        error: err.message || 'サーバーとの通信に失敗しました',
+      }));
+    }
+  };
+
+  const handleDownloadSpeechCppUpdate = async () => {
+    setSpeechUpdate((prev) => ({ ...prev, status: 'downloading', error: null, successMessage: null }));
+    try {
+      const res = await fetch('http://127.0.0.1:50021/api/speech_cpp/download_update', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ download_url: speechUpdate.download_url }),
+      });
+      const data = await res.json();
+      if (res.ok && data.status === 'ok') {
+        if (data.binary_path) {
+          handleChange('speech_cpp_binary', data.binary_path);
+        }
+        setSpeechUpdate((prev) => ({
+          ...prev,
+          status: 'up_to_date',
+          is_installed: true,
+          installed_version: data.version || prev.latest_version,
+          installed_binary: data.binary_path || prev.installed_binary,
+          has_update: false,
+          successMessage: data.message || `speech.cpp (${data.version}) のセットアップが完了しました。`,
+          error: null,
+        }));
+      } else {
+        throw new Error(data.error || 'ダウンロード・インストールに失敗しました');
+      }
+    } catch (err: any) {
+      setSpeechUpdate((prev) => ({
+        ...prev,
+        status: 'error',
+        error: err.message || '更新中にエラーが発生しました',
+      }));
+    }
+  };
+
+  // 初回表示時に更新確認を実行
+  useEffect(() => {
+    checkSpeechCppUpdate();
+  }, []);
 
   const hasValidRoot = irodoriRoot.trim().length > 0;
 
@@ -558,9 +681,32 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             }}
           >
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '4px' }}>
-              <span style={{ fontSize: '13px', fontWeight: 600, color: params.inference_backend === 'speech_cpp' ? 'var(--color-signal-teal)' : 'var(--color-paper)' }}>
-                speech.cpp (C++ / Vulkan)
-              </span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <span style={{ fontSize: '13px', fontWeight: 600, color: params.inference_backend === 'speech_cpp' ? 'var(--color-signal-teal)' : 'var(--color-paper)' }}>
+                  speech.cpp (C++ / Vulkan)
+                </span>
+                {speechUpdate.has_update && (
+                  <span
+                    style={{
+                      fontSize: '9.5px',
+                      padding: '1px 6px',
+                      borderRadius: '8px',
+                      background: 'rgba(0, 245, 212, 0.2)',
+                      color: 'var(--color-signal-teal)',
+                      border: '1px solid rgba(0, 245, 212, 0.4)',
+                      fontWeight: 700,
+                      letterSpacing: '0.02em',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '3px',
+                    }}
+                    title={`最新版 (${speechUpdate.latest_version}) が利用可能です`}
+                  >
+                    <Bell size={10} />
+                    <span>アプデあり</span>
+                  </span>
+                )}
+              </div>
               {params.inference_backend === 'speech_cpp' && (
                 <CheckCircle2 size={14} style={{ color: 'var(--color-signal-teal)' }} />
               )}
@@ -581,12 +727,194 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               padding: '12px 14px',
               display: 'flex',
               flexDirection: 'column',
-              gap: '10px',
+              gap: '12px',
             }}
           >
-            <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--color-signal-teal)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <Terminal size={14} />
-              <span>speech.cpp エンジン詳細設定</span>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--color-signal-teal)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <Terminal size={14} />
+                <span>speech.cpp エンジン詳細設定</span>
+              </div>
+            </div>
+
+            {/* speech.cpp 自動アップデート・ダウンロードカード */}
+            <div
+              style={{
+                borderRadius: '8px',
+                padding: '12px 14px',
+                background:
+                  speechUpdate.has_update
+                    ? 'linear-gradient(135deg, rgba(0, 245, 212, 0.12) 0%, rgba(13, 148, 136, 0.05) 100%)'
+                    : !speechUpdate.is_installed && speechUpdate.status !== 'checking' && speechUpdate.status !== 'idle'
+                    ? 'linear-gradient(135deg, rgba(255, 180, 0, 0.12) 0%, rgba(245, 158, 11, 0.04) 100%)'
+                    : 'rgba(255, 255, 255, 0.02)',
+                border:
+                  speechUpdate.has_update
+                    ? '1px solid rgba(0, 245, 212, 0.35)'
+                    : !speechUpdate.is_installed && speechUpdate.status !== 'checking' && speechUpdate.status !== 'idle'
+                    ? '1px solid rgba(255, 180, 0, 0.35)'
+                    : '1px solid rgba(255, 255, 255, 0.08)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '8px',
+              }}
+            >
+              {/* カードヘッダー */}
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  {speechUpdate.status === 'downloading' ? (
+                    <RefreshCw size={14} className="spin" style={{ color: 'var(--color-signal-teal)' }} />
+                  ) : speechUpdate.has_update ? (
+                    <Sparkles size={14} style={{ color: 'var(--color-signal-teal)' }} />
+                  ) : !speechUpdate.is_installed && speechUpdate.status !== 'checking' && speechUpdate.status !== 'idle' ? (
+                    <AlertCircle size={14} style={{ color: '#ffb400' }} />
+                  ) : (
+                    <CheckCircle2 size={14} style={{ color: 'var(--color-signal-teal)' }} />
+                  )}
+                  <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--color-paper)' }}>
+                    {speechUpdate.status === 'downloading'
+                      ? '最新版をダウンロード・セットアップ中...'
+                      : speechUpdate.has_update
+                      ? `新しいバージョン (${speechUpdate.latest_version}) が利用可能です！`
+                      : !speechUpdate.is_installed && speechUpdate.status !== 'checking' && speechUpdate.status !== 'idle'
+                      ? 'speech.exe が未セットアップです'
+                      : `最新版 (${speechUpdate.installed_version || 'インストール済み'}) を使用中`}
+                  </span>
+                  {speechUpdate.has_update && (
+                    <span
+                      style={{
+                        fontSize: '9px',
+                        padding: '1px 5px',
+                        borderRadius: '4px',
+                        background: 'rgba(0, 245, 212, 0.25)',
+                        color: 'var(--color-signal-teal)',
+                        border: '1px solid rgba(0, 245, 212, 0.5)',
+                        fontWeight: 700,
+                      }}
+                    >
+                      UPDATE
+                    </span>
+                  )}
+                </div>
+
+                {/* 更新確認ボタン */}
+                <button
+                  type="button"
+                  className="btn-ghost"
+                  disabled={speechUpdate.status === 'checking' || speechUpdate.status === 'downloading'}
+                  onClick={() => checkSpeechCppUpdate()}
+                  title="最新リリース情報を確認"
+                  style={{
+                    fontSize: '11px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '4px',
+                    padding: '2px 8px',
+                    borderRadius: '4px',
+                    color: 'var(--color-fog)',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <RefreshCw size={11} className={speechUpdate.status === 'checking' ? 'spin' : ''} />
+                  <span>{speechUpdate.status === 'checking' ? '確認中...' : '更新を確認'}</span>
+                </button>
+              </div>
+
+              {/* メッセージ・詳細文 */}
+              <div style={{ fontSize: '11px', color: 'var(--color-fog)', lineHeight: '1.4' }}>
+                {speechUpdate.status === 'downloading' ? (
+                  <span>GitHub Releases より Windows x64 Vulkan 版アーカイブを取得し、展開・配置しています...</span>
+                ) : speechUpdate.has_update ? (
+                  <span>
+                    公式の最新リリース <strong>{speechUpdate.latest_version}</strong> が利用可能です
+                    {speechUpdate.installed_version ? ` (現在のバージョン: ${speechUpdate.installed_version})` : ''}
+                    {speechUpdate.asset_size_mb ? ` / 約 ${speechUpdate.asset_size_mb} MB` : ''}。
+                    ワンクリックで自動ダウンロードし、アプリ内フォルダに安全にセットアップできます。
+                  </span>
+                ) : !speechUpdate.is_installed && speechUpdate.status !== 'checking' && speechUpdate.status !== 'idle' ? (
+                  <span>
+                    Windows x64 Vulkan GPU 高速推論対応の公式バイナリ ({speechUpdate.latest_version || '最新版'}) をワンクリックで自動ダウンロード・設定できます。
+                  </span>
+                ) : (
+                  <span>
+                    現在インストールされている speech.exe ({speechUpdate.installed_version}) は最新の状態です。
+                  </span>
+                )}
+              </div>
+
+              {/* 成功トーストメッセージ */}
+              {speechUpdate.successMessage && (
+                <div
+                  style={{
+                    fontSize: '11px',
+                    color: 'var(--color-signal-teal)',
+                    background: 'rgba(0, 245, 212, 0.1)',
+                    padding: '4px 8px',
+                    borderRadius: '4px',
+                    border: '1px solid rgba(0, 245, 212, 0.3)',
+                  }}
+                >
+                  ✓ {speechUpdate.successMessage}
+                </div>
+              )}
+
+              {/* エラーメッセージ */}
+              {speechUpdate.error && (
+                <div
+                  style={{
+                    fontSize: '11px',
+                    color: '#ff6b6b',
+                    background: 'rgba(255, 107, 107, 0.1)',
+                    padding: '4px 8px',
+                    borderRadius: '4px',
+                    border: '1px solid rgba(255, 107, 107, 0.3)',
+                  }}
+                >
+                  ⚠ {speechUpdate.error}
+                </div>
+              )}
+
+              {/* アクションボタン (更新または新規インストールが必要な場合) */}
+              {(speechUpdate.has_update || (!speechUpdate.is_installed && speechUpdate.status !== 'checking' && speechUpdate.status !== 'idle')) && (
+                <div style={{ marginTop: '4px' }}>
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    disabled={speechUpdate.status === 'downloading'}
+                    onClick={handleDownloadSpeechCppUpdate}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                      fontSize: '11.5px',
+                      padding: '6px 14px',
+                      borderRadius: '6px',
+                      fontWeight: 600,
+                      background: 'linear-gradient(135deg, #00f5d4 0%, #0d9488 100%)',
+                      color: '#0a0d14',
+                      border: 'none',
+                      cursor: speechUpdate.status === 'downloading' ? 'wait' : 'pointer',
+                      boxShadow: '0 2px 8px rgba(0, 245, 212, 0.25)',
+                    }}
+                  >
+                    {speechUpdate.status === 'downloading' ? (
+                      <>
+                        <RefreshCw size={13} className="spin" />
+                        <span>ダウンロード・展開中...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Download size={13} />
+                        <span>
+                          {speechUpdate.has_update && speechUpdate.is_installed
+                            ? `最新版 (${speechUpdate.latest_version}) に更新する`
+                            : `最新版 (${speechUpdate.latest_version || 'speech.exe'}) を自動ダウンロード`}
+                        </span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              )}
             </div>
 
             <div className="grid-2">

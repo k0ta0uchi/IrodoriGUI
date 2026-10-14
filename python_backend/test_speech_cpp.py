@@ -21,6 +21,11 @@ from capabilities import (
     sanitize_params_for_backend,
 )
 from speech_cpp_engine import SpeechCppEngine, SpeechCppError
+from speech_cpp_updater import (
+    check_update,
+    get_installed_version,
+    DEFAULT_INSTALL_DIR,
+)
 
 
 class TestBackendCapabilities(unittest.TestCase):
@@ -109,6 +114,45 @@ class TestBackendCapabilities(unittest.TestCase):
         self.assertIn("pytorch", summary["features"])
 
 
+class TestSpeechCppUpdater(unittest.TestCase):
+    """Test speech.cpp updater and version detection."""
+
+    def test_get_installed_version_nonexistent(self):
+        is_inst, ver, path = get_installed_version(r"C:\non_existent_folder_abc\speech.exe")
+        self.assertFalse(is_inst)
+        self.assertIsNone(ver)
+        self.assertIsNone(path)
+
+    def test_get_installed_version_local_bin(self):
+        local_exe = DEFAULT_INSTALL_DIR / "speech.exe"
+        if local_exe.exists():
+            is_inst, ver, path = get_installed_version(str(local_exe))
+            self.assertTrue(is_inst)
+            self.assertIsNotNone(ver)
+            self.assertTrue(ver.startswith("v") or "installed" in ver)
+            self.assertEqual(str(local_exe.resolve()), path)
+
+    def test_check_update_structure(self):
+        res = check_update()
+        self.assertIn("status", res)
+        self.assertIn("is_installed", res)
+        self.assertIn("has_update", res)
+        if res.get("status") == "ok":
+            self.assertIn("latest_version", res)
+            self.assertTrue(res["latest_version"].startswith("v"))
+            self.assertIn("download_url", res)
+            if res.get("download_url"):
+                self.assertTrue(res["download_url"].endswith(".zip"))
+
+    def test_bridge_server_settings_default_binary(self):
+        from irodori_bridge_server import get_default_speech_cpp_binary, GLOBAL_SETTINGS
+        default_bin = get_default_speech_cpp_binary()
+        self.assertTrue(isinstance(default_bin, str))
+        self.assertTrue(len(default_bin) > 0)
+        self.assertEqual(GLOBAL_SETTINGS["speech_cpp_binary"], default_bin)
+
+
+
 class TestSpeechCppEngine(unittest.TestCase):
     """Test SpeechCppEngine initialization and error handling."""
 
@@ -136,3 +180,4 @@ class TestSpeechCppEngine(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

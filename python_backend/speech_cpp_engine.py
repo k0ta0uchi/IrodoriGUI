@@ -22,6 +22,9 @@ from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
 
+APP_DIR = Path(__file__).resolve().parent.parent
+
+
 class SpeechCppError(RuntimeError):
     """Exception raised for errors in the speech.cpp engine."""
     pass
@@ -51,25 +54,35 @@ class SpeechCppEngine:
 
     def resolve_binary(self) -> str:
         """Resolve executable path for speech.cpp."""
-        if os.path.isabs(self.binary_path) and os.path.isfile(self.binary_path):
-            return self.binary_path
+        if os.path.isabs(self.binary_path):
+            if os.path.isfile(self.binary_path):
+                return self.binary_path
+            raise FileNotFoundError(
+                f"speech.cpp バイナリが見つかりません ('{self.binary_path}')。\n"
+                "指定されたフルパスにファイルが存在しません。"
+            )
         
         # Check PATH
         which_path = shutil.which(self.binary_path)
         if which_path:
             return which_path
 
-        # Check common local locations
-        cwd = Path.cwd()
-        for cand in [
-            cwd / "bin" / "speech.exe",
-            cwd / "bin" / "speech",
-            cwd / "speech.exe",
-            cwd / "speech",
-            Path(r"C:\speech.cpp\speech.exe"),
-        ]:
-            if cand.exists():
-                return str(cand.resolve())
+        # Check common local locations only for default/generic binary name
+        if self.binary_path in ("speech", "speech.exe", ""):
+            cwd = Path.cwd()
+            for cand in [
+                APP_DIR / "bin" / "speech_cpp" / "speech.exe",
+                APP_DIR / "bin" / "speech_cpp" / "speech",
+                APP_DIR / "bin" / "speech.exe",
+                cwd / "bin" / "speech_cpp" / "speech.exe",
+                cwd / "bin" / "speech.exe",
+                cwd / "bin" / "speech",
+                cwd / "speech.exe",
+                cwd / "speech",
+                Path(r"C:\speech.cpp\speech.exe"),
+            ]:
+                if cand.exists() and cand.is_file():
+                    return str(cand.resolve())
 
         raise FileNotFoundError(
             f"speech.cpp バイナリが見つかりません ('{self.binary_path}')。\n"

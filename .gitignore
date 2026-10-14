@@ -16,6 +16,9 @@ dist-ssr/
 src-tauri/target/
 target/
 *.exe
+bin/
+*.zip
+
 
 # Python Cache & Virtual Environments
 __pycache__/
