@@ -113,6 +113,7 @@ class SpeechCppEngine:
         self._last_error: Optional[str] = None
         self._loaded_model_id: Optional[str] = None
         self._registered_voices: Dict[str, str] = {}  # voice_name -> wav_path
+        self.last_run_stats: Dict[str, Any] = {}
 
     def resolve_binary(self) -> str:
         """Resolve executable path for speech.cpp."""
@@ -320,6 +321,12 @@ class SpeechCppEngine:
             with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
                 audio_bytes = resp.read()
                 elapsed = time.time() - t0
+                self.last_run_stats = {
+                    "route": "server",
+                    "voice_prep_sec": 0.0,
+                    "backend_exec_sec": round(elapsed, 4),
+                    "total_sec": round(elapsed, 4),
+                }
                 return audio_bytes, elapsed
         except urllib.error.HTTPError as http_err:
             err_body = http_err.read().decode("utf-8", errors="replace")
@@ -499,6 +506,7 @@ class SpeechCppEngine:
         cmd = [binary, "tts", self.model_path, "-o", tmp_output]
 
         # Resolve reference audio conditioning
+        t_prep_start = time.time()
         ref_list: list[str] = []
         if isinstance(voice_wav, list):
             ref_list = [v for v in voice_wav if v and os.path.exists(v)]
@@ -513,6 +521,7 @@ class SpeechCppEngine:
                 # Direct fallback
                 first_ref = self.prepare_reference_audio(ref_list[0])
                 cmd.extend(["--add-voice", f"voice_ref={first_ref}", "--voice", "voice_ref"])
+        voice_prep_sec = time.time() - t_prep_start
 
         if instructions and str(instructions).strip():
             cmd.extend(["--instructions", str(instructions).strip()])
@@ -538,7 +547,8 @@ class SpeechCppEngine:
                 timeout=timeout_sec,
                 creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
             )
-            elapsed = time.time() - t0
+            elapsed_cli = time.time() - t0
+            total_elapsed = voice_prep_sec + elapsed_cli
             if res.returncode != 0:
                 raise SpeechCppError(
                     f"speech.cpp CLI 実行が失敗しました (code {res.returncode}):\n{res.stderr.strip()}"
@@ -547,7 +557,13 @@ class SpeechCppEngine:
             with open(tmp_output, "rb") as f:
                 wav_bytes = f.read()
 
-            return wav_bytes, elapsed
+            self.last_run_stats = {
+                "route": "cli",
+                "voice_prep_sec": round(voice_prep_sec, 4),
+                "backend_exec_sec": round(elapsed_cli, 4),
+                "total_sec": round(total_elapsed, 4),
+            }
+            return wav_bytes, total_elapsed
         finally:
             if created_tmp and tmp_output and os.path.exists(tmp_output):
                 try:

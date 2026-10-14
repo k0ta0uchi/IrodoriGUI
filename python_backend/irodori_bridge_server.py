@@ -1653,7 +1653,19 @@ class IrodoriBridgeHandler(BaseHTTPRequestHandler):
             out_path = OUTPUT_DIR / fn
             out_path.write_bytes(wav_bytes)
 
-            print(f"[IrodoriBridge speech.cpp] Generation complete in {gen_duration:.2f}s -> {out_path}", flush=True)
+            stats = getattr(engine, "last_run_stats", {})
+            route = stats.get("route", "cli" if target_refs else "server")
+            voice_prep_sec = stats.get("voice_prep_sec", 0.0)
+            backend_exec_sec = stats.get("backend_exec_sec", gen_duration)
+            py_overhead_sec = max(0.0, gen_duration - (voice_prep_sec + backend_exec_sec))
+
+            stage_timings = [
+                {"stage": "python_overhead", "duration_sec": round(py_overhead_sec, 4)},
+                {"stage": "voice_prep", "duration_sec": round(voice_prep_sec, 4)},
+                {"stage": f"speech_cpp_{route}_exec", "duration_sec": round(backend_exec_sec, 4)},
+            ]
+
+            print(f"[IrodoriBridge speech.cpp] Generation complete in {gen_duration:.2f}s (route={route}, exec={backend_exec_sec:.2f}s, prep={voice_prep_sec:.2f}s, py_overhead={py_overhead_sec:.4f}s) -> {out_path}", flush=True)
 
             self._send_json(200, {
                 "status": "success",
@@ -1661,7 +1673,15 @@ class IrodoriBridgeHandler(BaseHTTPRequestHandler):
                 "num_candidates": 1,
                 "total_to_decode_sec": gen_duration,
                 "used_seed": clean_params.get("seed", 0),
-                "stage_timings": [{"stage": "speech_cpp_inference", "duration_sec": gen_duration}],
+                "route": route,
+                "timing_breakdown": {
+                    "route": route,
+                    "voice_prep_sec": round(voice_prep_sec, 4),
+                    "backend_exec_sec": round(backend_exec_sec, 4),
+                    "python_overhead_sec": round(py_overhead_sec, 4),
+                    "total_sec": round(gen_duration, 4),
+                },
+                "stage_timings": stage_timings,
                 "backend": "speech_cpp",
             })
 
