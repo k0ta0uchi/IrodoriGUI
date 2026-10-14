@@ -25,6 +25,48 @@ from typing import Any, Dict, Optional, Tuple
 APP_DIR = Path(__file__).resolve().parent.parent
 
 
+def resolve_speech_cpp_env() -> Dict[str, str]:
+    """
+    Construct safe execution environment for speech.cpp.
+    Redirects LOCALAPPDATA to a drive with ample free space if C: drive is low on storage.
+    """
+    env = os.environ.copy()
+    if sys.platform != "win32":
+        return env
+
+    # Check for existing models on other drives first
+    for drive in ["E:\\", "J:\\", "D:\\"]:
+        cand = Path(drive) / "speech_cpp_cache"
+        if (cand / "speech.cpp" / "models").exists():
+            env["LOCALAPPDATA"] = str(cand.resolve())
+            return env
+
+    # Check C: drive free space (GB)
+    try:
+        c_usage = shutil.disk_usage("C:\\")
+        c_free_gb = c_usage.free / (1024**3)
+        if c_free_gb < 4.0:
+            best_drive = None
+            max_free = 0
+            for d in ["E:\\", "J:\\", "D:\\"]:
+                if os.path.exists(d):
+                    try:
+                        u = shutil.disk_usage(d)
+                        if u.free > max_free:
+                            max_free = u.free
+                            best_drive = d
+                    except Exception:
+                        pass
+            if best_drive and (max_free / (1024**3)) >= 3.0:
+                target_cache = Path(best_drive) / "speech_cpp_cache"
+                target_cache.mkdir(parents=True, exist_ok=True)
+                env["LOCALAPPDATA"] = str(target_cache.resolve())
+    except Exception:
+        pass
+
+    return env
+
+
 class SpeechCppError(RuntimeError):
     """Exception raised for errors in the speech.cpp engine."""
     pass
@@ -50,6 +92,7 @@ class SpeechCppEngine:
         self._lock = threading.Lock()
         self._is_ready = False
         self._last_error: Optional[str] = None
+        self._loaded_model_id: Optional[str] = None
         self._registered_voices: Dict[str, str] = {}  # voice_name -> wav_path
 
     def resolve_binary(self) -> str:
@@ -99,15 +142,18 @@ class SpeechCppEngine:
 
     def check_health(self) -> bool:
         """Probe the server endpoint to verify it is responsive."""
-        try:
-            url = f"http://127.0.0.1:{self.port}/v1/models"
-            req = urllib.request.Request(url, method="GET")
-            with urllib.request.urlopen(req, timeout=1.0) as resp:
-                return resp.status in (200, 204, 404)
-        except Exception:
-            return False
+        for endpoint in ["/health", "/v1/models"]:
+            try:
+                url = f"http://127.0.0.1:{self.port}{endpoint}"
+                req = urllib.request.Request(url, method="GET")
+                with urllib.request.urlopen(req, timeout=1.0) as resp:
+                    if resp.status in (200, 204):
+                        return True
+            except Exception:
+                continue
+        return False
 
-    def start_server(self, timeout_sec: float = 15.0) -> None:
+    def start_server(self, timeout_sec: float = 60.0) -> None:
         """
         Start speech.cpp in resident server mode (`speech serve`).
         """
@@ -117,6 +163,7 @@ class SpeechCppEngine:
 
             self.stop_server()
             binary = self.resolve_binary()
+            env = resolve_speech_cpp_env()
 
             # Build command arguments for speech serve
             # speech serve <model> --port <port>
@@ -128,6 +175,7 @@ class SpeechCppEngine:
             try:
                 self.process = subprocess.Popen(
                     cmd,
+                    env=env,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                     text=True,
@@ -157,6 +205,16 @@ class SpeechCppEngine:
 
                 if self.check_health():
                     self._is_ready = True
+                    # Query loaded model ID
+                    try:
+                        url = f"http://127.0.0.1:{self.port}/v1/models"
+                        req = urllib.request.Request(url, method="GET")
+                        with urllib.request.urlopen(req, timeout=3.0) as resp:
+                            models_data = json.loads(resp.read().decode("utf-8"))
+                            if models_data.get("data") and len(models_data["data"]) > 0:
+                                self._loaded_model_id = models_data["data"][0].get("id")
+                    except Exception:
+                        pass
                     return
 
                 time.sleep(0.3)
@@ -193,16 +251,16 @@ class SpeechCppEngine:
         Returns: (wav_bytes, elapsed_seconds)
         """
         if not self.is_running():
-            self.start_server()
+            self.start_server(timeout_sec=60.0)
 
         url = f"http://127.0.0.1:{self.port}/v1/audio/speech"
+        model_name = self._loaded_model_id or self.model_path
         payload: Dict[str, Any] = {
-            "model": self.model_path,
+            "model": model_name,
             "input": text,
             "response_format": output_format,
+            "voice": voice_wav if (voice_wav and os.path.exists(voice_wav)) else "none",
         }
-        if voice_wav and os.path.exists(voice_wav):
-            payload["voice"] = voice_wav
         if instructions:
             payload["instructions"] = instructions
 
@@ -239,6 +297,7 @@ class SpeechCppEngine:
         Useful for standalone benchmark runs or fallback when server mode is not desired.
         """
         binary = self.resolve_binary()
+        env = resolve_speech_cpp_env()
         tmp_output = output_wav_path
         created_tmp = False
         if not tmp_output:
@@ -260,6 +319,7 @@ class SpeechCppEngine:
         try:
             res = subprocess.run(
                 cmd,
+                env=env,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
