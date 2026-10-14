@@ -36,6 +36,9 @@ pub fn run() {
     let proxy_store = state_store.clone();
     let proxy_speech_cpp = speech_cpp.clone();
 
+    // Compile / register character voices in the background when speech.cpp is the active backend
+    speech_cpp.schedule_voice_sync(state_store.get_characters(), state_store.get_settings());
+
     tauri::async_runtime::spawn(async move {
         if let Err(e) = start_proxy_server(PUBLIC_PORT, PYTHON_PORT, proxy_store, proxy_speech_cpp, proxy_shutdown_rx).await {
             eprintln!("[Rust Axum Proxy] Server error: {}", e);
@@ -103,10 +106,11 @@ pub fn run() {
         .expect("error while building tauri application");
 
     // Run the app with clean exit handling
-    app.run(|_app_handle, event| match event {
+    app.run(|app_handle, event| match event {
         RunEvent::Exit | RunEvent::ExitRequested { .. } => {
             println!("[Tauri RunEvent] Application exiting, cleaning up all Python and speech.cpp processes...");
             cleanup_all_python_backends(PYTHON_PORT);
+            app_handle.state::<std::sync::Arc<SpeechCppSupervisor>>().stop_server();
         }
         _ => {}
     });

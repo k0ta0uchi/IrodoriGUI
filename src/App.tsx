@@ -17,6 +17,7 @@ import { openFileDialog } from './utils/dialog';
 import { ToastContainer } from './components/Toast';
 import { showToast } from './utils/toast';
 import { getApiUrl, BACKEND_PORT } from './utils/backendUrl';
+import { mergeStoreCharacters } from './utils/characterStoreMerge';
 
 const CHARACTERS_STORAGE_KEY = 'irodori_gui_characters';
 const SETTINGS_STORAGE_KEY = 'irodori_gui_settings';
@@ -203,10 +204,15 @@ export const App: React.FC = () => {
     return DEFAULT_PARAMS;
   });
 
+  // Saving to the Rust StateStore is held back until its contents have been loaded once,
+  // so a save racing the initial load can neither overwrite nor be overwritten by stale data.
+  const [storeLoaded, setStoreLoaded] = useState({ characters: false, settings: false });
+
   // Auto-save Settings params to localStorage & Rust StateStore (which syncs to Python backend)
   useEffect(() => {
     try {
       localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(params));
+      if (!storeLoaded.settings) return;
 
       fetch(getApiUrl('/api/set_debug_logs'), {
         method: 'POST',
@@ -227,13 +233,14 @@ export const App: React.FC = () => {
     } catch (e) {
       console.error('Failed to auto-save settings:', e);
     }
-  }, [params]);
+  }, [params, storeLoaded.settings]);
 
   // Save characters to localStorage & Rust StateStore (which syncs to Python backend)
   useEffect(() => {
     try {
       localStorage.setItem(CHARACTERS_STORAGE_KEY, JSON.stringify(characters));
-      
+      if (!storeLoaded.characters) return;
+
       // Sync characters via Tauri command (persists to Rust StateStore and syncs to Python)
       invoke('save_characters', { characters }).catch((e) => {
         console.warn('Character sync via invoke delayed:', e);
@@ -247,33 +254,28 @@ export const App: React.FC = () => {
     } catch (e) {
       console.error('Failed to save characters:', e);
     }
-  }, [characters]);
+  }, [characters, storeLoaded.characters]);
 
-  // Load characters & settings from Rust StateStore on mount (migrating from localStorage if needed)
+  // Load characters & settings from Rust StateStore on mount. Once loaded, the save effects above
+  // write the (merged) state back, which also migrates localStorage-only data into the store.
   useEffect(() => {
     invoke<Character[]>('get_characters')
       .then((rustChars) => {
         if (rustChars && rustChars.length > 0) {
-          setCharacters(rustChars);
-        } else if (characters.length > 0) {
-          invoke('save_characters', { characters }).catch((e) =>
-            console.warn('Initial character migration to Rust failed:', e)
-          );
+          setCharacters((prev) => mergeStoreCharacters(rustChars, prev));
         }
       })
-      .catch((e) => console.warn('Failed to fetch characters from Rust store:', e));
+      .catch((e) => console.warn('Failed to fetch characters from Rust store:', e))
+      .finally(() => setStoreLoaded((s) => ({ ...s, characters: true })));
 
     invoke<any>('get_generation_settings')
       .then((rustSettings) => {
         if (rustSettings && Object.keys(rustSettings).length > 0) {
           setParams((prev) => ({ ...prev, ...rustSettings }));
-        } else {
-          invoke('save_generation_settings', { settings: params }).catch((e) =>
-            console.warn('Initial settings migration to Rust failed:', e)
-          );
         }
       })
-      .catch((e) => console.warn('Failed to fetch settings from Rust store:', e));
+      .catch((e) => console.warn('Failed to fetch settings from Rust store:', e))
+      .finally(() => setStoreLoaded((s) => ({ ...s, settings: true })));
   }, []);
 
   const [serverStatus, setServerStatus] = useState<ServerStatus>({

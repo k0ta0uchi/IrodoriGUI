@@ -264,7 +264,9 @@ mod tests {
         let proxy_port = proxy_listener.local_addr().unwrap().port();
 
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
-        let store = StateStore::new();
+        // Isolated store: the real %APPDATA% settings could route /synthesis to speech.cpp
+        let store_dir = tempfile::tempdir().unwrap();
+        let store = StateStore::with_dir(store_dir.path().to_path_buf());
         let speech_cpp = crate::speech_cpp::SpeechCppSupervisor::new();
         let proxy_app = create_router(target_port, store, speech_cpp);
 

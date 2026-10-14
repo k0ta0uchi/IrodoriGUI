@@ -1,14 +1,35 @@
+//! speech.cpp resident server supervisor.
+//!
+//! Voices of all characters are compiled to `.voice.gguf` in the background and registered on the
+//! resident `speech serve` with `--add-voice spk_<id>=<file>`. A request whose reference audio maps
+//! to a voice registered on the running server is synthesized there; any other reference audio goes
+//! through a one-shot `speech tts` CLI run. A request for reference audio that cannot be resolved is
+//! an error: it is never silently synthesized with the default voice.
+
 use parking_lot::Mutex;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tokio::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
+
+use crate::python_manager::{add_backend_log, PythonServerState, PUBLIC_PORT, PYTHON_PORT};
+use crate::state_store::Character;
+
+/// How long a request waits for an in-progress (re)start before answering 503.
+const RESTART_WAIT: Duration = Duration::from_secs(60);
+/// How long a freshly spawned `speech serve` may take to become healthy (includes model load).
+const START_TIMEOUT: Duration = Duration::from_secs(120);
+/// Reference recordings longer than this are sliced (speech.cpp rejects references over 120 s).
+const MAX_REF_SECONDS: f64 = 60.0;
 
 #[derive(Debug, Deserialize)]
 pub struct SynthesisQuery {
@@ -38,324 +59,877 @@ pub struct GenerateResponse {
     pub output_paths: Vec<String>,
     pub num_candidates: usize,
     pub total_to_decode_sec: f64,
-    pub used_seed: u64,
+    pub used_seed: i64,
     pub route: String,
     pub timing_breakdown: TimingBreakdown,
     pub stage_timings: Vec<StageTiming>,
     pub backend: String,
 }
 
+/// speech.cpp settings taken from the Rust StateStore (the single source of truth).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpeechCppConfig {
+    pub binary: String,
+    pub model: String,
+    pub device: String,
+    pub port: u16,
+}
+
+impl SpeechCppConfig {
+    pub fn from_settings(settings: &Value) -> Self {
+        let s = |key: &str, default: &str| {
+            settings
+                .get(key)
+                .and_then(|v| v.as_str())
+                .filter(|v| !v.trim().is_empty())
+                .unwrap_or(default)
+                .to_string()
+        };
+        Self {
+            binary: s("speech_cpp_binary", "speech"),
+            model: s("speech_cpp_model", "irodori-tts-mf"),
+            device: s("speech_cpp_device", "vulkan"),
+            port: settings
+                .get("speech_cpp_port")
+                .and_then(|v| v.as_u64())
+                .and_then(|p| u16::try_from(p).ok())
+                .unwrap_or(50022),
+        }
+    }
+}
+
+pub fn is_speech_cpp_backend(settings: &Value) -> bool {
+    settings.get("inference_backend").and_then(|v| v.as_str()) == Some("speech_cpp")
+}
+
+/// Per-request synthesis options. Keys follow the snake_case names `speech serve` accepts.
+#[derive(Debug, Clone, Default)]
+pub struct SynthOptions {
+    pub instructions: Option<String>,
+    pub seed: Option<i64>,
+    pub speed: Option<f64>,
+    pub duration_scale: Option<f64>,
+}
+
+impl SynthOptions {
+    fn instructions(&self) -> Option<&str> {
+        self.instructions.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    }
+    fn seed(&self) -> Option<i64> {
+        self.seed.filter(|s| *s >= 0)
+    }
+    fn speed(&self) -> Option<f64> {
+        self.speed.filter(|s| *s > 0.0)
+    }
+    fn duration_scale(&self) -> Option<f64> {
+        self.duration_scale.filter(|s| *s > 0.0)
+    }
+}
+
+/// JSON body for `POST /v1/audio/speech`. Only options the Irodori model takes are sent:
+/// an unknown option (e.g. `temperature`) makes the server answer 400.
+pub fn build_speech_payload(text: &str, voice: Option<&str>, opts: &SynthOptions) -> Value {
+    let mut body = json!({
+        "input": text,
+        "response_format": "wav",
+        "voice": voice.unwrap_or("none"),
+    });
+    if let Some(v) = opts.instructions() {
+        body["instructions"] = json!(v);
+    }
+    if let Some(v) = opts.seed() {
+        body["seed"] = json!(v);
+    }
+    if let Some(v) = opts.speed() {
+        body["speed"] = json!(v);
+    }
+    if let Some(v) = opts.duration_scale() {
+        body["duration_scale"] = json!(v);
+    }
+    body
+}
+
+/// Arguments for `speech voice MODEL REFERENCE... VOICE.gguf --device D` (positional, no -r/-o flags).
+pub fn build_voice_args(model: &str, refs: &[String], out: &Path, device: &str) -> Vec<String> {
+    let mut args = vec!["voice".to_string(), model.to_string()];
+    args.extend(refs.iter().cloned());
+    args.push(out.to_string_lossy().to_string());
+    args.push("--device".to_string());
+    args.push(device.to_string());
+    args
+}
+
+/// Arguments for a one-shot `speech tts` run with a reference voice.
+pub fn build_tts_args(
+    model: &str,
+    out: &Path,
+    voice_file: &str,
+    text: &str,
+    opts: &SynthOptions,
+    device: &str,
+) -> Vec<String> {
+    let mut args = vec![
+        "tts".to_string(),
+        model.to_string(),
+        "-o".to_string(),
+        out.to_string_lossy().to_string(),
+        "--add-voice".to_string(),
+        format!("voice_ref={}", voice_file),
+        "--voice".to_string(),
+        "voice_ref".to_string(),
+    ];
+    if let Some(v) = opts.instructions() {
+        args.extend(["--instructions".to_string(), v.to_string()]);
+    }
+    if let Some(v) = opts.duration_scale() {
+        args.extend(["--duration-scale".to_string(), v.to_string()]);
+    }
+    if let Some(v) = opts.speed() {
+        args.extend(["--speed".to_string(), v.to_string()]);
+    }
+    if let Some(v) = opts.seed() {
+        args.extend(["--seed".to_string(), v.to_string()]);
+    }
+    if device == "cpu" {
+        args.extend(["--device".to_string(), "cpu".to_string()]);
+    }
+    args.push(text.to_string());
+    args
+}
+
+/// Reference audio of a character: its WAV references, or its speaker embedding when it has none.
+pub fn character_refs(c: &Character) -> Vec<String> {
+    let wavs: Vec<String> = c
+        .ref_wavs
+        .iter()
+        .map(|w| w.trim().to_string())
+        .filter(|w| !w.is_empty())
+        .collect();
+    if !wavs.is_empty() {
+        return wavs;
+    }
+    c.speaker_embed
+        .as_deref()
+        .map(str::trim)
+        .filter(|e| !e.is_empty())
+        .map(|e| vec![e.to_string()])
+        .unwrap_or_default()
+}
+
+fn existing_refs(refs: &[String]) -> Vec<String> {
+    refs.iter().filter(|r| Path::new(r).is_file()).cloned().collect()
+}
+
+fn app_data_dir() -> PathBuf {
+    std::env::var("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("."))
+        .join("irodori-gui")
+}
+
+/// Path of the compiled voice for these references (hash of model, paths, mtimes and sizes).
+/// Does not compile anything. A single `.gguf` reference is already a voice file.
+pub fn voice_cache_path(model: &str, refs: &[String]) -> Option<PathBuf> {
+    let valid = existing_refs(refs);
+    if valid.is_empty() {
+        return None;
+    }
+    if valid.len() == 1 && valid[0].to_lowercase().ends_with(".gguf") {
+        return Some(PathBuf::from(&valid[0]));
+    }
+    let mut hasher = Sha256::new();
+    hasher.update(model.as_bytes());
+    for r in &valid {
+        hasher.update(r.as_bytes());
+        if let Ok(meta) = fs::metadata(r) {
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .unwrap_or_default();
+            hasher.update(format!("{}_{}", mtime.as_secs(), meta.len()).as_bytes());
+        }
+    }
+    let hash: String = hasher.finalize().iter().map(|b| format!("{:02x}", b)).collect();
+    Some(
+        app_data_dir()
+            .join("cache")
+            .join("speech_cpp_voices")
+            .join(format!("voice_{}.gguf", &hash[..20])),
+    )
+}
+
+/// Requested references → the voice file they need. `Ok(None)`: no reference requested (default
+/// voice). `Err`: references were requested but none of the files exist.
+pub fn resolve_requested_voice(model: &str, refs: &[String]) -> Result<Option<PathBuf>, String> {
+    if refs.is_empty() {
+        return Ok(None);
+    }
+    voice_cache_path(model, refs)
+        .map(Some)
+        .ok_or_else(|| format!("指定された参照音声ファイルが存在しません: {}", refs.join(", ")))
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Route {
+    Server { voice: Option<String> },
+    Cli,
+}
+
+/// Server route only when the needed voice is registered on the *running* server.
+pub fn choose_route(voice_path: Option<&Path>, running_voices: &HashMap<String, String>) -> Route {
+    match voice_path {
+        None => Route::Server { voice: None },
+        Some(p) => running_voices
+            .iter()
+            .find(|(_, v)| Path::new(v) == p)
+            .map(|(name, _)| Route::Server { voice: Some(name.clone()) })
+            .unwrap_or(Route::Cli),
+    }
+}
+
+/// Slice a reference recording longer than `MAX_REF_SECONDS` into a cached file.
+/// Anything that cannot be read as WAV is passed through unchanged.
+fn prepare_reference_audio(path: &str) -> String {
+    let lower = path.to_lowercase();
+    if lower.ends_with(".gguf") || lower.ends_with(".safetensors") {
+        return path.to_string();
+    }
+    let sliced = (|| -> Result<Option<PathBuf>, hound::Error> {
+        let mut reader = hound::WavReader::open(path)?;
+        let spec = reader.spec();
+        let frames = reader.duration() as f64;
+        if spec.sample_rate == 0 || frames / spec.sample_rate as f64 <= MAX_REF_SECONDS {
+            return Ok(None);
+        }
+        let mut hasher = Sha256::new();
+        hasher.update(path.as_bytes());
+        let tag: String = hasher.finalize().iter().take(4).map(|b| format!("{:02x}", b)).collect();
+        let stem = Path::new(path).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        let dir = app_data_dir().join("cache").join("speech_cpp_refs");
+        let _ = fs::create_dir_all(&dir);
+        let out = dir.join(format!("{}_{}_sliced_{}s.wav", stem, tag, MAX_REF_SECONDS as u32));
+
+        let src_mtime = fs::metadata(path).and_then(|m| m.modified()).ok();
+        let out_mtime = fs::metadata(&out).and_then(|m| m.modified()).ok();
+        if let (Some(s), Some(o)) = (src_mtime, out_mtime) {
+            if o >= s {
+                return Ok(Some(out));
+            }
+        }
+
+        let max_samples = (spec.sample_rate as f64 * MAX_REF_SECONDS) as usize * spec.channels as usize;
+        let mut writer = hound::WavWriter::create(&out, spec)?;
+        match spec.sample_format {
+            hound::SampleFormat::Float => {
+                for s in reader.samples::<f32>().take(max_samples) {
+                    writer.write_sample(s?)?;
+                }
+            }
+            hound::SampleFormat::Int => {
+                for s in reader.samples::<i32>().take(max_samples) {
+                    writer.write_sample(s?)?;
+                }
+            }
+        }
+        writer.finalize()?;
+        add_backend_log("info", &format!("[speech.cpp] 参照音声 '{}' を {} 秒に切り詰めました", stem, MAX_REF_SECONDS), None);
+        Ok(Some(out))
+    })();
+    match sliced {
+        Ok(Some(p)) => p.to_string_lossy().to_string(),
+        _ => path.to_string(),
+    }
+}
+
+/// `Command` for speech.exe: no console window, and the model cache redirected to a drive that
+/// already holds speech.cpp models (same rule as the Python backend's `resolve_speech_cpp_env`).
+fn speech_command(binary: &Path) -> Command {
+    let mut cmd = Command::new(binary);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        for drive in ["E:\\", "J:\\", "D:\\"] {
+            let cache = Path::new(drive).join("speech_cpp_cache");
+            if cache.join("speech.cpp").join("models").exists() {
+                cmd.env("LOCALAPPDATA", cache);
+                break;
+            }
+        }
+    }
+    cmd
+}
+
+/// Resolve speech.exe: an explicit path, a name on PATH, or the app's bundled `bin/speech_cpp`.
+pub fn resolve_binary(configured: &str) -> Result<PathBuf, String> {
+    let configured = configured.trim();
+    let p = Path::new(configured);
+    if p.is_absolute() {
+        return if p.is_file() {
+            Ok(p.to_path_buf())
+        } else {
+            Err(format!("speech.cpp バイナリが見つかりません ('{}')。指定されたフルパスにファイルが存在しません。", configured))
+        };
+    }
+    let name = if configured.is_empty() { "speech" } else { configured };
+    if let Ok(path_var) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            for cand in [dir.join(name), dir.join(format!("{}.exe", name))] {
+                if cand.is_file() {
+                    return Ok(cand);
+                }
+            }
+        }
+    }
+    if matches!(name, "speech" | "speech.exe") {
+        let root = PythonServerState::detect_app_root();
+        for cand in [
+            root.join("bin").join("speech_cpp").join("speech.exe"),
+            root.join("bin").join("speech_cpp").join("speech"),
+            root.join("bin").join("speech.exe"),
+        ] {
+            if cand.is_file() {
+                return Ok(cand);
+            }
+        }
+    }
+    Err("speech.cpp バイナリが見つかりません。設定画面で speech.exe のパスを指定してください。".to_string())
+}
+
+/// Directory generated audio is written to (same rule as the Python backend's OUTPUT_DIR).
+pub fn output_dir() -> PathBuf {
+    let dir = if let Ok(env_dir) = std::env::var("IRODORI_OUTPUT_DIR") {
+        PathBuf::from(env_dir)
+    } else {
+        let root = PythonServerState::detect_app_root();
+        let generated = root.join("generated_outputs");
+        if generated.exists() {
+            generated
+        } else {
+            root.join("outputs")
+        }
+    };
+    let _ = fs::create_dir_all(&dir);
+    dir
+}
+
+/// Unique, sortable file stamp (milliseconds plus a counter, so back-to-back segments never collide).
+pub fn unique_stamp() -> String {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    format!("{}_{}", ms, COUNTER.fetch_add(1, Ordering::Relaxed))
+}
+
+fn is_port_free(port: u16) -> bool {
+    std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
+}
+
+fn pick_port(preferred: u16) -> u16 {
+    (0..20u16)
+        .filter_map(|i| preferred.checked_add(i))
+        .filter(|p| *p != PUBLIC_PORT && *p != PYTHON_PORT)
+        .find(|p| is_port_free(*p))
+        .unwrap_or(preferred)
+}
+
+fn forward_output<R: std::io::Read + Send + 'static>(stream: R) {
+    std::thread::spawn(move || {
+        for line in BufReader::new(stream).lines().map_while(Result::ok) {
+            if !line.trim().is_empty() {
+                add_backend_log("info", &format!("[speech.cpp] {}", line), None);
+            }
+        }
+    });
+}
+
+#[derive(Debug)]
+pub enum SpeechError {
+    /// The request cannot be served as asked (e.g. its reference audio does not exist).
+    BadRequest(String),
+    /// The server is being (re)started and did not become available in time.
+    Busy(String),
+    Failed(String),
+}
+
+impl SpeechError {
+    pub fn message(&self) -> &str {
+        match self {
+            SpeechError::BadRequest(m) | SpeechError::Busy(m) | SpeechError::Failed(m) => m,
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct ServerState {
+    config: Option<SpeechCppConfig>,
+    port: u16,
+    voices: HashMap<String, String>,
+}
+
+pub struct SynthResult {
+    pub wav: Vec<u8>,
+    pub elapsed_sec: f64,
+    pub route: &'static str,
+}
+
 pub struct SpeechCppSupervisor {
-    process: Mutex<Option<Child>>,
-    active_port: Mutex<u16>,
-    active_model: Mutex<String>,
-    active_device: Mutex<String>,
-    registered_voices: Mutex<HashMap<String, String>>,
+    /// Read: a request using the running server. Write: (re)starting it.
+    state: RwLock<ServerState>,
+    /// Kept outside the RwLock so it can be killed synchronously on exit.
+    child: Mutex<Option<Child>>,
+    /// Voices (`spk_<id>` → compiled file) the server should be running with.
+    desired_voices: Mutex<HashMap<String, String>>,
+    sync_generation: AtomicU64,
+    compile_locks: Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>,
+    start_count: AtomicU64,
     client: Client,
 }
 
 impl SpeechCppSupervisor {
     pub fn new() -> Arc<Self> {
-        let client = Client::builder()
-            .no_proxy()
-            .timeout(Duration::from_secs(120))
-            .build()
-            .unwrap_or_default();
-
         Arc::new(Self {
-            process: Mutex::new(None),
-            active_port: Mutex::new(0),
-            active_model: Mutex::new(String::new()),
-            active_device: Mutex::new(String::new()),
-            registered_voices: Mutex::new(HashMap::new()),
-            client,
+            state: RwLock::new(ServerState::default()),
+            child: Mutex::new(None),
+            desired_voices: Mutex::new(HashMap::new()),
+            sync_generation: AtomicU64::new(0),
+            compile_locks: Mutex::new(HashMap::new()),
+            start_count: AtomicU64::new(0),
+            client: Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(300))
+                .build()
+                .unwrap_or_default(),
         })
     }
 
-    /// Resolve speech.exe binary path
-    pub fn resolve_binary(&self, override_path: Option<&str>) -> Result<PathBuf, String> {
-        if let Some(p) = override_path {
-            let path = PathBuf::from(p);
-            if path.exists() && path.is_file() {
-                return Ok(path);
-            }
-        }
-
-        let candidates = vec![
-            PathBuf::from("speech.exe"),
-            PathBuf::from("speech"),
-            PathBuf::from("bin/speech_cpp/speech.exe"),
-            PathBuf::from("bin/speech.exe"),
-            PathBuf::from(r"C:\speech.cpp\speech.exe"),
-        ];
-
-        for c in candidates {
-            if c.exists() && c.is_file() {
-                return Ok(c);
-            }
-        }
-
-        // Search PATH
-        if let Ok(path_var) = std::env::var("PATH") {
-            for dir in std::env::split_paths(&path_var) {
-                let cand1 = dir.join("speech.exe");
-                let cand2 = dir.join("speech");
-                if cand1.exists() && cand1.is_file() {
-                    return Ok(cand1);
-                }
-                if cand2.exists() && cand2.is_file() {
-                    return Ok(cand2);
-                }
-            }
-        }
-
-        Err("speech.cpp バイナリが見つかりません。設定画面で speech.exe のパスを指定してください。".to_string())
+    /// Number of times `speech serve` has been spawned (used to verify that requests do not restart it).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn start_count(&self) -> u64 {
+        self.start_count.load(Ordering::SeqCst)
     }
 
-    /// Check health of running server
-    pub async fn check_health(&self, port: u16) -> bool {
-        let url = format!("http://127.0.0.1:{}/health", port);
-        if let Ok(resp) = self.client.get(&url).timeout(Duration::from_millis(500)).send().await {
-            if resp.status().is_success() {
-                return true;
-            }
+    fn child_alive(&self) -> bool {
+        match self.child.lock().as_mut() {
+            Some(child) => matches!(child.try_wait(), Ok(None)),
+            None => false,
         }
-        let url_models = format!("http://127.0.0.1:{}/v1/models", port);
-        if let Ok(resp) = self.client.get(&url_models).timeout(Duration::from_millis(500)).send().await {
-            if resp.status().is_success() {
-                return true;
-            }
-        }
-        false
     }
 
-    /// Stop running resident server
+    /// Kill the resident server (synchronous; safe to call on exit).
     pub fn stop_server(&self) {
-        let mut proc_lock = self.process.lock();
-        if let Some(mut child) = proc_lock.take() {
+        if let Some(mut child) = self.child.lock().take() {
             println!("[SpeechCppSupervisor] Stopping resident speech serve process...");
             let _ = child.kill();
             let _ = child.wait();
         }
-        *self.active_port.lock() = 0;
     }
 
-    /// Start or restart resident server with given model, device, and voice profiles
-    pub async fn ensure_server_running(
-        &self,
-        binary_path: Option<&str>,
-        model: &str,
-        device: &str,
-        port: u16,
-        voices: &HashMap<String, String>,
-    ) -> Result<(), String> {
-        let is_running = self.check_health(port).await;
-        let cur_model = self.active_model.lock().clone();
-        let cur_device = self.active_device.lock().clone();
-        let cur_voices = self.registered_voices.lock().clone();
+    fn is_current(&self, state: &ServerState, cfg: &SpeechCppConfig, desired: &HashMap<String, String>) -> bool {
+        state.config.as_ref() == Some(cfg) && state.voices == *desired && self.child_alive()
+    }
 
-        if is_running && cur_model == model && cur_device == device && cur_voices == *voices {
-            return Ok(());
-        }
-
-        self.stop_server();
-
-        let binary = self.resolve_binary(binary_path)?;
-        println!(
-            "[SpeechCppSupervisor] Starting speech serve on :{} (model={}, dev={}, {} voices)...",
-            port,
-            model,
-            device,
-            voices.len()
-        );
-
-        let mut cmd = Command::new(&binary);
-        cmd.arg("serve")
-            .arg(model)
-            .arg("--port")
-            .arg(port.to_string());
-
-        if device == "cpu" {
-            cmd.arg("--device").arg("cpu");
-        }
-
-        for (v_name, v_path) in voices {
-            if Path::new(v_path).exists() {
-                cmd.arg("--add-voice").arg(format!("{}={}", v_name, v_path));
+    /// Make sure the server runs with `cfg` and the desired voices, (re)starting it if needed,
+    /// and hold it (read lock) for the caller's request.
+    pub async fn ensure_running(&self, cfg: &SpeechCppConfig) -> Result<RwLockReadGuard<'_, ServerState>, SpeechError> {
+        let busy = || SpeechError::Busy("speech.cpp サーバーの再起動待ちがタイムアウトしました。しばらくしてから再試行してください。".to_string());
+        {
+            let desired = self.desired_voices.lock().clone();
+            let guard = tokio::time::timeout(RESTART_WAIT, self.state.read()).await.map_err(|_| busy())?;
+            if self.is_current(&guard, cfg, &desired) {
+                return Ok(guard);
             }
         }
+        let mut guard = tokio::time::timeout(RESTART_WAIT, self.state.write()).await.map_err(|_| busy())?;
+        let desired = self.desired_voices.lock().clone();
+        if !self.is_current(&guard, cfg, &desired) {
+            self.start_locked(&mut guard, cfg, desired).await?;
+        }
+        Ok(RwLockWriteGuard::downgrade(guard))
+    }
 
-        #[cfg(target_os = "windows")]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x08000000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
+    async fn start_locked(
+        &self,
+        state: &mut ServerState,
+        cfg: &SpeechCppConfig,
+        voices: HashMap<String, String>,
+    ) -> Result<(), SpeechError> {
+        self.stop_server();
+        *state = ServerState::default();
+
+        let binary = resolve_binary(&cfg.binary).map_err(SpeechError::Failed)?;
+        let port = pick_port(cfg.port);
+        if port != cfg.port {
+            add_backend_log("warn", &format!("[speech.cpp] ポート {} は使用中のため {} で起動します", cfg.port, port), None);
         }
 
-        cmd.stdout(Stdio::null());
-        cmd.stderr(Stdio::null());
+        let mut cmd = speech_command(&binary);
+        cmd.arg("serve").arg(&cfg.model).arg("--port").arg(port.to_string());
+        if cfg.device == "cpu" {
+            cmd.arg("--device").arg("cpu");
+        }
+        let mut names: Vec<&String> = voices.keys().collect();
+        names.sort();
+        for name in names {
+            cmd.arg("--add-voice").arg(format!("{}={}", name, voices[name]));
+        }
+        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
 
-        let child = cmd
+        add_backend_log(
+            "info",
+            &format!("[speech.cpp] speech serve を起動中 (port={}, model={}, device={}, voices={})", port, cfg.model, cfg.device, voices.len()),
+            None,
+        );
+        let mut child = cmd
             .spawn()
-            .map_err(|e| format!("speech.exe の起動に失敗しました: {}", e))?;
+            .map_err(|e| SpeechError::Failed(format!("speech.exe の起動に失敗しました: {}", e)))?;
+        if let Some(out) = child.stdout.take() {
+            forward_output(out);
+        }
+        if let Some(err) = child.stderr.take() {
+            forward_output(err);
+        }
+        *self.child.lock() = Some(child);
+        self.start_count.fetch_add(1, Ordering::SeqCst);
 
-        *self.process.lock() = Some(child);
-        *self.active_port.lock() = port;
-        *self.active_model.lock() = model.to_string();
-        *self.active_device.lock() = device.to_string();
-        *self.registered_voices.lock() = voices.clone();
-
-        // Wait for server to become responsive (timeout: 45s)
-        let start = Instant::now();
-        while start.elapsed() < Duration::from_secs(45) {
+        let started = Instant::now();
+        while started.elapsed() < START_TIMEOUT {
             tokio::time::sleep(Duration::from_millis(300)).await;
+            if !self.child_alive() {
+                self.stop_server();
+                return Err(SpeechError::Failed(
+                    "speech serve が起動直後に終了しました。ログを確認してください。".to_string(),
+                ));
+            }
             if self.check_health(port).await {
-                println!(
-                    "[SpeechCppSupervisor] speech serve is ready on :{} in {:.2}s!",
-                    port,
-                    start.elapsed().as_secs_f64()
-                );
+                add_backend_log("info", &format!("[speech.cpp] speech serve 起動完了 ({:.2}s)", started.elapsed().as_secs_f64()), None);
+                *state = ServerState { config: Some(cfg.clone()), port, voices };
                 return Ok(());
             }
         }
-
         self.stop_server();
-        Err("speech.cpp 常駐サーバーの起動待機がタイムアウトしました。".to_string())
+        Err(SpeechError::Failed("speech.cpp 常駐サーバーの起動待機がタイムアウトしました。".to_string()))
     }
 
-    /// Synthesize speech via speech serve HTTP endpoint
-    pub async fn synthesize(
-        &self,
-        port: u16,
-        text: &str,
-        voice_name: Option<&str>,
-        speed: f64,
-    ) -> Result<(Vec<u8>, f64), String> {
-        let url = format!("http://127.0.0.1:{}/v1/audio/speech", port);
-        let mut body = json!({
-            "input": text,
-            "response_format": "wav",
-            "temperature": 1.0,
-            "speed": speed,
-        });
-
-        if let Some(v) = voice_name {
-            body["voice"] = json!(v);
-        }
-
-        let start = Instant::now();
-        let resp = self
-            .client
-            .post(&url)
-            .json(&body)
+    async fn check_health(&self, port: u16) -> bool {
+        self.client
+            .get(format!("http://127.0.0.1:{}/health", port))
+            .timeout(Duration::from_secs(1))
             .send()
             .await
-            .map_err(|e| format!("speech.cpp サーバーへのリクエスト失敗: {}", e))?;
-
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let err_text = resp.text().await.unwrap_or_default();
-            return Err(format!("speech.cpp 合成エラー ({}): {}", status, err_text));
-        }
-
-        let bytes = resp
-            .bytes()
-            .await
-            .map_err(|e| format!("WAV データの受信に失敗しました: {}", e))?;
-
-        let elapsed = start.elapsed().as_secs_f64();
-        Ok((bytes.to_vec(), elapsed))
+            .map(|r| r.status().is_success())
+            .unwrap_or(false)
     }
 
-    /// Compile or retrieve cached voice GGUF file from reference WAVs
-    pub fn get_or_create_voice_file(
-        &self,
-        binary_path: Option<&str>,
-        model: &str,
-        ref_wavs: &[String],
-    ) -> Option<String> {
-        if ref_wavs.is_empty() {
-            return None;
+    fn compile_lock(&self, path: &Path) -> Arc<Mutex<()>> {
+        self.compile_locks.lock().entry(path.to_path_buf()).or_default().clone()
+    }
+
+    /// Compile (or reuse) the voice file for these references. Blocking: call from `spawn_blocking`.
+    pub fn compile_voice(&self, cfg: &SpeechCppConfig, refs: &[String]) -> Result<String, String> {
+        let target = voice_cache_path(&cfg.model, refs)
+            .ok_or_else(|| format!("指定された参照音声ファイルが存在しません: {}", refs.join(", ")))?;
+        let valid = existing_refs(refs);
+        if valid.len() == 1 && Path::new(&valid[0]) == target {
+            return Ok(valid[0].clone());
         }
 
-        let valid_refs: Vec<String> = ref_wavs
-            .iter()
-            .filter(|w| Path::new(w).exists() && Path::new(w).is_file())
-            .cloned()
-            .collect();
-
-        if valid_refs.is_empty() {
-            return None;
+        let lock = self.compile_lock(&target);
+        let _held = lock.lock();
+        if fs::metadata(&target).map(|m| m.len() > 1000).unwrap_or(false) {
+            return Ok(target.to_string_lossy().to_string());
         }
 
-        if valid_refs.len() == 1 && valid_refs[0].to_lowercase().ends_with(".gguf") {
-            return Some(valid_refs[0].clone());
+        let binary = resolve_binary(&cfg.binary)?;
+        let prepared: Vec<String> = valid.iter().map(|r| prepare_reference_audio(r)).collect();
+        if let Some(dir) = target.parent() {
+            let _ = fs::create_dir_all(dir);
         }
+        let tmp = target.with_file_name(format!(
+            "{}_tmp_{}_{}.gguf",
+            target.file_stem().unwrap_or_default().to_string_lossy(),
+            std::process::id(),
+            unique_stamp()
+        ));
 
-        // Compute deterministic hash
-        let mut hasher = Sha256::new();
-        hasher.update(model.as_bytes());
-        for r in &valid_refs {
-            hasher.update(r.as_bytes());
-            if let Ok(meta) = fs::metadata(r) {
-                if let Ok(mtime) = meta.modified() {
-                    let duration = mtime
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap_or_default();
-                    hasher.update(format!("{}_{}", duration.as_secs(), meta.len()).as_bytes());
+        let devices: &[&str] = if cfg.device == "cpu" { &["cpu"] } else { &["gpu", "cpu"] };
+        let mut last_err = String::new();
+        for device in devices {
+            let output = speech_command(&binary)
+                .args(build_voice_args(&cfg.model, &prepared, &tmp, device))
+                .output();
+            match output {
+                Ok(out) if out.status.success() && tmp.is_file() => {
+                    let _ = fs::remove_file(&target);
+                    let renamed = fs::rename(&tmp, &target);
+                    let _ = fs::remove_file(&tmp);
+                    renamed.map_err(|e| format!("ボイスファイルの保存に失敗しました: {}", e))?;
+                    add_backend_log("info", &format!("[speech.cpp] ボイスをコンパイルしました ({} 件の参照, device={})", prepared.len(), device), None);
+                    return Ok(target.to_string_lossy().to_string());
+                }
+                Ok(out) => last_err = String::from_utf8_lossy(&out.stderr).trim().to_string(),
+                Err(e) => last_err = e.to_string(),
+            }
+            let _ = fs::remove_file(&tmp);
+        }
+        Err(format!("speech voice によるボイス作成に失敗しました: {}", last_err))
+    }
+
+    /// Recompile the voices of all characters and make them the desired set. Stale runs (superseded
+    /// by a newer call) are discarded. A running server is restarted to pick the new set up; a
+    /// stopped one is left stopped. Does nothing unless speech.cpp is the active backend.
+    pub async fn sync_voices(self: &Arc<Self>, characters: Vec<Character>, settings: Value) {
+        if !is_speech_cpp_backend(&settings) {
+            return;
+        }
+        let cfg = SpeechCppConfig::from_settings(&settings);
+        let generation = self.sync_generation.fetch_add(1, Ordering::SeqCst) + 1;
+
+        let this = self.clone();
+        let cfg_for_compile = cfg.clone();
+        let compiled = tauri::async_runtime::spawn_blocking(move || {
+            let mut voices = HashMap::new();
+            for c in &characters {
+                if this.sync_generation.load(Ordering::SeqCst) != generation {
+                    return None;
+                }
+                let refs = character_refs(c);
+                if refs.is_empty() {
+                    continue;
+                }
+                match this.compile_voice(&cfg_for_compile, &refs) {
+                    Ok(path) => {
+                        voices.insert(format!("spk_{}", c.speaker_id), path);
+                    }
+                    Err(e) => add_backend_log("warn", &format!("[speech.cpp] キャラクター '{}' のボイスを作成できませんでした: {}", c.name, e), None),
                 }
             }
+            Some(voices)
+        })
+        .await;
+
+        let Ok(Some(voices)) = compiled else { return };
+        if self.sync_generation.load(Ordering::SeqCst) != generation {
+            return;
         }
-        let hash_bytes = hasher.finalize();
-        let voice_hash: String = hash_bytes.iter().map(|b| format!("{:02x}", b)).collect();
-        let short_hash = &voice_hash[..20];
+        *self.desired_voices.lock() = voices;
 
-        let app_dir = std::env::var("APPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from("."))
-            .join("irodori-gui");
-        let cache_dir = app_dir.join("cache").join("speech_cpp_voices");
-        let _ = fs::create_dir_all(&cache_dir);
-        let cached_path = cache_dir.join(format!("voice_{}.gguf", short_hash));
+        let running_same_config = {
+            let state = self.state.read().await;
+            state.config.as_ref() == Some(&cfg) && self.child_alive()
+        };
+        if running_same_config {
+            if let Err(e) = self.ensure_running(&cfg).await {
+                add_backend_log("error", &format!("[speech.cpp] ボイス更新後の再起動に失敗しました: {}", e.message()), None);
+            }
+        }
+    }
 
-        if cached_path.exists() && fs::metadata(&cached_path).map(|m| m.len() > 0).unwrap_or(false) {
-            return Some(cached_path.to_string_lossy().to_string());
+    pub fn schedule_voice_sync(self: &Arc<Self>, characters: Vec<Character>, settings: Value) {
+        let this = self.clone();
+        tauri::async_runtime::spawn(async move { this.sync_voices(characters, settings).await });
+    }
+
+    /// Synthesize `text` with the given reference audio (empty = default voice).
+    pub async fn synthesize(
+        self: &Arc<Self>,
+        cfg: &SpeechCppConfig,
+        refs: Vec<String>,
+        text: &str,
+        opts: &SynthOptions,
+    ) -> Result<SynthResult, SpeechError> {
+        let voice_path = resolve_requested_voice(&cfg.model, &refs).map_err(SpeechError::BadRequest)?;
+        let desired_has_voice = match &voice_path {
+            None => true,
+            Some(p) => self.desired_voices.lock().values().any(|v| Path::new(v) == p.as_path()),
+        };
+
+        if desired_has_voice {
+            let guard = self.ensure_running(cfg).await?;
+            if let Route::Server { voice } = choose_route(voice_path.as_deref(), &guard.voices) {
+                let started = Instant::now();
+                let wav = self.post_speech(guard.port, &build_speech_payload(text, voice.as_deref(), opts)).await?;
+                return Ok(SynthResult { wav, elapsed_sec: started.elapsed().as_secs_f64(), route: "server" });
+            }
         }
 
-        // Compile via speech voice CLI
-        if let Ok(bin) = self.resolve_binary(binary_path) {
-            println!(
-                "[SpeechCppSupervisor] Compiling voice profile for {} ref(s) -> {:?}...",
-                valid_refs.len(),
-                cached_path
-            );
-            let mut cmd = Command::new(&bin);
-            cmd.arg("voice").arg(model);
-            for r in &valid_refs {
-                cmd.arg("-r").arg(r);
-            }
-            cmd.arg("-o").arg(&cached_path);
+        // Reference audio not registered on the running server: one-shot CLI run with that voice.
+        let this = self.clone();
+        let (cfg, text, opts) = (cfg.clone(), text.to_string(), opts.clone());
+        let started = Instant::now();
+        let wav = tauri::async_runtime::spawn_blocking(move || this.synthesize_cli(&cfg, &refs, &text, &opts))
+            .await
+            .map_err(|e| SpeechError::Failed(format!("speech.cpp CLI の実行に失敗しました: {}", e)))?
+            .map_err(SpeechError::Failed)?;
+        Ok(SynthResult { wav, elapsed_sec: started.elapsed().as_secs_f64(), route: "cli" })
+    }
 
-            #[cfg(target_os = "windows")]
-            {
-                use std::os::windows::process::CommandExt;
-                const CREATE_NO_WINDOW: u32 = 0x08000000;
-                cmd.creation_flags(CREATE_NO_WINDOW);
-            }
+    async fn post_speech(&self, port: u16, payload: &Value) -> Result<Vec<u8>, SpeechError> {
+        let resp = self
+            .client
+            .post(format!("http://127.0.0.1:{}/v1/audio/speech", port))
+            .json(payload)
+            .send()
+            .await
+            .map_err(|e| SpeechError::Failed(format!("speech.cpp サーバーへのリクエスト失敗: {}", e)))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            return Err(SpeechError::Failed(format!("speech.cpp 合成エラー ({}): {}", status, body)));
+        }
+        resp.bytes()
+            .await
+            .map(|b| b.to_vec())
+            .map_err(|e| SpeechError::Failed(format!("WAV データの受信に失敗しました: {}", e)))
+    }
 
-            if let Ok(output) = cmd.output() {
-                if output.status.success() && cached_path.exists() {
-                    println!("[SpeechCppSupervisor] Successfully compiled voice GGUF!");
-                    return Some(cached_path.to_string_lossy().to_string());
+    /// One-shot `speech tts`. Uses the compiled voice, or the first reference directly if compiling
+    /// fails (still the requested speaker, never the default voice). Blocking.
+    fn synthesize_cli(&self, cfg: &SpeechCppConfig, refs: &[String], text: &str, opts: &SynthOptions) -> Result<Vec<u8>, String> {
+        let valid = existing_refs(refs);
+        let first = valid
+            .first()
+            .ok_or_else(|| format!("指定された参照音声ファイルが存在しません: {}", refs.join(", ")))?;
+        let voice_file = match self.compile_voice(cfg, refs) {
+            Ok(path) => path,
+            Err(e) => {
+                add_backend_log("warn", &format!("[speech.cpp] {}。参照音声を直接使用します。", e), None);
+                prepare_reference_audio(first)
+            }
+        };
+
+        let binary = resolve_binary(&cfg.binary)?;
+        let out = std::env::temp_dir().join(format!("irodori_speechcpp_{}_{}.wav", std::process::id(), unique_stamp()));
+        let result = speech_command(&binary)
+            .args(build_tts_args(&cfg.model, &out, &voice_file, text, opts, &cfg.device))
+            .output()
+            .map_err(|e| format!("speech.exe の起動に失敗しました: {}", e))
+            .and_then(|o| {
+                if o.status.success() {
+                    fs::read(&out).map_err(|e| format!("生成された WAV を読み込めません: {}", e))
                 } else {
-                    eprintln!(
-                        "[SpeechCppSupervisor] speech voice compilation failed: {}",
-                        String::from_utf8_lossy(&output.stderr)
-                    );
+                    Err(format!(
+                        "speech.cpp CLI 実行が失敗しました (code {:?}): {}",
+                        o.status.code(),
+                        String::from_utf8_lossy(&o.stderr).trim()
+                    ))
                 }
-            }
-        }
+            });
+        let _ = fs::remove_file(&out);
+        result
+    }
+}
 
-        None
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn opts() -> SynthOptions {
+        SynthOptions {
+            instructions: Some("  明るく  ".to_string()),
+            seed: Some(42),
+            speed: Some(1.5),
+            duration_scale: Some(1.2),
+        }
+    }
+
+    #[test]
+    fn payload_has_only_supported_snake_case_options() {
+        let body = build_speech_payload("テスト", Some("spk_1"), &opts());
+        let keys: Vec<&String> = body.as_object().unwrap().keys().collect();
+        for k in &keys {
+            assert!(
+                ["input", "response_format", "voice", "instructions", "seed", "speed", "duration_scale"].contains(&k.as_str()),
+                "unexpected key {}",
+                k
+            );
+        }
+        assert!(body.get("temperature").is_none());
+        assert_eq!(body["voice"], "spk_1");
+        assert_eq!(body["instructions"], "明るく");
+        assert_eq!(body["seed"], 42);
+        assert_eq!(body["speed"], 1.5);
+        assert_eq!(body["duration_scale"], 1.2);
+    }
+
+    #[test]
+    fn payload_omits_unset_or_invalid_options() {
+        let o = SynthOptions { instructions: Some("  ".into()), seed: Some(-1), speed: Some(0.0), duration_scale: None };
+        let body = build_speech_payload("テスト", None, &o);
+        assert_eq!(body["voice"], "none");
+        for k in ["instructions", "seed", "speed", "duration_scale"] {
+            assert!(body.get(k).is_none(), "{} should be omitted", k);
+        }
+    }
+
+    #[test]
+    fn voice_args_are_positional() {
+        let args = build_voice_args("irodori-tts-mf", &["a.wav".into(), "b.wav".into()], Path::new("out.gguf"), "gpu");
+        assert_eq!(args, vec!["voice", "irodori-tts-mf", "a.wav", "b.wav", "out.gguf", "--device", "gpu"]);
+        assert!(!args.iter().any(|a| a == "-r" || a == "-o"));
+    }
+
+    #[test]
+    fn tts_args_use_kebab_flags_and_end_with_text() {
+        let args = build_tts_args("m", Path::new("o.wav"), "v.gguf", "本文", &opts(), "vulkan");
+        assert_eq!(&args[..8], &["tts", "m", "-o", "o.wav", "--add-voice", "voice_ref=v.gguf", "--voice", "voice_ref"]);
+        assert!(args.windows(2).any(|w| w == ["--duration-scale", "1.2"]));
+        assert!(args.windows(2).any(|w| w == ["--speed", "1.5"]));
+        assert!(!args.iter().any(|a| a == "--device"));
+        assert_eq!(args.last().unwrap(), "本文");
+    }
+
+    #[test]
+    fn route_uses_server_only_for_voices_registered_on_running_server() {
+        let mut running = HashMap::new();
+        running.insert("spk_3".to_string(), "C:/cache/voice_a.gguf".to_string());
+
+        assert_eq!(choose_route(None, &running), Route::Server { voice: None });
+        assert_eq!(
+            choose_route(Some(Path::new("C:/cache/voice_a.gguf")), &running),
+            Route::Server { voice: Some("spk_3".to_string()) }
+        );
+        assert_eq!(choose_route(Some(Path::new("C:/cache/voice_b.gguf")), &running), Route::Cli);
+    }
+
+    #[test]
+    fn missing_requested_reference_is_an_error_not_the_default_voice() {
+        assert_eq!(resolve_requested_voice("m", &[]).unwrap(), None);
+        assert!(resolve_requested_voice("m", &["C:/does/not/exist.wav".to_string()]).is_err());
+    }
+
+    #[test]
+    fn voice_cache_path_is_stable_and_model_specific() {
+        let dir = tempfile::tempdir().unwrap();
+        let wav = dir.path().join("ref.wav");
+        fs::write(&wav, b"RIFF....WAVE").unwrap();
+        let refs = vec![wav.to_string_lossy().to_string()];
+
+        let a1 = voice_cache_path("model-a", &refs).unwrap();
+        let a2 = voice_cache_path("model-a", &refs).unwrap();
+        let b = voice_cache_path("model-b", &refs).unwrap();
+        assert_eq!(a1, a2);
+        assert_ne!(a1, b);
+    }
+
+    #[test]
+    fn character_refs_prefers_wavs_then_embedding() {
+        let mut c: Character = serde_json::from_value(json!({"id": "c", "ref_wavs": [" a.wav ", ""], "speaker_embed": "e.speaker.safetensors"})).unwrap();
+        assert_eq!(character_refs(&c), vec!["a.wav"]);
+        c.ref_wavs.clear();
+        assert_eq!(character_refs(&c), vec!["e.speaker.safetensors"]);
+    }
+
+    #[test]
+    fn speech_cpp_config_reads_store_settings() {
+        let cfg = SpeechCppConfig::from_settings(&json!({"speech_cpp_model": "x", "speech_cpp_port": 50040, "speech_cpp_binary": ""}));
+        assert_eq!(cfg.model, "x");
+        assert_eq!(cfg.port, 50040);
+        assert_eq!(cfg.binary, "speech");
+        assert_eq!(cfg.device, "vulkan");
     }
 }

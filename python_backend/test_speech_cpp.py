@@ -354,6 +354,23 @@ class TestSpeechCppEngine(unittest.TestCase):
         mock_engine.get_or_create_voice_file.assert_not_called()
         mock_engine.register_voices.assert_not_called()
 
+    def test_voice_sync_skipped_when_rust_manages_speech_cpp(self):
+        """Under the Tauri app the Rust supervisor compiles voices; Python must not compile them again."""
+        from unittest.mock import patch, MagicMock
+        import irodori_bridge_server as bridge
+
+        mock_engine = MagicMock()
+        with patch.object(bridge, "get_speech_cpp_engine", return_value=mock_engine), \
+             patch.dict(bridge.GLOBAL_SETTINGS, {"inference_backend": "speech_cpp"}), \
+             patch.dict(os.environ, {"IRODORI_RUST_MANAGES_SPEECH_CPP": "1"}):
+            bridge.sync_speech_cpp_voices_async([
+                {"id": "c1", "speaker_id": 1, "name": "参照あり", "ref_wavs": [str(Path(__file__).resolve())]}
+            ])
+            self._join_voice_sync_workers()
+
+        mock_engine.get_or_create_voice_file.assert_not_called()
+        mock_engine.register_voices.assert_not_called()
+
     def test_register_voices_does_not_start_stopped_server(self):
         """Registering voices must not launch speech serve when it is not already running."""
         from unittest.mock import patch

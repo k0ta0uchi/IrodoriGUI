@@ -8,7 +8,9 @@ use std::sync::Arc;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Character {
     pub id: String,
+    #[serde(default)]
     pub speaker_id: i32,
+    #[serde(default)]
     pub name: String,
     #[serde(default)]
     pub prompt: Option<String>,
@@ -20,6 +22,10 @@ pub struct Character {
     pub speaker_embed: Option<String>,
     #[serde(default)]
     pub speaker_uuid: Option<String>,
+    /// Fields not modeled above (e.g. `lora_adapter`) are kept verbatim so that
+    /// saving through Rust never drops data the frontend or the PyTorch worker relies on.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, Value>,
 }
 
 pub fn get_or_create_speaker_uuid(c: &Character) -> String {
@@ -45,6 +51,11 @@ impl StateStore {
             .map(PathBuf::from)
             .unwrap_or_else(|_| PathBuf::from("."))
             .join("irodori-gui");
+        Self::with_dir(app_dir)
+    }
+
+    /// Store backed by `characters.json` / `settings.json` in `app_dir`.
+    pub fn with_dir(app_dir: PathBuf) -> Arc<Self> {
         let _ = fs::create_dir_all(&app_dir);
 
         let characters_path = app_dir.join("characters.json");
@@ -134,5 +145,46 @@ impl StateStore {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn character_roundtrip_preserves_unmodeled_fields() {
+        let input = serde_json::json!([{
+            "id": "c1",
+            "speaker_id": 3,
+            "speaker_uuid": "",
+            "name": "LoRA キャラ",
+            "ref_wavs": ["a.wav"],
+            "speaker_embed": "",
+            "lora_adapter": "C:/lora/adapter.safetensors",
+            "caption": "明るく",
+            "future_field": {"nested": [1, 2]}
+        }]);
+
+        let chars: Vec<Character> = serde_json::from_value(input.clone()).unwrap();
+        let output = serde_json::to_value(&chars).unwrap();
+
+        assert_eq!(output[0]["lora_adapter"], "C:/lora/adapter.safetensors");
+        assert_eq!(output[0]["future_field"], input[0]["future_field"]);
+        assert_eq!(output[0]["speaker_id"], 3);
+        assert_eq!(output[0]["caption"], "明るく");
+    }
+
+    #[test]
+    fn character_without_speaker_id_does_not_reject_the_whole_list() {
+        let input = serde_json::json!([
+            {"id": "legacy", "name": "旧データ"},
+            {"id": "c2", "speaker_id": 5, "name": "通常"}
+        ]);
+
+        let chars: Vec<Character> = serde_json::from_value(input).unwrap();
+        assert_eq!(chars.len(), 2);
+        assert_eq!(chars[0].speaker_id, 0);
+        assert_eq!(chars[1].speaker_id, 5);
     }
 }

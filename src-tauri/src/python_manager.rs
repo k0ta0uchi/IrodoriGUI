@@ -368,6 +368,8 @@ impl PythonServerState {
             .env("IRODORI_TTS_ROOT", &current_config.irodori_tts_root)
             .env("PYTHONIOENCODING", "utf-8")
             .env("PYTHONUNBUFFERED", "1")
+            // The Rust SpeechCppSupervisor owns speech.cpp voices and the resident server
+            .env("IRODORI_RUST_MANAGES_SPEECH_CPP", "1")
             .env("PYTHONPATH", format!("{};{}", app_root.join("python_backend").display(), current_config.irodori_tts_root));
 
         let mut child_proc = cmd.spawn().map_err(|e| {
