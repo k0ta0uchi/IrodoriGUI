@@ -976,8 +976,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <input
                   type="number"
                   className="styled-input"
-                  value={params.speech_cpp_port || 8080}
-                  onChange={(e) => handleChange('speech_cpp_port', parseInt(e.target.value) || 8080)}
+                  value={params.speech_cpp_port || 50022}
+                  onChange={(e) => handleChange('speech_cpp_port', parseInt(e.target.value) || 50022)}
                   style={{ width: '100%', fontSize: '11.5px' }}
                 />
               </div>

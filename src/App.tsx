@@ -64,7 +64,7 @@ const DEFAULT_PARAMS: GenerationParams = {
   speech_cpp_binary: 'speech',
   speech_cpp_model: 'irodori-tts-mf',
   speech_cpp_device: 'vulkan',
-  speech_cpp_port: 8080,
+  speech_cpp_port: 50022,
 };
 
 export const App: React.FC = () => {

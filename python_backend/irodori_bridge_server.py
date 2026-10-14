@@ -220,7 +220,7 @@ GLOBAL_SETTINGS: dict[str, Any] = {
     "speech_cpp_binary": get_default_speech_cpp_binary(),
     "speech_cpp_model": "irodori-tts-mf",
     "speech_cpp_device": "vulkan",
-    "speech_cpp_port": 8080,
+    "speech_cpp_port": 50022,
 }
 
 def get_system_stats() -> dict[str, Any]:
@@ -662,7 +662,7 @@ class IrodoriBridgeHandler(BaseHTTPRequestHandler):
                         binary_path=GLOBAL_SETTINGS.get("speech_cpp_binary", "speech"),
                         model_path=GLOBAL_SETTINGS.get("speech_cpp_model", "irodori-tts-mf"),
                         device=GLOBAL_SETTINGS.get("speech_cpp_device", "vulkan"),
-                        port=int(GLOBAL_SETTINGS.get("speech_cpp_port", 8080)),
+                        port=int(GLOBAL_SETTINGS.get("speech_cpp_port", 50022)),
                     )
                     speech_running = speech_engine.is_running()
                 except Exception:
@@ -676,7 +676,7 @@ class IrodoriBridgeHandler(BaseHTTPRequestHandler):
                     "speech_cpp_binary": GLOBAL_SETTINGS.get("speech_cpp_binary", "speech"),
                     "speech_cpp_model": GLOBAL_SETTINGS.get("speech_cpp_model", "irodori-tts-mf"),
                     "speech_cpp_device": GLOBAL_SETTINGS.get("speech_cpp_device", "vulkan"),
-                    "speech_cpp_port": GLOBAL_SETTINGS.get("speech_cpp_port", 8080),
+                    "speech_cpp_port": GLOBAL_SETTINGS.get("speech_cpp_port", 50022),
                 },
                 "capabilities": get_backend_capabilities_summary() if get_backend_capabilities_summary else {},
             })
@@ -1339,7 +1339,7 @@ class IrodoriBridgeHandler(BaseHTTPRequestHandler):
                 binary_path=GLOBAL_SETTINGS.get("speech_cpp_binary", "speech"),
                 model_path=GLOBAL_SETTINGS.get("speech_cpp_model", "irodori-tts-mf"),
                 device=GLOBAL_SETTINGS.get("speech_cpp_device", "vulkan"),
-                port=int(GLOBAL_SETTINGS.get("speech_cpp_port", 8080)),
+                port=int(GLOBAL_SETTINGS.get("speech_cpp_port", 50022)),
             )
 
             print(f"[VOICEVOX API speech.cpp] Generating voice for speaker={speaker_id}, text='{text[:20]}'", flush=True)
@@ -1584,7 +1584,7 @@ class IrodoriBridgeHandler(BaseHTTPRequestHandler):
                 binary_path=params.get("speech_cpp_binary") or GLOBAL_SETTINGS.get("speech_cpp_binary", "speech"),
                 model_path=params.get("speech_cpp_model") or GLOBAL_SETTINGS.get("speech_cpp_model", "irodori-tts-mf"),
                 device=params.get("speech_cpp_device") or GLOBAL_SETTINGS.get("speech_cpp_device", "vulkan"),
-                port=int(params.get("speech_cpp_port") or GLOBAL_SETTINGS.get("speech_cpp_port", 8080)),
+                port=int(params.get("speech_cpp_port") or GLOBAL_SETTINGS.get("speech_cpp_port", 50022)),
             )
 
             print(f"[IrodoriBridge speech.cpp] Starting speech.cpp synthesis: text='{text[:30]}...', ref='{target_ref_wav}'", flush=True)

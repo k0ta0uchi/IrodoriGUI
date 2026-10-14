@@ -10,6 +10,7 @@ import io
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -23,6 +24,24 @@ from typing import Any, Dict, Optional, Tuple
 
 
 APP_DIR = Path(__file__).resolve().parent.parent
+
+
+def find_available_port(preferred_port: int) -> int:
+    """
+    Check if preferred_port is available. If occupied, find an alternate free port.
+    """
+    candidates = [preferred_port, 50022, 8089, 8090, 8091, 8092, 8085]
+    for p in candidates:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            try:
+                s.bind(("127.0.0.1", p))
+                return p
+            except OSError:
+                continue
+    # Let OS assign any free port as ultimate fallback
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
 
 
 def resolve_speech_cpp_env() -> Dict[str, str]:
@@ -165,6 +184,12 @@ class SpeechCppEngine:
             binary = self.resolve_binary()
             env = resolve_speech_cpp_env()
 
+            # Check and resolve port conflict
+            actual_port = find_available_port(self.port)
+            if actual_port != self.port:
+                print(f"[SpeechCppEngine] ポート {self.port} は占有されていたため、空きポート {actual_port} に自動切り替えました。", flush=True)
+                self.port = actual_port
+
             # Build command arguments for speech serve
             # speech serve <model> --port <port>
             cmd = [binary, "serve", self.model_path, "--port", str(self.port)]
@@ -172,6 +197,8 @@ class SpeechCppEngine:
                 cmd.extend(["--device", "cpu"])
 
             self._last_error = None
+            log_buffer: list[str] = []
+
             try:
                 self.process = subprocess.Popen(
                     cmd,
@@ -186,19 +213,32 @@ class SpeechCppEngine:
                 self._last_error = f"speech.cpp プロセスの起動に失敗しました: {exc}"
                 raise SpeechCppError(self._last_error) from exc
 
+            # Drain stdout and stderr in background threads to avoid OS pipe deadlock
+            def _drain(pipe):
+                try:
+                    for line in iter(pipe.readline, ""):
+                        if not line:
+                            break
+                        log_buffer.append(line)
+                        if len(log_buffer) > 200:
+                            log_buffer.pop(0)
+                except Exception:
+                    pass
+
+            if self.process.stdout:
+                threading.Thread(target=_drain, args=(self.process.stdout,), daemon=True).start()
+            if self.process.stderr:
+                threading.Thread(target=_drain, args=(self.process.stderr,), daemon=True).start()
+
             # Wait for server to become responsive
             start_time = time.time()
             while time.time() - start_time < timeout_sec:
                 if self.process.poll() is not None:
                     # Process died early
-                    stderr_output = ""
-                    if self.process.stderr:
-                        try:
-                            stderr_output = self.process.stderr.read()
-                        except Exception:
-                            pass
+                    time.sleep(0.2)
+                    recent_logs = "".join(log_buffer[-30:]).strip()
                     self._last_error = (
-                        f"speech.cpp プロセスが異常終了しました (code {self.process.returncode}):\n{stderr_output.strip()}"
+                        f"speech.cpp プロセスが異常終了しました (code {self.process.returncode}):\n{recent_logs}"
                     )
                     self.stop_server()
                     raise SpeechCppError(self._last_error)
@@ -220,8 +260,11 @@ class SpeechCppEngine:
                 time.sleep(0.3)
 
             # Timeout expired
+            recent_logs = "".join(log_buffer[-30:]).strip()
             self.stop_server()
-            self._last_error = f"speech.cpp サーバーの起動待機がタイムアウトしました ({timeout_sec}秒)。"
+            self._last_error = (
+                f"speech.cpp サーバーの起動待機がタイムアウトしました ({timeout_sec}秒)。\n[最新ログ]:\n{recent_logs}"
+            )
             raise SpeechCppError(self._last_error)
 
     def stop_server(self) -> None:
