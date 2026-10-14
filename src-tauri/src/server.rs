@@ -145,7 +145,11 @@ async fn proxy_handler(
 }
 
 /// Create the Axum router configured with VOICEVOX routes and proxy fallback with CORS support.
-pub fn create_router(target_port: u16, store: Arc<StateStore>) -> Router {
+pub fn create_router(
+    target_port: u16,
+    store: Arc<StateStore>,
+    speech_cpp: Arc<crate::speech_cpp::SpeechCppSupervisor>,
+) -> Router {
     let client = reqwest::Client::builder()
         .no_proxy()
         .pool_idle_timeout(std::time::Duration::from_secs(90))
@@ -160,6 +164,7 @@ pub fn create_router(target_port: u16, store: Arc<StateStore>) -> Router {
     let app_state = Arc::new(AppState {
         proxy_config,
         store,
+        speech_cpp,
     });
 
     let cors = CorsLayer::new()
@@ -180,9 +185,10 @@ pub async fn start_proxy_server(
     listen_port: u16,
     target_port: u16,
     store: Arc<StateStore>,
+    speech_cpp: Arc<crate::speech_cpp::SpeechCppSupervisor>,
     shutdown_rx: oneshot::Receiver<()>,
 ) -> Result<(), String> {
-    let app = create_router(target_port, store);
+    let app = create_router(target_port, store, speech_cpp);
     let addr = SocketAddr::from(([127, 0, 0, 1], listen_port));
 
     println!(
@@ -232,6 +238,21 @@ mod tests {
                 axum::routing::post(|body: String| async move {
                     (StatusCode::OK, format!("Echo: {}", body))
                 }),
+            )
+            .route(
+                "/api/generate",
+                axum::routing::post(|| async {
+                    (StatusCode::OK, axum::Json(serde_json::json!({
+                        "status": "success",
+                        "route": "pytorch_worker"
+                    })))
+                }),
+            )
+            .route(
+                "/synthesis",
+                axum::routing::post(|| async {
+                    (StatusCode::OK, "mock_wav_bytes")
+                }),
             );
 
         tokio::spawn(async move {
@@ -244,7 +265,8 @@ mod tests {
 
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
         let store = StateStore::new();
-        let proxy_app = create_router(target_port, store);
+        let speech_cpp = crate::speech_cpp::SpeechCppSupervisor::new();
+        let proxy_app = create_router(target_port, store, speech_cpp);
 
         tokio::spawn(async move {
             let _ = axum::serve(proxy_listener, proxy_app)
@@ -301,7 +323,30 @@ mod tests {
         assert_eq!(query_json["outputSamplingRate"], 24000);
         assert_eq!(query_json["kana"], "test");
 
-        // 6. Cleanup
+        // 6. Test PyTorch backend forwarding for /api/generate and /synthesis
+        let gen_res = client
+            .post(format!("http://127.0.0.1:{}/api/generate", proxy_port))
+            .header("Content-Type", "application/json")
+            .body(r#"{"text":"test","inference_backend":"pytorch"}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(gen_res.status(), reqwest::StatusCode::OK);
+        let gen_json: serde_json::Value = gen_res.json().await.unwrap();
+        assert_eq!(gen_json["route"], "pytorch_worker");
+
+        let synth_res = client
+            .post(format!("http://127.0.0.1:{}/synthesis?speaker=0", proxy_port))
+            .header("Content-Type", "application/json")
+            .body(r#"{"text":"test"}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(synth_res.status(), reqwest::StatusCode::OK);
+        let synth_text = synth_res.text().await.unwrap();
+        assert_eq!(synth_text, "mock_wav_bytes");
+
+        // 7. Cleanup
         let _ = shutdown_tx.send(());
     }
 }

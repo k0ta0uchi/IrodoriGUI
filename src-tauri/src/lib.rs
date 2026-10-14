@@ -2,12 +2,14 @@ mod python_manager;
 mod commands;
 mod history_db;
 mod server;
+mod speech_cpp;
 mod state_store;
 mod voicevox;
 
 use history_db::HistoryDb;
 use python_manager::{cleanup_all_python_backends, PythonServerState, PUBLIC_PORT, PYTHON_PORT};
 use server::{start_proxy_server, ProxyServerState};
+use speech_cpp::SpeechCppSupervisor;
 use state_store::StateStore;
 use tauri::{Manager, RunEvent, WindowEvent};
 
@@ -23,6 +25,7 @@ pub fn run() {
     let python_state = PythonServerState::new(PYTHON_PORT, PUBLIC_PORT);
     let history_db = HistoryDb::new();
     let state_store = StateStore::new();
+    let speech_cpp = SpeechCppSupervisor::new();
     
     // Start Python server on app startup (with lingering process detection & kill)
     let _ = python_state.start_server();
@@ -31,9 +34,10 @@ pub fn run() {
     let (proxy_shutdown_tx, proxy_shutdown_rx) = tokio::sync::oneshot::channel();
     let proxy_state = ProxyServerState::new(proxy_shutdown_tx);
     let proxy_store = state_store.clone();
+    let proxy_speech_cpp = speech_cpp.clone();
 
     tauri::async_runtime::spawn(async move {
-        if let Err(e) = start_proxy_server(PUBLIC_PORT, PYTHON_PORT, proxy_store, proxy_shutdown_rx).await {
+        if let Err(e) = start_proxy_server(PUBLIC_PORT, PYTHON_PORT, proxy_store, proxy_speech_cpp, proxy_shutdown_rx).await {
             eprintln!("[Rust Axum Proxy] Server error: {}", e);
         }
     });
@@ -45,6 +49,7 @@ pub fn run() {
         .manage(history_db)
         .manage(proxy_state)
         .manage(state_store)
+        .manage(speech_cpp.clone())
         .invoke_handler(tauri::generate_handler![
             commands::generate_speech,
             commands::preload_model,
@@ -90,6 +95,8 @@ pub fn run() {
                 p_state.stop_server();
                 let proxy_state = window.state::<ProxyServerState>();
                 proxy_state.stop();
+                let speech_state = window.state::<std::sync::Arc<SpeechCppSupervisor>>();
+                speech_state.stop_server();
             }
         })
         .build(tauri::generate_context!())
@@ -98,7 +105,7 @@ pub fn run() {
     // Run the app with clean exit handling
     app.run(|_app_handle, event| match event {
         RunEvent::Exit | RunEvent::ExitRequested { .. } => {
-            println!("[Tauri RunEvent] Application exiting, cleaning up all Python processes...");
+            println!("[Tauri RunEvent] Application exiting, cleaning up all Python and speech.cpp processes...");
             cleanup_all_python_backends(PYTHON_PORT);
         }
         _ => {}

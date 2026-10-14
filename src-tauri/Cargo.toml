@@ -28,6 +28,7 @@ http-body-util = "0.1"
 uuid = { version = "1", features = ["v5"] }
 base64 = "0.22"
 urlencoding = "2.1"
+sha2 = "0.10"
 
 # デバッグ時のビルドキャッシュ・PDB容量肥大化を抑える設定
 [profile.dev]
