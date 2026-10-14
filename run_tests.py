@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Unified Test Runner for IrodoriGUI.
-Executes frontend Vitest tests and backend Python tests, generating an aggregated markdown report.
+Executes frontend Vitest tests, backend Python tests and Rust (cargo) tests, generating an aggregated markdown report.
 """
 
 import datetime
@@ -36,7 +36,7 @@ def main():
     results = []
 
     # 1. Frontend Tests (Vitest)
-    print("\n[1/3] Running Frontend Vitest Suite...")
+    print("\n[1/5] Running Frontend Vitest Suite...")
     code, out, err = run_cmd(["npx", "vitest", "run"], ROOT_DIR)
     passed = (code == 0)
     results.append({
@@ -48,7 +48,7 @@ def main():
     print("  -> " + ("PASS" if passed else "FAIL"))
 
     # 2. Python MCP Server Suite
-    print("\n[2/3] Running Python MCP Server Tests...")
+    print("\n[2/5] Running Python MCP Server Tests...")
     code, out, err = run_cmd([sys.executable, "python_backend/test_mcp.py"], ROOT_DIR)
     passed = (code == 0)
     results.append({
@@ -60,11 +60,35 @@ def main():
     print("  -> " + ("PASS" if passed else "FAIL"))
 
     # 3. Python Backend API Suite
-    print("\n[3/3] Running Python Backend API Tests...")
+    print("\n[3/5] Running Python Backend API Tests...")
     code, out, err = run_cmd([sys.executable, "python_backend/test_backend_api.py"], ROOT_DIR)
     passed = (code == 0)
     results.append({
         "name": "Python Backend API & DB Handlers",
+        "passed": passed,
+        "exit_code": code,
+        "output": out + ("\nSTDERR:\n" + err if err.strip() else ""),
+    })
+    print("  -> " + ("PASS" if passed else "FAIL"))
+
+    # 4. Python speech.cpp Engine Suite
+    print("\n[4/5] Running Python speech.cpp Engine Tests...")
+    code, out, err = run_cmd([sys.executable, "python_backend/test_speech_cpp.py"], ROOT_DIR)
+    passed = (code == 0)
+    results.append({
+        "name": "Python speech.cpp Engine & Voice Sync",
+        "passed": passed,
+        "exit_code": code,
+        "output": out + ("\nSTDERR:\n" + err if err.strip() else ""),
+    })
+    print("  -> " + ("PASS" if passed else "FAIL"))
+
+    # 5. Rust Suite (Tauri backend: VOICEVOX API, speech.cpp supervisor, state store)
+    print("\n[5/5] Running Rust cargo Tests...")
+    code, out, err = run_cmd(["cargo", "test", "--manifest-path", "src-tauri/Cargo.toml"], ROOT_DIR)
+    passed = (code == 0)
+    results.append({
+        "name": "Rust cargo test (src-tauri)",
         "passed": passed,
         "exit_code": code,
         "output": out + ("\nSTDERR:\n" + err if err.strip() else ""),

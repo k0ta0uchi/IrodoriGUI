@@ -13,8 +13,9 @@ use std::sync::Arc;
 
 use crate::server::ProxyConfig;
 use crate::speech_cpp::{
-    character_refs, is_speech_cpp_backend, output_dir, unique_stamp, GenerateResponse, SpeechCppConfig,
-    SpeechCppSupervisor, SpeechError, StageTiming, SynthOptions, SynthesisQuery, TimingBreakdown,
+    character_refs, duration_scale_for_speed_scale, is_speech_cpp_backend, output_dir, postprocess_wav, unique_stamp,
+    GenerateResponse, PostProcess, SpeechCppConfig, SpeechCppSupervisor, SpeechError, StageTiming, SynthOptions,
+    SynthesisQuery, TimingBreakdown,
 };
 use crate::state_store::{get_or_create_speaker_uuid, Character, StateStore};
 use http_body_util::BodyExt;
@@ -331,6 +332,39 @@ fn speech_error_response(prefix: &str, e: &SpeechError) -> axum::response::Respo
         .into_response()
 }
 
+// Handler: /api/backend_status. Python still reports the rest, but the resident speech serve is
+// owned by Rust now, so whether it runs can only be answered here.
+async fn backend_status_handler(State(state): State<Arc<AppState>>) -> axum::response::Response {
+    let url = format!("http://127.0.0.1:{}/api/backend_status", state.proxy_config.target_port);
+    let resp = match state.proxy_config.client.get(&url).send().await {
+        Ok(resp) => resp,
+        Err(e) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                format!("Python backend is unreachable on port {}: {}", state.proxy_config.target_port, e),
+            )
+                .into_response()
+        }
+    };
+    let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    match resp.json::<Value>().await {
+        Ok(mut body) => {
+            if let Some(obj) = body.as_object_mut() {
+                obj.insert("speech_cpp_running".to_string(), json!(state.speech_cpp.is_running()));
+            }
+            (status, Json(body)).into_response()
+        }
+        Err(e) => (StatusCode::BAD_GATEWAY, format!("Invalid backend_status response from Python: {}", e)).into_response(),
+    }
+}
+
+/// Silence padding / volume like the PyTorch backend (D6). A WAV that cannot be processed is an
+/// error rather than being returned unprocessed.
+fn postprocess(mut result: crate::speech_cpp::SynthResult, post: &PostProcess) -> Result<crate::speech_cpp::SynthResult, SpeechError> {
+    result.wav = postprocess_wav(&result.wav, post).map_err(SpeechError::Failed)?;
+    Ok(result)
+}
+
 fn non_empty_str(v: Option<&Value>) -> Option<String> {
     v.and_then(|v| v.as_str())
         .map(str::trim)
@@ -366,6 +400,10 @@ async fn synthesis_handler(
         .or_else(|| non_empty_str(query_json.get("kana")))
         .unwrap_or_else(|| "こんにちは".to_string());
     let speed_scale = query_json.get("speedScale").and_then(|v| v.as_f64()).unwrap_or(1.0);
+    let post = PostProcess {
+        volume: query_json.get("volumeScale").and_then(|v| v.as_f64()).unwrap_or(1.0),
+        ..PostProcess::padding_from(None, &settings)
+    };
 
     // Unknown speaker → first character (VOICEVOX compatibility, D5)
     let characters = state.store.get_characters();
@@ -377,12 +415,13 @@ async fn synthesis_handler(
     let refs = target_char.map(character_refs).unwrap_or_default();
     let opts = SynthOptions {
         instructions: target_char.and_then(|c| c.caption.clone()),
-        speed: Some(speed_scale),
+        duration_scale: Some(duration_scale_for_speed_scale(speed_scale)),
         ..Default::default()
     };
     let cfg = SpeechCppConfig::from_settings(&settings);
 
-    match state.speech_cpp.synthesize(&cfg, refs, &text, &opts).await {
+    let synthesized = state.speech_cpp.synthesize(&cfg, refs, &text, &opts).await;
+    match synthesized.and_then(|r| postprocess(r, &post)) {
         Ok(result) => {
             let out_file = output_dir().join(format!("voicevox_synth_speechcpp_{}.wav", unique_stamp()));
             if let Err(e) = std::fs::write(&out_file, &result.wav) {
@@ -479,9 +518,11 @@ async fn generate_handler(
         speed: params.get("speed").and_then(|v| v.as_f64()),
         duration_scale: params.get("duration_scale").and_then(|v| v.as_f64()),
     };
+    let post = PostProcess::padding_from(Some(&params), &settings);
     let cfg = SpeechCppConfig::from_settings(&settings);
 
-    match state.speech_cpp.synthesize(&cfg, refs, &text, &opts).await {
+    let synthesized = state.speech_cpp.synthesize(&cfg, refs, &text, &opts).await;
+    match synthesized.and_then(|r| postprocess(r, &post)) {
         Ok(result) => {
             let out_file = output_dir().join(format!("irodori_{}_speechcpp_cand1.wav", unique_stamp()));
             if let Err(e) = std::fs::write(&out_file, &result.wav) {
@@ -593,6 +634,7 @@ mod real_binary_tests {
             assert!(Path::new(body["output_paths"][0].as_str().unwrap()).is_file());
         }
         assert_eq!(speech.start_count(), 1, "repeated requests must not restart speech serve");
+        assert!(speech.is_running(), "backend_status must see the resident server");
 
         // VOICEVOX synthesis of the same character: same server, no restart
         let res = client
@@ -630,6 +672,45 @@ mod real_binary_tests {
         let (_, slow) = generate(json!({"text": "長さの比較です。", "character_id": "c1", "seed": 3, "duration_scale": 1.5})).await;
         println!("duration_scale 1.0 -> {} bytes, 1.5 -> {} bytes", wav_len(&normal), wav_len(&slow));
         assert!(wav_len(&slow) > wav_len(&normal));
+
+        // D6: default padding (50 ms + 150 ms of silence, 48 kHz 16-bit) vs. none, same seed
+        let read_samples = |wav: &[u8]| -> (u32, Vec<i16>) {
+            let mut r = hound::WavReader::new(std::io::Cursor::new(wav)).unwrap();
+            let rate = r.spec().sample_rate;
+            (rate, r.samples::<i16>().map(Result::unwrap).collect())
+        };
+        let (_, padded) = generate(json!({"text": "無音の確認です。", "character_id": "c1", "seed": 9})).await;
+        let (_, bare) = generate(json!({"text": "無音の確認です。", "character_id": "c1", "seed": 9, "pad_start_ms": 0, "pad_end_ms": 0})).await;
+        let (rate, padded_samples) = read_samples(&std::fs::read(padded["output_paths"][0].as_str().unwrap()).unwrap());
+        let (_, bare_samples) = read_samples(&std::fs::read(bare["output_paths"][0].as_str().unwrap()).unwrap());
+        println!(
+            "padding: default {} samples vs none {} samples at {} Hz (+{:.3} s)",
+            padded_samples.len(),
+            bare_samples.len(),
+            rate,
+            (padded_samples.len() as f64 - bare_samples.len() as f64) / rate as f64
+        );
+        let (head, tail) = ((rate / 20) as usize, (rate * 3 / 20) as usize);
+        assert_eq!(padded_samples.len(), bare_samples.len() + head + tail);
+        assert!(padded_samples[..head].iter().all(|s| *s == 0));
+        assert!(padded_samples[padded_samples.len() - tail..].iter().all(|s| *s == 0));
+
+        // D6: VOICEVOX volumeScale and speedScale reach the audio
+        let synth = |body: Value| {
+            let client = client.clone();
+            async move {
+                let res = client.post(format!("http://127.0.0.1:{}/synthesis?speaker=7", port)).json(&body).send().await.unwrap();
+                assert_eq!(res.status(), StatusCode::OK);
+                res.bytes().await.unwrap().to_vec()
+            }
+        };
+        let (_, muted) = read_samples(&synth(json!({"text": "音量ゼロ", "volumeScale": 0.0})).await);
+        assert!(!muted.is_empty() && muted.iter().all(|s| *s == 0), "volumeScale 0 must silence the output");
+        let (_, normal_speed) = read_samples(&synth(json!({"text": "話速の比較をしています。", "speedScale": 1.0})).await);
+        let (_, fast) = read_samples(&synth(json!({"text": "話速の比較をしています。", "speedScale": 2.0})).await);
+        println!("speedScale 1.0 -> {} samples, 2.0 -> {} samples", normal_speed.len(), fast.len());
+        assert!(fast.len() < normal_speed.len());
+        assert_eq!(speech.start_count(), 1);
 
         // Same seed twice: reported only (GPU kernels may not be bit-exact)
         let (_, s1) = generate(json!({"text": "シードの確認", "character_id": "c1", "seed": 5})).await;
@@ -683,5 +764,6 @@ pub fn add_voicevox_routes(router: Router<Arc<AppState>>) -> Router<Arc<AppState
         .route("/api/generate", post(generate_handler))
         .route("/api/sync_characters", post(sync_characters_handler))
         .route("/api/sync_settings", post(sync_settings_handler))
+        .route("/api/backend_status", get(backend_status_handler))
 }
 

@@ -1,13 +1,14 @@
 mod python_manager;
 mod commands;
 mod history_db;
+mod process_guard;
 mod server;
 mod speech_cpp;
 mod state_store;
 mod voicevox;
 
 use history_db::HistoryDb;
-use python_manager::{cleanup_all_python_backends, PythonServerState, PUBLIC_PORT, PYTHON_PORT};
+use python_manager::{cleanup_all_python_backends, kill_processes_on_port, PythonServerState, PUBLIC_PORT, PYTHON_PORT};
 use server::{start_proxy_server, ProxyServerState};
 use speech_cpp::SpeechCppSupervisor;
 use state_store::StateStore;
@@ -27,6 +28,10 @@ pub fn run() {
     let state_store = StateStore::new();
     let speech_cpp = SpeechCppSupervisor::new();
     
+    // A previous instance that crashed may still hold the public port; only listeners are killed,
+    // so clients connected to 50021 (YMM4, OneComme) are left alone.
+    kill_processes_on_port(PUBLIC_PORT);
+
     // Start Python server on app startup (with lingering process detection & kill)
     let _ = python_state.start_server();
 

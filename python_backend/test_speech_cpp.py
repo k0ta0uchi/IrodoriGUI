@@ -251,7 +251,8 @@ class TestSpeechCppEngine(unittest.TestCase):
                 "steps": 20,
             }
 
-            with patch("irodori_bridge_server.get_speech_cpp_engine", return_value=mock_engine):
+            with patch("irodori_bridge_server.get_speech_cpp_engine", return_value=mock_engine), \
+                 patch("irodori_bridge_server.OUTPUT_DIR", Path(self._tmp_dir())):
                 IrodoriBridgeHandler.handle_speech_cpp_generate(mock_handler, params)
 
             self.assertEqual(sent_response.get("status"), 200)

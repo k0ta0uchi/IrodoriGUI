@@ -141,24 +141,44 @@ pub fn kill_pid(pid: u32) {
     }
 }
 
+/// PIDs listening on `port` in `netstat -ano` output. Only listening sockets count (local address
+/// on `port`, foreign address unbound): clients connected to the port, such as YMM4 or OneComme
+/// talking to 50021, also show up in netstat with that port and must never be killed.
+pub fn listening_pids(netstat_output: &str, port: u16) -> Vec<u32> {
+    let suffix = format!(":{}", port);
+    let mut pids = Vec::new();
+    for line in netstat_output.lines() {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        // TCP: proto local foreign state pid / UDP: proto local foreign pid
+        if parts.len() < 4 || !parts[0].eq_ignore_ascii_case("tcp") {
+            continue;
+        }
+        let (local, foreign) = (parts[1], parts[2]);
+        let unbound = matches!(foreign, "0.0.0.0:0" | "[::]:0" | "*:*");
+        if !local.ends_with(&suffix) || !unbound {
+            continue;
+        }
+        if let Some(pid) = parts.last().and_then(|p| p.parse::<u32>().ok()) {
+            if pid > 0 && !pids.contains(&pid) {
+                pids.push(pid);
+            }
+        }
+    }
+    pids
+}
+
+/// Kill whatever process (other than this one) is listening on `port`.
 pub fn kill_processes_on_port(port: u16) {
     #[cfg(target_os = "windows")]
     {
-        let output = Command::new("cmd")
-            .args(["/C", &format!("netstat -ano | findstr :{}", port)])
-            .output();
+        let output = Command::new("netstat").arg("-ano").output();
 
         if let Ok(out) = output {
             let text = String::from_utf8_lossy(&out.stdout);
-            for line in text.lines() {
-                let parts: Vec<&str> = line.split_whitespace().collect();
-                if let Some(pid_str) = parts.last() {
-                    if let Ok(pid) = pid_str.parse::<u32>() {
-                        if pid > 0 && pid != std::process::id() {
-                            println!("[Rust ProcessManager] Found lingering process PID {} on port {}, terminating...", pid, port);
-                            kill_pid(pid);
-                        }
-                    }
+            for pid in listening_pids(&text, port) {
+                if pid != std::process::id() {
+                    println!("[Rust ProcessManager] Found lingering process PID {} listening on port {}, terminating...", pid, port);
+                    kill_pid(pid);
                 }
             }
         }
@@ -187,9 +207,6 @@ pub fn cleanup_all_python_backends(port: u16) {
         kill_pid(pid);
     }
     kill_processes_on_port(port);
-    if port != PUBLIC_PORT {
-        kill_processes_on_port(PUBLIC_PORT);
-    }
     kill_zombie_bridge_servers();
 }
 
@@ -444,5 +461,33 @@ impl PythonServerState {
 impl Drop for PythonServerState {
     fn drop(&mut self) {
         self.stop_server();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NETSTAT: &str = "
+Active Connections
+
+  Proto  Local Address          Foreign Address        State           PID
+  TCP    0.0.0.0:135            0.0.0.0:0              LISTENING       1200
+  TCP    127.0.0.1:50021        0.0.0.0:0              LISTENING       4000
+  TCP    127.0.0.1:50030        0.0.0.0:0              LISTENING       5000
+  TCP    127.0.0.1:50021        127.0.0.1:61234        ESTABLISHED     4000
+  TCP    127.0.0.1:61234        127.0.0.1:50021        ESTABLISHED     7777
+  TCP    127.0.0.1:61300        127.0.0.1:50021        TIME_WAIT       0
+  TCP    127.0.0.1:500210       0.0.0.0:0              LISTENING       9999
+  TCP    [::]:50021             [::]:0                 LISTENING       4001
+  UDP    0.0.0.0:50021          *:*                                    8888
+";
+
+    #[test]
+    fn only_listeners_on_the_port_are_targeted() {
+        // 7777 is a client (YMM4) connected to 50021 and must not be killed
+        assert_eq!(listening_pids(NETSTAT, 50021), vec![4000, 4001]);
+        assert_eq!(listening_pids(NETSTAT, 50030), vec![5000]);
+        assert!(listening_pids(NETSTAT, 61234).is_empty());
     }
 }
