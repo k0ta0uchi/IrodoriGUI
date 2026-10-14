@@ -516,6 +516,11 @@ impl SpeechCppSupervisor {
         self.start_count.load(Ordering::SeqCst)
     }
 
+    /// Whether the resident `speech serve` process is alive.
+    pub fn is_running(&self) -> bool {
+        self.child_alive()
+    }
+
     fn child_alive(&self) -> bool {
         match self.child.lock().as_mut() {
             Some(child) => matches!(child.try_wait(), Ok(None)),

@@ -253,6 +253,16 @@ mod tests {
                 axum::routing::post(|| async {
                     (StatusCode::OK, "mock_wav_bytes")
                 }),
+            )
+            .route(
+                "/api/backend_status",
+                axum::routing::get(|| async {
+                    axum::Json(serde_json::json!({
+                        "status": "ok",
+                        "current_backend": "speech_cpp",
+                        "speech_cpp_running": true
+                    }))
+                }),
             );
 
         tokio::spawn(async move {
@@ -348,7 +358,18 @@ mod tests {
         let synth_text = synth_res.text().await.unwrap();
         assert_eq!(synth_text, "mock_wav_bytes");
 
-        // 7. Cleanup
+        // 7. backend_status: Python's report, with speech_cpp_running answered by Rust (not running here)
+        let status_res = client
+            .get(format!("http://127.0.0.1:{}/api/backend_status", proxy_port))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(status_res.status(), reqwest::StatusCode::OK);
+        let status_json: serde_json::Value = status_res.json().await.unwrap();
+        assert_eq!(status_json["current_backend"], "speech_cpp");
+        assert_eq!(status_json["speech_cpp_running"], false);
+
+        // 8. Cleanup
         let _ = shutdown_tx.send(());
     }
 }

@@ -331,6 +331,32 @@ fn speech_error_response(prefix: &str, e: &SpeechError) -> axum::response::Respo
         .into_response()
 }
 
+// Handler: /api/backend_status. Python still reports the rest, but the resident speech serve is
+// owned by Rust now, so whether it runs can only be answered here.
+async fn backend_status_handler(State(state): State<Arc<AppState>>) -> axum::response::Response {
+    let url = format!("http://127.0.0.1:{}/api/backend_status", state.proxy_config.target_port);
+    let resp = match state.proxy_config.client.get(&url).send().await {
+        Ok(resp) => resp,
+        Err(e) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                format!("Python backend is unreachable on port {}: {}", state.proxy_config.target_port, e),
+            )
+                .into_response()
+        }
+    };
+    let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    match resp.json::<Value>().await {
+        Ok(mut body) => {
+            if let Some(obj) = body.as_object_mut() {
+                obj.insert("speech_cpp_running".to_string(), json!(state.speech_cpp.is_running()));
+            }
+            (status, Json(body)).into_response()
+        }
+        Err(e) => (StatusCode::BAD_GATEWAY, format!("Invalid backend_status response from Python: {}", e)).into_response(),
+    }
+}
+
 fn non_empty_str(v: Option<&Value>) -> Option<String> {
     v.and_then(|v| v.as_str())
         .map(str::trim)
@@ -593,6 +619,7 @@ mod real_binary_tests {
             assert!(Path::new(body["output_paths"][0].as_str().unwrap()).is_file());
         }
         assert_eq!(speech.start_count(), 1, "repeated requests must not restart speech serve");
+        assert!(speech.is_running(), "backend_status must see the resident server");
 
         // VOICEVOX synthesis of the same character: same server, no restart
         let res = client
@@ -683,5 +710,6 @@ pub fn add_voicevox_routes(router: Router<Arc<AppState>>) -> Router<Arc<AppState
         .route("/api/generate", post(generate_handler))
         .route("/api/sync_characters", post(sync_characters_handler))
         .route("/api/sync_settings", post(sync_settings_handler))
+        .route("/api/backend_status", get(backend_status_handler))
 }
 
