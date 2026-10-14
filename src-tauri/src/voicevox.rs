@@ -272,6 +272,8 @@ async fn sync_settings_handler(
     match state.store.save_settings(settings.clone(), Some(target_port)) {
         Ok(_) => {
             apply_speech_cpp_settings_change(&state.speech_cpp, &state.store, &previous, &settings);
+            let backend = settings.get("inference_backend").and_then(|v| v.as_str()).unwrap_or("pytorch").to_string();
+            tokio::task::spawn_blocking(move || crate::python_manager::on_backend_selected(&backend));
             (StatusCode::OK, Json(json!({ "status": "ok", "settings": settings })))
         }
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))),
@@ -337,11 +339,7 @@ pub(crate) async fn forward_to_python(
                 (StatusCode::INTERNAL_SERVER_ERROR, "Failed to build stream body").into_response()
             })
         }
-        Err(e) => (
-            StatusCode::BAD_GATEWAY,
-            format!("Python backend is unreachable on port {}: {}", state.proxy_config.target_port, e),
-        )
-            .into_response(),
+        Err(e) => crate::server::python_unavailable(state.proxy_config.target_port, &e),
     }
 }
 

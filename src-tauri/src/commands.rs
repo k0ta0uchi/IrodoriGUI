@@ -16,12 +16,23 @@ pub struct StatusResponse {
 
 
 
+/// (Re)start the Python worker, if PyTorch is the selected backend. Returns whether it was started.
+fn restart_worker_if_pytorch(state: &PythonServerState, store: &std::sync::Arc<crate::state_store::StateStore>) -> Result<bool, String> {
+    let cfg = state.config.lock().map_err(|e| e.to_string())?.clone();
+    if crate::python_manager::selected_backend(store, &cfg) == "speech_cpp" {
+        return Ok(false);
+    }
+    state.start_server()?;
+    crate::python_manager::push_state_when_ready(state.port, store.clone());
+    Ok(true)
+}
+
 #[tauri::command]
 pub async fn restart_python_server(
     state: State<'_, PythonServerState>,
+    store: State<'_, std::sync::Arc<crate::state_store::StateStore>>,
 ) -> Result<bool, String> {
-    state.start_server()?;
-    Ok(true)
+    restart_worker_if_pytorch(&state, store.inner())
 }
 
 #[tauri::command]
@@ -35,6 +46,7 @@ pub async fn get_irodori_root(
 #[tauri::command]
 pub async fn set_irodori_root(
     state: State<'_, PythonServerState>,
+    store: State<'_, std::sync::Arc<crate::state_store::StateStore>>,
     path: String,
 ) -> Result<bool, String> {
     let current_backend = {
@@ -46,7 +58,7 @@ pub async fn set_irodori_root(
         inference_backend: current_backend,
     };
     state.save_config(new_cfg)?;
-    let _ = state.start_server();
+    let _ = restart_worker_if_pytorch(&state, store.inner());
     Ok(true)
 }
 
@@ -659,6 +671,8 @@ pub async fn save_generation_settings(
     let previous = store.get_settings();
     store.save_settings(settings.clone(), Some(python_port))?;
     crate::voicevox::apply_speech_cpp_settings_change(&speech_cpp, &store, &previous, &settings);
+    let backend = settings.get("inference_backend").and_then(|v| v.as_str()).unwrap_or("pytorch").to_string();
+    tauri::async_runtime::spawn_blocking(move || crate::python_manager::on_backend_selected(&backend));
     Ok(true)
 }
 
