@@ -108,11 +108,9 @@ pub async fn file_handler(Query(q): Query<FileQuery>) -> Response {
     let Some(path) = q.path.filter(|p| !p.trim().is_empty()) else {
         return (StatusCode::BAD_REQUEST, Json(json!({"error": "Missing path parameter"}))).into_response();
     };
-    if !Path::new(&path).is_file() {
-        return (StatusCode::NOT_FOUND, Json(json!({"error": "File not found"}))).into_response();
-    }
+    // Same answer whether or not the file exists, so a web page cannot probe for files
     let Some(target) = resolve_inside(&output_dir(), &path) else {
-        return forbidden("出力フォルダ以外のファイルは取得できません");
+        return forbidden("出力フォルダ内に該当するファイルがありません");
     };
     match tokio::fs::read(&target).await {
         Ok(data) => {
@@ -177,6 +175,16 @@ mod tests {
         assert!(!is_app_origin("https://evil.example"));
         assert!(!is_app_origin("null"));
         assert!(!is_app_origin("http://localhost:8080"));
+    }
+
+    #[tokio::test]
+    async fn file_route_does_not_reveal_whether_outside_files_exist() {
+        let existing = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml").to_string();
+        let missing = concat!(env!("CARGO_MANIFEST_DIR"), "/no_such_file.txt").to_string();
+        let a = file_handler(Query(FileQuery { path: Some(existing) })).await;
+        let b = file_handler(Query(FileQuery { path: Some(missing) })).await;
+        assert_eq!(a.status(), StatusCode::FORBIDDEN);
+        assert_eq!(b.status(), StatusCode::FORBIDDEN);
     }
 
     #[test]

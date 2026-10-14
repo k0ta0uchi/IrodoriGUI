@@ -262,13 +262,27 @@ async fn sync_characters_handler(
     }
 }
 
-// Handler: /api/sync_settings
+/// `update` applied over `base` key by key (like Python's `dict.update`), so a caller sending a few
+/// keys (e.g. the MCP `update_settings` tool) does not wipe the others.
+pub fn merge_settings(base: &Value, update: &serde_json::Map<String, Value>) -> Value {
+    let mut merged = base.as_object().cloned().unwrap_or_default();
+    for (k, v) in update {
+        merged.insert(k.clone(), v.clone());
+    }
+    Value::Object(merged)
+}
+
+// Handler: /api/sync_settings — merges the given keys into the stored settings
 async fn sync_settings_handler(
     State(state): State<Arc<AppState>>,
-    Json(settings): Json<Value>,
+    Json(update): Json<Value>,
 ) -> impl IntoResponse {
+    let Some(update) = update.as_object() else {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "Invalid settings sync data: an object is required" })));
+    };
     let target_port = state.proxy_config.target_port;
     let previous = state.store.get_settings();
+    let settings = merge_settings(&previous, update);
     match state.store.save_settings(settings.clone(), Some(target_port)) {
         Ok(_) => {
             apply_speech_cpp_settings_change(&state.speech_cpp, &state.store, &previous, &settings);
@@ -789,3 +803,16 @@ pub fn add_voicevox_routes(router: Router<Arc<AppState>>) -> Router<Arc<AppState
         .route("/api/sync_settings", post(sync_settings_handler))
 }
 
+
+#[cfg(test)]
+mod settings_tests {
+    use super::*;
+
+    #[test]
+    fn partial_settings_update_keeps_other_keys() {
+        let base = json!({"inference_backend": "speech_cpp", "num_steps": 20, "pad_end_ms": 150});
+        let update = json!({"num_steps": 30});
+        let merged = merge_settings(&base, update.as_object().unwrap());
+        assert_eq!(merged, json!({"inference_backend": "speech_cpp", "num_steps": 30, "pad_end_ms": 150}));
+    }
+}

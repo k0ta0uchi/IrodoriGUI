@@ -280,7 +280,13 @@ mod tests {
             let res = client.get(url(path)).send().await.unwrap();
             assert_eq!(res.status(), reqwest::StatusCode::OK, "{}", path);
         }
-        let debug = client.post(url("/api/set_debug_logs")).body(r#"{"enabled": true}"#).send().await.unwrap();
+        // A partial settings update (MCP `update_settings`) merges: the backend stays speech.cpp
+        let partial = client.post(url("/api/sync_settings")).body(r#"{"num_steps": 30}"#).header("Content-Type", "application/json").send().await.unwrap();
+        assert_eq!(partial.status(), reqwest::StatusCode::OK);
+        let merged: serde_json::Value = client.get(url("/api/status")).send().await.unwrap().json().await.unwrap();
+        assert_eq!(merged["inference_backend"], "speech_cpp", "a partial update must not reset the backend");
+
+                let debug = client.post(url("/api/set_debug_logs")).body(r#"{"enabled": true}"#).send().await.unwrap();
         assert_eq!(debug.status(), reqwest::StatusCode::OK);
 
         // Python-only routes: a clear 503, never a 502
