@@ -190,7 +190,7 @@ UI (React) ──invoke()/convertFileSrc──> Tauri/Rust
     - 文頭・文末無音パディング（`pad_start_ms` / `pad_end_ms`）の speech.cpp 経路への適用（F13。現状未実装）。
     - VOICEVOX `speedScale` → `duration_scale = 1 / max(0.2, speedScale)`、`volumeScale` の speech.cpp 経路への反映（F13。現状未実装）。
 - **ルーティング**: backend = `speech_cpp` なら Rust 内で完結、`pytorch` なら Python ワーカー（:50030 の `/api/generate` 等）に**解決済みパラメータ**で委譲。
-- **受け入れ条件**: speech.cpp 選択時、Python プロセスが起動していない状態で UI 生成と VOICEVOX `/synthesis` が成功。「既存挙動の移植」部分の出力 WAV はステップ3以前と同等（長さ・サンプルレート）。「新規挙動」は別途、適用前後の差分を報告する。
+- **受け入れ条件**: speech.cpp 選択時、UI 生成と VOICEVOX `/synthesis` の合成が Python を経由せずに成功する（`/api/file` 等の周辺機能はステップ5まで Python に残るため、Python プロセスの停止はステップ5の条件とする）。確認は `src-tauri/src/voicevox.rs` の `real_binary_tests`（`SPEECH_EXE` / `SPEECH_REF_WAV` / `SPEECH_REF_WAV2` を指定して `cargo test -- --ignored`）で行う。「既存挙動の移植」部分の出力 WAV はステップ3以前と同等（長さ・サンプルレート）。「新規挙動」は別途、適用前後の差分を報告する。
 - **確認方法**: ベンチマーク、YMM4 手動、Rust 側の単体テスト（`cargo test`）を追加。
 
 ### ステップ5: 周辺機能の Rust 移植と Python のワーカー化完了
@@ -221,7 +221,7 @@ UI (React) ──invoke()/convertFileSrc──> Tauri/Rust
 | # | 内容 | 推奨 | 決定ステータス |
 |---|---|---|---|
 | D1 | Python 起動時のバックエンド判定方法（ステップ1-b） | 案A: `AppConfig` に `inference_backend` を永続化し Rust が起動引数を決定 | **【決定】案A 採用**（Rust の `AppConfig` に保存し、`set_inference_backend` コマンドで同期。speech.cpp 選択時は `--preload` を付与せず起動） |
-| D2 | serve 再起動中のリクエスト扱い（待機 or 503） | タイムアウト付き待機（例: 60 秒）、超過で 503 + 明確なメッセージ | **【決定】タイムアウト付き待機（60秒）採用**（再起動完了まで待機し、60秒超過時に 503 と分かりやすいメッセージを返却） |
+| D2 | serve 再起動中のリクエスト扱い（待機 or 503） | タイムアウト付き待機（例: 60 秒）、超過で 503 + 明確なメッセージ | **【決定】タイムアウト付き待機（60秒）採用**（再起動完了まで待機し、60秒超過時に 503 と分かりやすいメッセージを返却）。ステップ4の Rust 実装（`SpeechCppSupervisor::ensure_running`）で実装済み。Python 版（ステップ1）はサーバー失敗時に同じボイスのまま CLI で継続する |
 | D3 | 状態の永続化先（`config.json` 拡張 or SQLite） | キャラクター数が多くなる想定なら SQLite、そうでなければ `config.json` | ステップ3着手時に決定 |
 | D4 | `/api/file` を外部互換のために残すか | UI は asset protocol に移行し、HTTP 版は許可ディレクトリ制限付きで残す | ステップ5着手時に決定 |
 | D5 | キャラクター 0 件 / 該当なし時の VOICEVOX 合成の挙動（現状: 参照音声なしで黙って成功、F8） | 0 件時は明確なエラー、該当なし時は先頭キャラへフォールバック（現行互換） | ステップ3着手時に決定 |

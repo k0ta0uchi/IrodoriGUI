@@ -341,8 +341,10 @@ pub async fn generate_speech(
     state: State<'_, PythonServerState>,
     params: Value,
 ) -> Result<Value, String> {
-    let port = state.port;
+    // Through the public Axum port, so speech.cpp requests are served by Rust and PyTorch ones forwarded
+    let port = state.public_port;
     let client = reqwest::Client::builder()
+        .no_proxy()
         .timeout(std::time::Duration::from_secs(600))
         .build()
         .map_err(|e| e.to_string())?;
@@ -648,10 +650,12 @@ pub async fn get_characters(
 pub async fn save_characters(
     store: State<'_, std::sync::Arc<crate::state_store::StateStore>>,
     python_state: State<'_, PythonServerState>,
+    speech_cpp: State<'_, std::sync::Arc<crate::speech_cpp::SpeechCppSupervisor>>,
     characters: Vec<crate::state_store::Character>,
 ) -> Result<bool, String> {
     let python_port = python_state.port;
-    store.save_characters(characters, Some(python_port))?;
+    store.save_characters(characters.clone(), Some(python_port))?;
+    speech_cpp.schedule_voice_sync(characters, store.get_settings());
     Ok(true)
 }
 
@@ -666,10 +670,13 @@ pub async fn get_generation_settings(
 pub async fn save_generation_settings(
     store: State<'_, std::sync::Arc<crate::state_store::StateStore>>,
     python_state: State<'_, PythonServerState>,
+    speech_cpp: State<'_, std::sync::Arc<crate::speech_cpp::SpeechCppSupervisor>>,
     settings: Value,
 ) -> Result<bool, String> {
     let python_port = python_state.port;
-    store.save_settings(settings, Some(python_port))?;
+    let previous = store.get_settings();
+    store.save_settings(settings.clone(), Some(python_port))?;
+    crate::voicevox::apply_speech_cpp_settings_change(&speech_cpp, &store, &previous, &settings);
     Ok(true)
 }
 

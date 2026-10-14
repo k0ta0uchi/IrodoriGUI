@@ -482,6 +482,9 @@ def sync_speech_cpp_voices_async(characters: list[dict[str, Any]]) -> None:
             # Do not compile voices or touch speech serve while another backend is active
             if GLOBAL_SETTINGS.get("inference_backend", "pytorch") != "speech_cpp":
                 return
+            # When launched by the Tauri app, Rust compiles and registers the voices itself
+            if os.environ.get("IRODORI_RUST_MANAGES_SPEECH_CPP") == "1":
+                return
             engine = get_speech_cpp_engine(
                 binary_path=GLOBAL_SETTINGS.get("speech_cpp_binary", "speech"),
                 model_path=GLOBAL_SETTINGS.get("speech_cpp_model", "irodori-tts-mf"),

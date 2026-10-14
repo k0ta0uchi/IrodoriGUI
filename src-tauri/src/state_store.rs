@@ -51,6 +51,11 @@ impl StateStore {
             .map(PathBuf::from)
             .unwrap_or_else(|_| PathBuf::from("."))
             .join("irodori-gui");
+        Self::with_dir(app_dir)
+    }
+
+    /// Store backed by `characters.json` / `settings.json` in `app_dir`.
+    pub fn with_dir(app_dir: PathBuf) -> Arc<Self> {
         let _ = fs::create_dir_all(&app_dir);
 
         let characters_path = app_dir.join("characters.json");
