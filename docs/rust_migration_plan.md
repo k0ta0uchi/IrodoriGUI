@@ -226,6 +226,7 @@ UI (React) ──invoke()/convertFileSrc──> Tauri/Rust
 | D4 | `/api/file` を外部互換のために残すか | UI は asset protocol に移行し、HTTP 版は許可ディレクトリ制限付きで残す | ステップ5着手時に決定 |
 | D5 | キャラクター 0 件 / 該当なし時の VOICEVOX 合成の挙動（現状: 参照音声なしで黙って成功、F8） | 0 件時は明確なエラー、該当なし時は先頭キャラへフォールバック（現行互換） | ステップ3着手時に決定 |
 | D6 | speech.cpp 経路への無音パディング・speedScale/volumeScale 反映（F13）を導入するか | 導入する。ただし移植とは別コミットにして差分を明示 | ステップ4着手時に決定 |
+| D7 | PyTorch 選択中もボイス（`.voice.gguf`）を事前コンパイルしておくか | — | **【決定】しない**（2026-10-14 ユーザー判断）。ボイス同期は `inference_backend == "speech_cpp"` のときだけ実行し、speech.cpp への切替時・モデル変更時に開始する。`register_voices` は起動中の serve だけを再起動し、停止中なら次回起動時に登録ボイスを付与する |
 
 ---
 

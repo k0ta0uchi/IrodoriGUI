@@ -479,6 +479,9 @@ def sync_speech_cpp_voices_async(characters: list[dict[str, Any]]) -> None:
         try:
             if get_speech_cpp_engine is None:
                 return
+            # Do not compile voices or touch speech serve while another backend is active
+            if GLOBAL_SETTINGS.get("inference_backend", "pytorch") != "speech_cpp":
+                return
             engine = get_speech_cpp_engine(
                 binary_path=GLOBAL_SETTINGS.get("speech_cpp_binary", "speech"),
                 model_path=GLOBAL_SETTINGS.get("speech_cpp_model", "irodori-tts-mf"),
@@ -516,8 +519,9 @@ def sync_speech_cpp_voices_async(characters: list[dict[str, Any]]) -> None:
                 except Exception as ex:
                     print(f"[IrodoriBridge] Failed to compile voice for character {c.get('name')}: {ex}", file=sys.stderr, flush=True)
 
-            # Final check: only apply registration if this worker is still the latest generation
-            if gen_id == _VOICE_SYNC_GENERATION and voice_map:
+            # Final check: only apply registration if this worker is still the latest generation.
+            # An empty map is applied too, so voices of removed characters are unregistered.
+            if gen_id == _VOICE_SYNC_GENERATION:
                 print(f"[IrodoriBridge] Registering {len(voice_map)} voice profile(s) (gen {gen_id}) with speech.cpp resident server: {list(voice_map.keys())}", flush=True)
                 engine.register_voices(voice_map, debounce_sec=1.5)
         except Exception as e:
@@ -972,6 +976,8 @@ class IrodoriBridgeHandler(BaseHTTPRequestHandler):
                     GLOBAL_SETTINGS["speech_cpp_port"] = int(data["speech_cpp_port"])
 
                 print(f"[IrodoriBridge] Backend switched: {old_backend} -> {new_backend}", flush=True)
+                if new_backend == "speech_cpp" and CHARACTERS_CACHE:
+                    sync_speech_cpp_voices_async(list(CHARACTERS_CACHE))
                 self._send_json(200, {
                     "status": "ok",
                     "previous_backend": old_backend,
@@ -1044,7 +1050,14 @@ class IrodoriBridgeHandler(BaseHTTPRequestHandler):
             try:
                 data = json.loads(raw_data.decode("utf-8"))
                 if isinstance(data, dict):
+                    prev_model = GLOBAL_SETTINGS.get("speech_cpp_model")
+                    prev_backend = GLOBAL_SETTINGS.get("inference_backend", "pytorch")
                     GLOBAL_SETTINGS.update(data)
+                    # Sync voices when speech.cpp becomes active, or when its model changes (voice gguf is model-specific)
+                    if GLOBAL_SETTINGS.get("inference_backend") == "speech_cpp" and CHARACTERS_CACHE and (
+                        prev_backend != "speech_cpp" or GLOBAL_SETTINGS.get("speech_cpp_model") != prev_model
+                    ):
+                        sync_speech_cpp_voices_async(list(CHARACTERS_CACHE))
                     if DEBUG_LOGS_ENABLED:
                         print(f"[IrodoriBridge] Synced settings from UI: {GLOBAL_SETTINGS}", flush=True)
                     self._send_json(200, {"status": "ok", "settings": GLOBAL_SETTINGS})
@@ -1676,11 +1689,9 @@ class IrodoriBridgeHandler(BaseHTTPRequestHandler):
                         target_char = c
                         break
 
-            # Fallback to CHARACTERS_CACHE if no direct reference audio was provided
+            # Use the resolved character's references only if no direct reference audio was provided.
+            # Never substitute another character when none was specified (no silent fallback).
             if not target_refs:
-                if target_char is None and CHARACTERS_CACHE:
-                    target_char = CHARACTERS_CACHE[0]
-
                 if target_char:
                     char_refs = target_char.get("ref_wavs") or []
                     char_embed = target_char.get("speaker_embed")

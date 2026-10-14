@@ -315,6 +315,10 @@ class SpeechCppEngine:
                     pass
 
             def _do_restart():
+                # Only restart a running server; a stopped server picks up the voices on its next start_server()
+                if not self.is_running():
+                    print(f"[SpeechCppEngine] speech serve is not running; {len(self._registered_voices)} voice(s) will be attached on next start.", flush=True)
+                    return
                 print(f"[SpeechCppEngine] Restarting speech serve with {len(self._registered_voices)} registered voice(s): {list(self._registered_voices.keys())}", flush=True)
                 try:
                     self.stop_server()
@@ -782,7 +786,9 @@ def get_speech_cpp_engine(
         ):
             preserved_voices: Dict[str, str] = {}
             if _GLOBAL_SPEECH_ENGINE is not None:
-                preserved_voices = dict(_GLOBAL_SPEECH_ENGINE._registered_voices)
+                # Voice gguf files are compiled per model; carry them over only when the model is unchanged
+                if _GLOBAL_SPEECH_ENGINE.model_path == model_path:
+                    preserved_voices = dict(_GLOBAL_SPEECH_ENGINE._registered_voices)
                 _GLOBAL_SPEECH_ENGINE.stop_server()
             _GLOBAL_SPEECH_ENGINE = SpeechCppEngine(
                 binary_path=binary_path,

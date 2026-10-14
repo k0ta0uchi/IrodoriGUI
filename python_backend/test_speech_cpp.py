@@ -6,6 +6,7 @@ Ensures capability matrix, parameter sanitization, error reporting, and engine l
 
 import os
 import sys
+import threading
 import unittest
 from pathlib import Path
 
@@ -259,6 +260,124 @@ class TestSpeechCppEngine(unittest.TestCase):
         finally:
             CHARACTERS_CACHE.clear()
             CHARACTERS_CACHE.extend(orig_cache)
+
+    def test_handle_speech_cpp_generate_no_ref_does_not_substitute_first_character(self):
+        """No character selected + no reference must not fall back to the first cached character."""
+        from unittest.mock import patch, MagicMock
+        from irodori_bridge_server import IrodoriBridgeHandler, CHARACTERS_CACHE
+
+        mock_handler = MagicMock()
+        sent_response = {}
+        def mock_send_json(status, data):
+            sent_response["status"] = status
+        mock_handler._send_json = mock_send_json
+
+        mock_engine = MagicMock()
+        mock_engine.synthesize.return_value = (b"RIFFdummydata", 0.1)
+        mock_engine.last_run_stats = {}
+        mock_engine._registered_voices = {}
+
+        orig_cache = list(CHARACTERS_CACHE)
+        CHARACTERS_CACHE.clear()
+        CHARACTERS_CACHE.append({
+            "id": "char_first",
+            "speaker_id": 0,
+            "name": "先頭キャラ",
+            "caption": "first-caption",
+            "ref_wavs": [str(Path(__file__).resolve())],
+        })
+
+        try:
+            # UI payload when no character is selected and no reference audio is set
+            params = {"text": "参照なしで生成", "no_ref": True}
+            with patch("irodori_bridge_server.get_speech_cpp_engine", return_value=mock_engine), \
+                 patch("irodori_bridge_server.OUTPUT_DIR", Path(self._tmp_dir())):
+                IrodoriBridgeHandler.handle_speech_cpp_generate(mock_handler, params)
+
+            self.assertEqual(sent_response.get("status"), 200)
+            kwargs = mock_engine.synthesize.call_args.kwargs
+            self.assertIsNone(kwargs.get("voice_wav"))
+            self.assertIsNone(kwargs.get("instructions"))
+        finally:
+            CHARACTERS_CACHE.clear()
+            CHARACTERS_CACHE.extend(orig_cache)
+
+    def test_get_engine_drops_voices_when_model_changes(self):
+        """Voice gguf files are model-specific and must not be carried over to another model."""
+        import speech_cpp_engine as sce
+
+        orig_engine = sce._GLOBAL_SPEECH_ENGINE
+        try:
+            sce._GLOBAL_SPEECH_ENGINE = None
+            engine_a = sce.get_speech_cpp_engine(binary_path="speech", model_path="model-a", device="cpu", port=8089)
+            engine_a._registered_voices = {"spk_0": str(Path(__file__).resolve())}
+
+            # Same model, different port: voices are carried over
+            engine_a2 = sce.get_speech_cpp_engine(binary_path="speech", model_path="model-a", device="cpu", port=8090)
+            self.assertIsNot(engine_a2, engine_a)
+            self.assertIn("spk_0", engine_a2._registered_voices)
+
+            # Different model: voices are dropped
+            engine_b = sce.get_speech_cpp_engine(binary_path="speech", model_path="model-b", device="cpu", port=8090)
+            self.assertEqual(engine_b._registered_voices, {})
+        finally:
+            sce._GLOBAL_SPEECH_ENGINE = orig_engine
+
+    def test_voice_sync_unregisters_when_no_character_has_voice(self):
+        """When no character has reference audio, an empty voice map must still be registered."""
+        from unittest.mock import patch, MagicMock
+        import irodori_bridge_server as bridge
+
+        mock_engine = MagicMock()
+        with patch.object(bridge, "get_speech_cpp_engine", return_value=mock_engine), \
+             patch.dict(bridge.GLOBAL_SETTINGS, {"inference_backend": "speech_cpp"}):
+            bridge.sync_speech_cpp_voices_async([{"id": "c1", "speaker_id": 1, "name": "参照なし", "ref_wavs": []}])
+            self._join_voice_sync_workers()
+
+        mock_engine.register_voices.assert_called_once()
+        self.assertEqual(mock_engine.register_voices.call_args[0][0], {})
+
+    def test_voice_sync_skipped_when_pytorch_backend_active(self):
+        """While PyTorch is the active backend, voices must not be compiled and speech serve must not be touched."""
+        from unittest.mock import patch, MagicMock
+        import irodori_bridge_server as bridge
+
+        mock_engine = MagicMock()
+        mock_engine.get_or_create_voice_file.return_value = str(Path(__file__).resolve())
+        with patch.object(bridge, "get_speech_cpp_engine", return_value=mock_engine), \
+             patch.dict(bridge.GLOBAL_SETTINGS, {"inference_backend": "pytorch"}):
+            bridge.sync_speech_cpp_voices_async([
+                {"id": "c1", "speaker_id": 1, "name": "参照あり", "ref_wavs": [str(Path(__file__).resolve())]}
+            ])
+            self._join_voice_sync_workers()
+
+        mock_engine.get_or_create_voice_file.assert_not_called()
+        mock_engine.register_voices.assert_not_called()
+
+    def test_register_voices_does_not_start_stopped_server(self):
+        """Registering voices must not launch speech serve when it is not already running."""
+        from unittest.mock import patch
+
+        engine = SpeechCppEngine(port=8089)
+        with patch.object(engine, "start_server") as mock_start, \
+             patch.object(engine, "stop_server") as mock_stop:
+            engine.register_voices({"spk_0": __file__}, debounce_sec=0.01)
+            engine._restart_timer.join(timeout=5.0)
+
+        mock_start.assert_not_called()
+        mock_stop.assert_not_called()
+        self.assertIn("spk_0", engine._registered_voices)
+
+    def _join_voice_sync_workers(self) -> None:
+        for t in list(threading.enumerate()):
+            if t.name.startswith("SpeechCppVoiceSyncWorker"):
+                t.join(timeout=5.0)
+
+    def _tmp_dir(self) -> str:
+        import tempfile
+        d = tempfile.mkdtemp(prefix="irodori_test_")
+        self.addCleanup(lambda: __import__("shutil").rmtree(d, ignore_errors=True))
+        return d
 
     def test_engine_register_voices_state(self):
         engine = SpeechCppEngine(port=8089)
