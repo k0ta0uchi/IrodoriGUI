@@ -520,6 +520,8 @@ export const TTSView: React.FC<TTSViewProps> = ({
   const previewQueueRef = useRef<PreviewQueue | null>(null);
   if (!previewQueueRef.current) previewQueueRef.current = createPreviewQueue();
   const isBatchSynthesizingRef = useRef<boolean>(false);
+  // 一括生成中に停止したら、その一括生成で後から生成される音声も自動再生しない（次の一括生成で解除）
+  const isBatchPreviewStoppedRef = useRef<boolean>(false);
   const [previewState, setPreviewState] = useState<PreviewQueueState>(() => previewQueueRef.current!.getState());
   useEffect(() => {
     const queue = previewQueueRef.current!;
@@ -1545,7 +1547,8 @@ export const TTSView: React.FC<TTSViewProps> = ({
       setSelectedSegmentIds((prev) => new Set([...prev, segId]));
 
       // 自動プレビュー再生（重ならないよう 1 本ずつ）
-      if (autoPreview && previewQueueRef.current) {
+      const previewStopped = isBatchSynthesizingRef.current && isBatchPreviewStoppedRef.current;
+      if (autoPreview && previewQueueRef.current && !previewStopped) {
         try {
           const audioUrl = getFileUrl(generatedAudioPath);
           const volume = seg.volume ?? 1.0;
@@ -1638,6 +1641,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
     if (validSegs.length === 0) return;
 
     previewQueueRef.current?.clear();
+    isBatchPreviewStoppedRef.current = false;
     isBatchSynthesizingRef.current = true;
     try {
       for (let i = 0; i < validSegs.length; i++) {
@@ -1651,6 +1655,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
       }
     } finally {
       isBatchSynthesizingRef.current = false;
+      isBatchPreviewStoppedRef.current = false;
       setBatchProgress(null);
     }
   };
@@ -4060,7 +4065,10 @@ export const TTSView: React.FC<TTSViewProps> = ({
             state={previewState}
             onTogglePause={() => (previewState.isPaused ? previewQueueRef.current?.resume() : previewQueueRef.current?.pause())}
             onSkip={() => previewQueueRef.current?.skip()}
-            onStop={() => previewQueueRef.current?.clear()}
+            onStop={() => {
+              previewQueueRef.current?.clear();
+              if (isBatchSynthesizingRef.current) isBatchPreviewStoppedRef.current = true;
+            }}
           />
         </div>
 
