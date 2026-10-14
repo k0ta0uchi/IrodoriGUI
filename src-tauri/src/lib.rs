@@ -7,6 +7,7 @@ mod server;
 mod speech_cpp;
 mod state_store;
 mod voicevox;
+mod wav_tools;
 
 use history_db::HistoryDb;
 use python_manager::{cleanup_all_python_backends, kill_processes_on_port, PythonServerState, PUBLIC_PORT, PYTHON_PORT};

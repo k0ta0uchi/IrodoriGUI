@@ -181,6 +181,9 @@ pub fn create_router(
 
     let router = Router::new()
         .route("/api/file", axum::routing::get(crate::local_api::file_handler))
+        .route("/api/merge_wavs", axum::routing::post(crate::wav_tools::merge_handler))
+        .route("/api/trim_wav", axum::routing::post(crate::wav_tools::trim_handler))
+        .route("/api/normalize_wav", axum::routing::post(crate::wav_tools::normalize_handler))
         .route("/api/save_text_file", axum::routing::any(crate::local_api::removed_handler))
         .route("/api/batch_export_audio", axum::routing::any(crate::local_api::removed_handler))
         .fallback(proxy_handler);
