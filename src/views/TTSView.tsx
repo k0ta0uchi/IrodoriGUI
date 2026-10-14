@@ -79,6 +79,7 @@ import { addPeriodsToSegments, removePeriodsFromSegments } from '../utils/period
 import { swapSpeakerInSegments } from '../utils/speakerSwap';
 import { mergeAdjacentSegments } from '../utils/segmentMerge';
 import { getApiUrl, getFileUrl } from '../utils/backendUrl';
+import { batchExportAudio, saveTextFile } from '../utils/fileIo';
 import { stripQuotesFromSegments, wrapQuotesOnSegments } from '../utils/quoteNormalizer';
 import {
   isSegmentOverlength,
@@ -807,12 +808,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
     if (!savePath) return;
 
     try {
-      const res = await fetch(getApiUrl('/api/save_text_file'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path: savePath, content: jsonStr }),
-      });
-      const data = await res.json();
+      const data = await saveTextFile(savePath, jsonStr);
       if (data.status === 'success') {
         alert(`プロジェクトを保存しました！\n${data.path}`);
       } else {
@@ -878,12 +874,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
     if (!savePath) return;
 
     try {
-      const res = await fetch(getApiUrl('/api/save_text_file'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path: savePath, content: srtContent }),
-      });
-      const data = await res.json();
+      const data = await saveTextFile(savePath, srtContent);
       if (data.status === 'success') {
         alert(`SRT 字幕ファイルを保存しました！ (${generatedSegs.length} 件)\n${data.path}`);
       } else {
@@ -1609,12 +1600,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
         script_text: scriptSummary,
       };
 
-      const res = await fetch(getApiUrl('/api/batch_export_audio'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      const data = await res.json();
+      const data = await batchExportAudio(payload.destination_dir, payload.items, payload.script_text);
       if (data.status === 'success') {
         alert(
           `全 ${data.copied_count} 件の連番WAVと台本リストを保存しました！\n保存先: ${destDir}`

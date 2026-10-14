@@ -681,3 +681,125 @@ pub async fn save_generation_settings(
 }
 
 
+
+/// A bare file name: no directory components, so a batch export cannot write outside its folder.
+fn safe_file_name(name: &str) -> Result<&str, String> {
+    let trimmed = name.trim();
+    let p = Path::new(trimmed);
+    let is_bare = p.components().count() == 1 && p.file_name().map(|f| f == p.as_os_str()).unwrap_or(false);
+    if trimmed.is_empty() || !is_bare || trimmed == "." || trimmed == ".." {
+        return Err(format!("不正なファイル名です: {}", name));
+    }
+    Ok(trimmed)
+}
+
+/// Write a UTF-8 text file chosen by the user in a save dialog (projects, subtitles, backups).
+/// UI-only: replaces the former HTTP `/api/save_text_file`, which any web page could call.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn save_text_file(path: String, content: String) -> Result<Value, String> {
+    let target = Path::new(path.trim());
+    if path.trim().is_empty() {
+        return Err("保存先のパスが指定されていません".to_string());
+    }
+    if let Some(dir) = target.parent().filter(|d| !d.as_os_str().is_empty()) {
+        fs::create_dir_all(dir).map_err(|e| format!("フォルダを作成できません: {}", e))?;
+    }
+    fs::write(target, content.as_bytes()).map_err(|e| format!("ファイルを保存できません: {}", e))?;
+    let abs = fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
+    Ok(serde_json::json!({
+        "status": "success",
+        "path": abs.to_string_lossy().replace(r"\\?\", ""),
+    }))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AudioExportItem {
+    pub source_path: String,
+    pub target_name: String,
+}
+
+/// Copy generated audio into a user-chosen folder with sequential names, plus the script list.
+/// UI-only: replaces the former HTTP `/api/batch_export_audio`.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn batch_export_audio(
+    destination_dir: String,
+    items: Vec<AudioExportItem>,
+    script_text: Option<String>,
+) -> Result<Value, String> {
+    if destination_dir.trim().is_empty() || items.is_empty() {
+        return Err("書き出し先フォルダまたは書き出す音声が指定されていません".to_string());
+    }
+    let dest = Path::new(destination_dir.trim());
+    fs::create_dir_all(dest).map_err(|e| format!("フォルダを作成できません: {}", e))?;
+
+    let mut copied = 0u32;
+    for item in &items {
+        let name = safe_file_name(&item.target_name)?;
+        let src = Path::new(&item.source_path);
+        if src.is_file() {
+            fs::copy(src, dest.join(name)).map_err(|e| format!("{} をコピーできません: {}", item.source_path, e))?;
+            copied += 1;
+        }
+    }
+    if let Some(script) = script_text.filter(|s| !s.is_empty()) {
+        fs::write(dest.join("script_list.txt"), script.as_bytes()).map_err(|e| format!("台本リストを保存できません: {}", e))?;
+    }
+    let abs = fs::canonicalize(dest).unwrap_or_else(|_| dest.to_path_buf());
+    Ok(serde_json::json!({
+        "status": "success",
+        "copied_count": copied,
+        "destination_dir": abs.to_string_lossy().replace(r"\\?\", ""),
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn export_names_cannot_escape_the_destination() {
+        assert_eq!(safe_file_name("001_hello.wav").unwrap(), "001_hello.wav");
+        for bad in ["../evil.wav", "..\\evil.wav", "sub/x.wav", "C:\\x.wav", "/abs.wav", "..", "", "  "] {
+            assert!(safe_file_name(bad).is_err(), "{:?} must be rejected", bad);
+        }
+    }
+
+    #[tokio::test]
+    async fn batch_export_copies_items_and_script() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("a.wav");
+        fs::write(&src, b"RIFF").unwrap();
+        let dest = dir.path().join("out");
+        let res = batch_export_audio(
+            dest.to_string_lossy().to_string(),
+            vec![
+                AudioExportItem { source_path: src.to_string_lossy().to_string(), target_name: "001.wav".into() },
+                AudioExportItem { source_path: "C:/missing.wav".into(), target_name: "002.wav".into() },
+            ],
+            Some("台本".into()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(res["copied_count"], 1);
+        assert_eq!(fs::read(dest.join("001.wav")).unwrap(), b"RIFF");
+        assert_eq!(fs::read_to_string(dest.join("script_list.txt")).unwrap(), "台本");
+
+        let escaped = batch_export_audio(
+            dest.to_string_lossy().to_string(),
+            vec![AudioExportItem { source_path: src.to_string_lossy().to_string(), target_name: "../x.wav".into() }],
+            None,
+        )
+        .await;
+        assert!(escaped.is_err());
+        assert!(!dir.path().join("x.wav").exists());
+    }
+
+    #[tokio::test]
+    async fn save_text_file_creates_parent_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("nested").join("p.irodori");
+        let res = save_text_file(target.to_string_lossy().to_string(), "内容".into()).await.unwrap();
+        assert_eq!(res["status"], "success");
+        assert_eq!(fs::read_to_string(&target).unwrap(), "内容");
+    }
+}

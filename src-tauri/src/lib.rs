@@ -1,6 +1,7 @@
 mod python_manager;
 mod commands;
 mod history_db;
+mod local_api;
 mod process_guard;
 mod server;
 mod speech_cpp;
@@ -84,6 +85,8 @@ pub fn run() {
             commands::save_characters,
             commands::get_generation_settings,
             commands::save_generation_settings,
+            commands::save_text_file,
+            commands::batch_export_audio,
         ])
         .setup(|app| {
             let state = app.state::<PythonServerState>();

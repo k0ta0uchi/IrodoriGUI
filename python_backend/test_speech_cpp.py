@@ -432,6 +432,42 @@ class TestSpeechCppEngine(unittest.TestCase):
         self.assertIn("%5C", quoted)
 
 
+class TestInternalWorkerGuard(unittest.TestCase):
+    """As Rust's internal worker, the bridge refuses web pages reaching its port directly (D4)."""
+
+    def _check(self, headers, internal=True):
+        from unittest.mock import patch, MagicMock
+        from irodori_bridge_server import IrodoriBridgeHandler
+
+        handler = MagicMock()
+        handler.headers = headers
+        handler.command, handler.path = "POST", "/api/merge_wavs"
+        env = {"IRODORI_INTERNAL_WORKER": "1"} if internal else {}
+        with patch.dict(os.environ, env, clear=False):
+            if not internal:
+                os.environ.pop("IRODORI_INTERNAL_WORKER", None)
+            rejected = IrodoriBridgeHandler._reject_untrusted_caller(handler)
+        return rejected, handler._send_json
+
+    def test_rust_requests_pass(self):
+        rejected, send = self._check({"Host": "127.0.0.1:50030"})
+        self.assertFalse(rejected)
+        send.assert_not_called()
+
+    def test_requests_with_origin_are_rejected(self):
+        rejected, send = self._check({"Host": "127.0.0.1:50030", "Origin": "https://evil.example"})
+        self.assertTrue(rejected)
+        self.assertEqual(send.call_args.args[0], 403)
+
+    def test_rebound_host_is_rejected(self):
+        rejected, _ = self._check({"Host": "evil.example:50030"})
+        self.assertTrue(rejected)
+
+    def test_standalone_bridge_keeps_legacy_behaviour(self):
+        rejected, _ = self._check({"Host": "127.0.0.1:50021", "Origin": "https://onecomme.example"}, internal=False)
+        self.assertFalse(rejected)
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -152,12 +152,16 @@ async fn speaker_info_handler(
     let mut voice_samples = Vec::new();
 
     if let Some(ref c) = target_char {
-        for wav_path in &c.ref_wavs {
+        let uuid = urlencoding::encode(&get_or_create_speaker_uuid(c)).to_string();
+        for (index, wav_path) in c.ref_wavs.iter().enumerate() {
             let p = Path::new(wav_path);
             if p.exists() && p.is_file() {
                 if resource_format == "url" {
-                    let encoded = urlencoding::encode(wav_path);
-                    voice_samples.push(format!("http://127.0.0.1:50021/api/file?path={}", encoded));
+                    // Served by `speaker_voice_sample_handler`, which only reads registered samples
+                    voice_samples.push(format!(
+                        "http://127.0.0.1:50021/speaker_voice_sample?speaker_uuid={}&index={}",
+                        uuid, index
+                    ));
                 } else if let Ok(data) = std::fs::read(p) {
                     let b64 = base64::engine::general_purpose::STANDARD.encode(&data);
                     voice_samples.push(b64);
@@ -168,8 +172,8 @@ async fn speaker_info_handler(
 
     let (portrait_res, icon_res) = if resource_format == "url" {
         (
-            "http://127.0.0.1:50021/api/file?path=dummy_portrait.png".to_string(),
-            "http://127.0.0.1:50021/api/file?path=dummy_icon.png".to_string(),
+            "http://127.0.0.1:50021/speaker_image".to_string(),
+            "http://127.0.0.1:50021/speaker_image".to_string(),
         )
     } else {
         (DUMMY_PNG_BASE64.to_string(), DUMMY_PNG_BASE64.to_string())
@@ -187,6 +191,36 @@ async fn speaker_info_handler(
             }
         ]
     }))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct VoiceSampleQuery {
+    pub speaker_uuid: Option<String>,
+    pub index: Option<usize>,
+}
+
+// Handler: /speaker_voice_sample — a character's reference WAV, for `/speaker_info?resource_format=url`.
+// Only files registered as a character's `ref_wavs` can be read through it.
+async fn speaker_voice_sample_handler(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<VoiceSampleQuery>,
+) -> axum::response::Response {
+    let uuid = query.speaker_uuid.unwrap_or_default().to_lowercase();
+    let characters = state.store.get_characters();
+    let path = characters
+        .iter()
+        .find(|c| get_or_create_speaker_uuid(c).to_lowercase() == uuid)
+        .and_then(|c| c.ref_wavs.get(query.index.unwrap_or(0)).cloned());
+    match path.map(std::fs::read) {
+        Some(Ok(data)) => ([(axum::http::header::CONTENT_TYPE, "audio/wav")], data).into_response(),
+        _ => (StatusCode::NOT_FOUND, Json(json!({"error": "Voice sample not found"}))).into_response(),
+    }
+}
+
+// Handler: /speaker_image — placeholder portrait / icon for `/speaker_info?resource_format=url`
+async fn speaker_image_handler() -> axum::response::Response {
+    let png = base64::engine::general_purpose::STANDARD.decode(DUMMY_PNG_BASE64).unwrap_or_default();
+    ([(axum::http::header::CONTENT_TYPE, "image/png")], png).into_response()
 }
 
 // Handler: /audio_query and /api/audio_query
@@ -274,7 +308,7 @@ async fn forward_to_python(
     let mut req = state.proxy_config.client.request(method, &target_url);
 
     for (name, val) in headers {
-        if let Some(hname) = name {
+        if let Some(hname) = name.filter(|n| !crate::server::is_unforwarded_request_header(n.as_str())) {
             if let Ok(req_hname) = reqwest::header::HeaderName::from_bytes(hname.as_str().as_bytes()) {
                 if let Ok(req_hval) = reqwest::header::HeaderValue::from_bytes(val.as_bytes()) {
                     req = req.header(req_hname, req_hval);
@@ -771,6 +805,8 @@ pub fn add_voicevox_routes(router: Router<Arc<AppState>>) -> Router<Arc<AppState
         .route("/presets", get(presets_handler))
         .route("/api/presets", get(presets_handler))
         .route("/speaker_info", get(speaker_info_handler))
+        .route("/speaker_voice_sample", get(speaker_voice_sample_handler))
+        .route("/speaker_image", get(speaker_image_handler))
         .route("/api/speaker_info", get(speaker_info_handler))
         .route("/audio_query", post(audio_query_handler).get(audio_query_handler))
         .route("/api/audio_query", post(audio_query_handler).get(audio_query_handler))

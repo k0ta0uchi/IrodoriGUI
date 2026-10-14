@@ -36,6 +36,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { openFileDialog, saveFileDialog } from '../utils/dialog';
 import { exportSettingsToJson, importSettingsFromJson } from '../utils/settingsBackup';
 import { getApiUrl, getFileUrl, BACKEND_PORT } from '../utils/backendUrl';
+import { saveTextFile } from '../utils/fileIo';
 import {
   DEFAULT_GENERATION_PARAMS,
   isParamModified,
@@ -257,12 +258,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
     const content = exportSettingsToJson(params);
     try {
-      const res = await fetch(getApiUrl('/api/save_text_file'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ file_path: targetPath, content }),
-      });
-      const data = await res.json();
+      const data = await saveTextFile(targetPath, content);
       if (data.status === 'success') {
         alert('設定を保存しました:\n' + targetPath);
       } else {

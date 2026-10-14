@@ -57,6 +57,13 @@ fn is_hop_header(name: &str) -> bool {
     )
 }
 
+/// Request headers not forwarded to Python: hop-by-hop ones, and the caller's `Origin` / `Referer`.
+/// Rust has already applied its access rules (`local_api`); Python refuses any request that still
+/// carries an `Origin`, so a web page cannot reach it directly on its internal port.
+pub fn is_unforwarded_request_header(name: &str) -> bool {
+    is_hop_header(name) || matches!(name.to_lowercase().as_str(), "origin" | "referer")
+}
+
 /// Fallback handler that forwards all unhandled HTTP requests to the target port (Python backend).
 async fn proxy_handler(
     axum::extract::State(state): axum::extract::State<Arc<AppState>>,
@@ -73,7 +80,7 @@ async fn proxy_handler(
 
     // Forward request headers
     for (name, value) in req.headers() {
-        if !is_hop_header(name.as_str()) {
+        if !is_unforwarded_request_header(name.as_str()) {
             if let Ok(reqwest_name) = reqwest::header::HeaderName::from_bytes(name.as_str().as_bytes()) {
                 if let Ok(reqwest_val) = reqwest::header::HeaderValue::from_bytes(value.as_bytes()) {
                     forward_req = forward_req.header(reqwest_name, reqwest_val);
@@ -173,9 +180,13 @@ pub fn create_router(
         .allow_headers(Any);
 
     let router = Router::new()
+        .route("/api/file", axum::routing::get(crate::local_api::file_handler))
+        .route("/api/save_text_file", axum::routing::any(crate::local_api::removed_handler))
+        .route("/api/batch_export_audio", axum::routing::any(crate::local_api::removed_handler))
         .fallback(proxy_handler);
 
     add_voicevox_routes(router)
+        .layer(axum::middleware::from_fn(crate::local_api::guard_app_api))
         .layer(cors)
         .with_state(app_state)
 }
@@ -235,7 +246,9 @@ mod tests {
             )
             .route(
                 "/api/echo",
-                axum::routing::post(|body: String| async move {
+                axum::routing::post(|headers: axum::http::HeaderMap, body: String| async move {
+                    // Python must never see the caller's Origin (it rejects such requests)
+                    assert!(headers.get("origin").is_none());
                     (StatusCode::OK, format!("Echo: {}", body))
                 }),
             )
@@ -362,7 +375,11 @@ mod tests {
         assert_eq!(empty_json["backend"], "pytorch");
 
         let chars: Vec<crate::state_store::Character> =
-            serde_json::from_value(serde_json::json!([{"id": "c0", "speaker_id": 0, "name": "テスト"}])).unwrap();
+            serde_json::from_value(serde_json::json!([{
+                "id": "c0", "speaker_id": 0, "name": "テスト",
+                "ref_wavs": [concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")]
+            }]))
+            .unwrap();
         store_for_test.save_characters(chars, None).unwrap();
 
         let synth_res = client
@@ -387,7 +404,80 @@ mod tests {
         assert_eq!(status_json["current_backend"], "speech_cpp");
         assert_eq!(status_json["speech_cpp_running"], false);
 
-        // 8. Cleanup
+        // 8. D4 guard: a web page cannot use the app's file APIs; VOICEVOX routes stay open to it
+        let evil = client
+            .post(format!("http://127.0.0.1:{}/api/merge_wavs", proxy_port))
+            .header("Origin", "https://evil.example")
+            .header("Content-Type", "text/plain")
+            .body(r#"{"paths":[]}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(evil.status(), reqwest::StatusCode::FORBIDDEN);
+        let rebound = client
+            .get(format!("http://127.0.0.1:{}/api/test", proxy_port))
+            .header("Host", "evil.example")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(rebound.status(), reqwest::StatusCode::FORBIDDEN);
+        let app = client
+            .post(format!("http://127.0.0.1:{}/api/echo", proxy_port))
+            .header("Origin", "http://tauri.localhost")
+            .body("ok")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(app.text().await.unwrap(), "Echo: ok", "the app's own webview passes the guard");
+        let public = client
+            .get(format!("http://127.0.0.1:{}/api/version", proxy_port))
+            .header("Origin", "https://onecomme.example")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(public.status(), reqwest::StatusCode::OK, "VOICEVOX aliases stay public");
+        for removed in ["/api/save_text_file", "/api/batch_export_audio"] {
+            let res = client.post(format!("http://127.0.0.1:{}{}", proxy_port, removed)).body("{}").send().await.unwrap();
+            assert_eq!(res.status(), reqwest::StatusCode::GONE, "{} must not reach Python", removed);
+        }
+        let outside = client
+            .get(format!("http://127.0.0.1:{}/api/file", proxy_port))
+            .query(&[("path", concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"))])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(outside.status(), reqwest::StatusCode::FORBIDDEN, "/api/file serves the output folder only");
+
+        // speaker_info URL resources: only registered reference audio, by character and index
+        let uuid = crate::state_store::get_or_create_speaker_uuid(&store_for_test.get_characters()[0]);
+        let sample = |index: usize, uuid: String| {
+            let client = client.clone();
+            async move {
+                client
+                    .get(format!("http://127.0.0.1:{}/speaker_voice_sample", proxy_port))
+                    .query(&[("speaker_uuid", uuid), ("index", index.to_string())])
+                    .send()
+                    .await
+                    .unwrap()
+            }
+        };
+        let ok = sample(0, uuid.clone()).await;
+        assert_eq!(ok.status(), reqwest::StatusCode::OK);
+        assert!(ok.text().await.unwrap().contains("[package]"));
+        assert_eq!(sample(1, uuid.clone()).await.status(), reqwest::StatusCode::NOT_FOUND);
+        assert_eq!(sample(0, "unknown".into()).await.status(), reqwest::StatusCode::NOT_FOUND);
+        let info: serde_json::Value = client
+            .get(format!("http://127.0.0.1:{}/speaker_info?speaker_uuid={}&resource_format=url", proxy_port, uuid))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let url = info["style_infos"][0]["voice_samples"][0].as_str().unwrap();
+        assert!(url.contains("/speaker_voice_sample?") && !url.contains("/api/file"), "{}", url);
+
+        // 9. Cleanup
         let _ = shutdown_tx.send(());
     }
 }

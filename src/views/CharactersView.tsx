@@ -11,7 +11,8 @@ import {
   calculateCharacterStats,
   CharacterSortMode,
 } from '../utils/characterExportImport';
-import { getApiUrl, getFileUrl } from '../utils/backendUrl';
+import { getFileUrl } from '../utils/backendUrl';
+import { saveTextFile } from '../utils/fileIo';
 
 interface CharactersViewProps {
   characters: Character[];
@@ -175,12 +176,7 @@ export const CharactersView: React.FC<CharactersViewProps> = ({
     if (!savePath) return;
 
     try {
-      const res = await fetch(getApiUrl('/api/save_text_file'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path: savePath, content: jsonStr }),
-      });
-      const data = await res.json();
+      const data = await saveTextFile(savePath, jsonStr);
       if (data.status === 'success') {
         alert(`キャラクター設定 (${characters.length} 件) をバックアップしました！\n${data.path}`);
       } else {

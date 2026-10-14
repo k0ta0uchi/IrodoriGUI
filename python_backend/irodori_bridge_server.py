@@ -688,9 +688,28 @@ class IrodoriBridgeHandler(BaseHTTPRequestHandler):
         except Exception as e:
             print(f"[IrodoriBridge] Error sending response: {e}", file=sys.stderr)
 
+    def _reject_untrusted_caller(self) -> bool:
+        """
+        As the internal worker behind the Rust server, only Rust talks to us: it applies the access
+        rules for external callers and strips their Origin. A request carrying an Origin, or a Host
+        other than loopback (DNS rebinding), is a web page reaching this port directly.
+        Returns True if the request was rejected (a 403 has been sent).
+        """
+        if os.environ.get("IRODORI_INTERNAL_WORKER") != "1":
+            return False
+        host = (self.headers.get("Host") or "").strip().lower()
+        hostname = host[1:].split("]")[0] if host.startswith("[") else host.rsplit(":", 1)[0]
+        if self.headers.get("Origin") is None and hostname in ("127.0.0.1", "localhost", "::1"):
+            return False
+        print(f"[IrodoriBridge] Rejected {self.command} {self.path} (Host={host!r}, Origin={self.headers.get('Origin')!r})", file=sys.stderr, flush=True)
+        self._send_json(403, {"status": "error", "error": "Forbidden"})
+        return True
+
     def do_OPTIONS(self) -> None:
         if DEBUG_LOGS_ENABLED:
             print(f"[DEBUG REQUEST] OPTIONS {self.path}", flush=True)
+        if self._reject_untrusted_caller():
+            return
         try:
             self.send_response(200)
             self.send_header("Access-Control-Allow-Origin", "*")
@@ -703,6 +722,8 @@ class IrodoriBridgeHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         if DEBUG_LOGS_ENABLED:
             print(f"[DEBUG REQUEST] GET {self.path} | User-Agent={self.headers.get('User-Agent')}", flush=True)
+        if self._reject_untrusted_caller():
+            return
         parsed = urlparse(self.path)
         path = parsed.path
         query = parse_qs(parsed.query)
@@ -783,31 +804,6 @@ class IrodoriBridgeHandler(BaseHTTPRequestHandler):
                 "devices": devices,
                 "precisions": device_precisions
             })
-        elif path == "/api/file":
-            file_paths = query.get("path", [])
-            if not file_paths:
-                self._send_json(400, {"error": "Missing path parameter"})
-                return
-            target = Path(file_paths[0])
-            if not target.exists() or not target.is_file():
-                self._send_json(404, {"error": "File not found"})
-                return
-            
-            try:
-                data = target.read_bytes()
-                self.send_response(200)
-                self.send_header("Content-Type", "audio/wav")
-                self.send_header("Content-Disposition", "inline; filename=\"audio.wav\"")
-                self.send_header("Accept-Ranges", "bytes")
-                self.send_header("Access-Control-Allow-Origin", "*")
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
-            except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
-                pass
-            except Exception as e:
-                self._send_json(500, {"error": str(e)})
-
         # VOICEVOX Engine API Compatibility Endpoints (OneCome & YMM4 & Aivis support)
         elif path in ("/version", "/api/version"):
             self._send_json(200, "0.14.0")
@@ -939,6 +935,8 @@ class IrodoriBridgeHandler(BaseHTTPRequestHandler):
         global DEBUG_LOGS_ENABLED, GLOBAL_SETTINGS, CHARACTERS_CACHE
         if DEBUG_LOGS_ENABLED:
             print(f"[DEBUG REQUEST] POST {self.path} | User-Agent={self.headers.get('User-Agent')}", flush=True)
+        if self._reject_untrusted_caller():
+            return
         parsed = urlparse(self.path)
         path = parsed.path
         query = parse_qs(parsed.query)
@@ -1150,49 +1148,6 @@ class IrodoriBridgeHandler(BaseHTTPRequestHandler):
                 self._send_json(400, {"error": f"Invalid JSON: {e}"})
                 return
             self.handle_normalize_wav(req_json)
-        elif path == "/api/save_text_file":
-            try:
-                req_json = json.loads(raw_data.decode("utf-8"))
-                target_path = req_json.get("path")
-                file_content = req_json.get("content", "")
-                if not target_path:
-                    self._send_json(400, {"error": "Missing target path"})
-                    return
-                p = Path(target_path)
-                p.parent.mkdir(parents=True, exist_ok=True)
-                p.write_text(file_content, encoding="utf-8")
-                self._send_json(200, {"status": "success", "path": str(p.resolve())})
-            except Exception as e:
-                self._send_json(500, {"error": str(e)})
-            return
-        elif path == "/api/batch_export_audio":
-            try:
-                req_json = json.loads(raw_data.decode("utf-8"))
-                dest_dir = req_json.get("destination_dir")
-                items = req_json.get("items", [])
-                script_text = req_json.get("script_text", "")
-                if not dest_dir or not items:
-                    self._send_json(400, {"error": "Missing destination_dir or items"})
-                    return
-                dest_p = Path(dest_dir)
-                dest_p.mkdir(parents=True, exist_ok=True)
-                copied_count = 0
-                for item in items:
-                    src = item.get("source_path")
-                    t_name = item.get("target_name")
-                    if src and t_name and os.path.exists(src):
-                        shutil.copyfile(src, dest_p / t_name)
-                        copied_count += 1
-                if script_text:
-                    (dest_p / "script_list.txt").write_text(script_text, encoding="utf-8")
-                self._send_json(200, {
-                    "status": "success",
-                    "copied_count": copied_count,
-                    "destination_dir": str(dest_p.resolve()),
-                })
-            except Exception as e:
-                self._send_json(500, {"error": str(e)})
-            return
         elif path in ("/api/purge_vram", "/api/clean_memory"):
             purge_gpu_memory()
             stats = get_system_stats()
