@@ -189,7 +189,12 @@ export const App: React.FC = () => {
     try {
       const saved = localStorage.getItem(SETTINGS_STORAGE_KEY);
       if (saved) {
-        return { ...DEFAULT_PARAMS, ...JSON.parse(saved) };
+        const parsed = JSON.parse(saved);
+        // Auto-migrate legacy 8080 port to default 50022 to avoid conflict with local services like yt-dlp-server
+        if (parsed.speech_cpp_port === 8080) {
+          parsed.speech_cpp_port = 50022;
+        }
+        return { ...DEFAULT_PARAMS, ...parsed };
       }
     } catch (e) {
       console.error('Failed to load settings from localStorage:', e);
