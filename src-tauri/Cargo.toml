@@ -25,6 +25,9 @@ rusqlite = { version = "0.37", features = ["bundled"] }
 axum = "0.7"
 tower-http = { version = "0.5", features = ["cors"] }
 http-body-util = "0.1"
+uuid = { version = "1", features = ["v5"] }
+base64 = "0.22"
+urlencoding = "2.1"
 
 # デバッグ時のビルドキャッシュ・PDB容量肥大化を抑える設定
 [profile.dev]

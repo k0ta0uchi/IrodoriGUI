@@ -637,4 +637,40 @@ pub async fn check_speech_cpp_binary(binary_path: Option<String>) -> Result<Loca
     })
 }
 
+#[tauri::command]
+pub async fn get_characters(
+    store: State<'_, std::sync::Arc<crate::state_store::StateStore>>,
+) -> Result<Vec<crate::state_store::Character>, String> {
+    Ok(store.get_characters())
+}
+
+#[tauri::command]
+pub async fn save_characters(
+    store: State<'_, std::sync::Arc<crate::state_store::StateStore>>,
+    python_state: State<'_, PythonServerState>,
+    characters: Vec<crate::state_store::Character>,
+) -> Result<bool, String> {
+    let python_port = python_state.port;
+    store.save_characters(characters, Some(python_port))?;
+    Ok(true)
+}
+
+#[tauri::command]
+pub async fn get_generation_settings(
+    store: State<'_, std::sync::Arc<crate::state_store::StateStore>>,
+) -> Result<Value, String> {
+    Ok(store.get_settings())
+}
+
+#[tauri::command]
+pub async fn save_generation_settings(
+    store: State<'_, std::sync::Arc<crate::state_store::StateStore>>,
+    python_state: State<'_, PythonServerState>,
+    settings: Value,
+) -> Result<bool, String> {
+    let python_port = python_state.port;
+    store.save_settings(settings, Some(python_port))?;
+    Ok(true)
+}
+
 

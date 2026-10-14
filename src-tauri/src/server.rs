@@ -12,6 +12,9 @@ use tokio::sync::oneshot;
 use tower_http::cors::{Any, CorsLayer};
 
 
+use crate::state_store::StateStore;
+use crate::voicevox::{add_voicevox_routes, AppState};
+
 #[derive(Clone)]
 pub struct ProxyConfig {
     pub target_port: u16,
@@ -54,11 +57,12 @@ fn is_hop_header(name: &str) -> bool {
     )
 }
 
-/// Fallback handler that forwards all HTTP requests to the target port (Python backend).
+/// Fallback handler that forwards all unhandled HTTP requests to the target port (Python backend).
 async fn proxy_handler(
-    axum::extract::State(config): axum::extract::State<Arc<ProxyConfig>>,
+    axum::extract::State(state): axum::extract::State<Arc<AppState>>,
     req: Request,
 ) -> Response {
+    let config = &state.proxy_config;
     let method = req.method().clone();
     let uri = req.uri().clone();
     let path_and_query = uri.path_and_query().map(|pq| pq.as_str()).unwrap_or("/");
@@ -140,17 +144,22 @@ async fn proxy_handler(
     }
 }
 
-/// Create the Axum router configured for proxying with CORS support.
-pub fn create_router(target_port: u16) -> Router {
+/// Create the Axum router configured with VOICEVOX routes and proxy fallback with CORS support.
+pub fn create_router(target_port: u16, store: Arc<StateStore>) -> Router {
     let client = reqwest::Client::builder()
         .no_proxy()
         .pool_idle_timeout(std::time::Duration::from_secs(90))
         .build()
         .unwrap_or_default();
 
-    let config = Arc::new(ProxyConfig {
+    let proxy_config = Arc::new(ProxyConfig {
         target_port,
         client,
+    });
+
+    let app_state = Arc::new(AppState {
+        proxy_config,
+        store,
     });
 
     let cors = CorsLayer::new()
@@ -158,23 +167,26 @@ pub fn create_router(target_port: u16) -> Router {
         .allow_methods(Any)
         .allow_headers(Any);
 
-    Router::new()
-        .fallback(proxy_handler)
+    let router = Router::new()
+        .fallback(proxy_handler);
+
+    add_voicevox_routes(router)
         .layer(cors)
-        .with_state(config)
+        .with_state(app_state)
 }
 
 /// Start the Axum reverse proxy server and block until shutdown signal is received.
 pub async fn start_proxy_server(
     listen_port: u16,
     target_port: u16,
+    store: Arc<StateStore>,
     shutdown_rx: oneshot::Receiver<()>,
 ) -> Result<(), String> {
-    let app = create_router(target_port);
+    let app = create_router(target_port, store);
     let addr = SocketAddr::from(([127, 0, 0, 1], listen_port));
 
     println!(
-        "[Axum Proxy] Binding to {} (forwarding to Python on :{})...",
+        "[Axum Proxy] Binding to {} (forwarding unhandled routes to Python on :{})...",
         addr, target_port
     );
 
@@ -231,7 +243,8 @@ mod tests {
         let proxy_port = proxy_listener.local_addr().unwrap().port();
 
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
-        let proxy_app = create_router(target_port);
+        let store = StateStore::new();
+        let proxy_app = create_router(target_port, store);
 
         tokio::spawn(async move {
             let _ = axum::serve(proxy_listener, proxy_app)
@@ -268,7 +281,27 @@ mod tests {
         let body = res.text().await.unwrap();
         assert_eq!(body, r#"Echo: {"text":"hello world"}"#);
 
-        // 5. Cleanup
+        // 5. Test direct Rust VOICEVOX metadata routes without Python forwarding
+        let version_res = client
+            .get(format!("http://127.0.0.1:{}/version", proxy_port))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(version_res.status(), reqwest::StatusCode::OK);
+        let version_str: String = version_res.json().await.unwrap();
+        assert_eq!(version_str, "0.14.0");
+
+        let audio_query_res = client
+            .post(format!("http://127.0.0.1:{}/audio_query?text=test&speaker=0", proxy_port))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(audio_query_res.status(), reqwest::StatusCode::OK);
+        let query_json: serde_json::Value = audio_query_res.json().await.unwrap();
+        assert_eq!(query_json["outputSamplingRate"], 24000);
+        assert_eq!(query_json["kana"], "test");
+
+        // 6. Cleanup
         let _ = shutdown_tx.send(());
     }
 }

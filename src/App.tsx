@@ -203,7 +203,7 @@ export const App: React.FC = () => {
     return DEFAULT_PARAMS;
   });
 
-  // Auto-save Settings params to localStorage whenever changed & sync settings/debug_logs to Python backend
+  // Auto-save Settings params to localStorage & Rust StateStore (which syncs to Python backend)
   useEffect(() => {
     try {
       localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(params));
@@ -214,32 +214,67 @@ export const App: React.FC = () => {
         body: JSON.stringify({ enabled: !!params.debug_logs }),
       }).catch((e) => console.warn('Debug log sync delayed:', e));
 
-      // Sync all generation settings to Python backend for VOICEVOX API / Background synthesis
-      fetch(getApiUrl('/api/sync_settings'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(params),
-      }).catch((e) => console.warn('Settings sync to Python server delayed:', e));
+      // Sync settings via Tauri command (persists to Rust StateStore and syncs to Python)
+      invoke('save_generation_settings', { settings: params }).catch((e) => {
+        console.warn('Settings sync via invoke delayed:', e);
+        // Fallback to HTTP sync endpoint if needed
+        fetch(getApiUrl('/api/sync_settings'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(params),
+        }).catch((err) => console.warn('Settings sync to backend delayed:', err));
+      });
     } catch (e) {
-      console.error('Failed to auto-save settings to localStorage:', e);
+      console.error('Failed to auto-save settings:', e);
     }
   }, [params]);
 
-  // Save characters to localStorage & sync to Python backend
+  // Save characters to localStorage & Rust StateStore (which syncs to Python backend)
   useEffect(() => {
     try {
       localStorage.setItem(CHARACTERS_STORAGE_KEY, JSON.stringify(characters));
       
-      // Sync to Python bridge server for VOICEVOX API compatibility
-      fetch(getApiUrl('/api/sync_characters'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(characters),
-      }).catch((e) => console.warn('Character sync to Python server delayed:', e));
+      // Sync characters via Tauri command (persists to Rust StateStore and syncs to Python)
+      invoke('save_characters', { characters }).catch((e) => {
+        console.warn('Character sync via invoke delayed:', e);
+        // Fallback to HTTP sync endpoint if needed
+        fetch(getApiUrl('/api/sync_characters'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(characters),
+        }).catch((err) => console.warn('Character sync to backend delayed:', err));
+      });
     } catch (e) {
       console.error('Failed to save characters:', e);
     }
   }, [characters]);
+
+  // Load characters & settings from Rust StateStore on mount (migrating from localStorage if needed)
+  useEffect(() => {
+    invoke<Character[]>('get_characters')
+      .then((rustChars) => {
+        if (rustChars && rustChars.length > 0) {
+          setCharacters(rustChars);
+        } else if (characters.length > 0) {
+          invoke('save_characters', { characters }).catch((e) =>
+            console.warn('Initial character migration to Rust failed:', e)
+          );
+        }
+      })
+      .catch((e) => console.warn('Failed to fetch characters from Rust store:', e));
+
+    invoke<any>('get_generation_settings')
+      .then((rustSettings) => {
+        if (rustSettings && Object.keys(rustSettings).length > 0) {
+          setParams((prev) => ({ ...prev, ...rustSettings }));
+        } else {
+          invoke('save_generation_settings', { settings: params }).catch((e) =>
+            console.warn('Initial settings migration to Rust failed:', e)
+          );
+        }
+      })
+      .catch((e) => console.warn('Failed to fetch settings from Rust store:', e));
+  }, []);
 
   const [serverStatus, setServerStatus] = useState<ServerStatus>({
     is_running: false,
