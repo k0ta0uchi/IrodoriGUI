@@ -31,6 +31,9 @@ const RESTART_WAIT: Duration = Duration::from_secs(60);
 const START_TIMEOUT: Duration = Duration::from_secs(120);
 /// Reference recordings longer than this are sliced (speech.cpp rejects references over 120 s).
 const MAX_REF_SECONDS: f64 = 60.0;
+/// Scheduled voice syncs wait this long and are dropped if a newer one arrives meanwhile, so that
+/// a burst of character edits compiles and restarts once.
+const VOICE_SYNC_DEBOUNCE: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Deserialize)]
 pub struct SynthesisQuery {
@@ -482,6 +485,8 @@ pub struct SpeechCppSupervisor {
     /// Voices (`spk_<id>` → compiled file) the server should be running with.
     desired_voices: Mutex<HashMap<String, String>>,
     sync_generation: AtomicU64,
+    /// Scheduled syncs that survived the debounce and actually ran.
+    sync_runs: AtomicU64,
     compile_locks: Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>,
     start_count: AtomicU64,
     client: Client,
@@ -494,6 +499,7 @@ impl SpeechCppSupervisor {
             child: Mutex::new(None),
             desired_voices: Mutex::new(HashMap::new()),
             sync_generation: AtomicU64::new(0),
+            sync_runs: AtomicU64::new(0),
             compile_locks: Mutex::new(HashMap::new()),
             start_count: AtomicU64::new(0),
             client: Client::builder()
@@ -683,12 +689,22 @@ impl SpeechCppSupervisor {
     /// Recompile the voices of all characters and make them the desired set. Stale runs (superseded
     /// by a newer call) are discarded. A running server is restarted to pick the new set up; a
     /// stopped one is left stopped. Does nothing unless speech.cpp is the active backend.
+    /// Immediate (undebounced) sync; the app uses `schedule_voice_sync`.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub async fn sync_voices(self: &Arc<Self>, characters: Vec<Character>, settings: Value) {
+        let generation = self.next_sync_generation();
+        self.sync_voices_as(generation, characters, settings).await;
+    }
+
+    fn next_sync_generation(&self) -> u64 {
+        self.sync_generation.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    async fn sync_voices_as(self: &Arc<Self>, generation: u64, characters: Vec<Character>, settings: Value) {
         if !is_speech_cpp_backend(&settings) {
             return;
         }
         let cfg = SpeechCppConfig::from_settings(&settings);
-        let generation = self.sync_generation.fetch_add(1, Ordering::SeqCst) + 1;
 
         let this = self.clone();
         let cfg_for_compile = cfg.clone();
@@ -730,9 +746,19 @@ impl SpeechCppSupervisor {
         }
     }
 
+    /// Debounced `sync_voices` in the background: superseded by any sync scheduled within
+    /// `VOICE_SYNC_DEBOUNCE` (and cancels any sync still compiling).
     pub fn schedule_voice_sync(self: &Arc<Self>, characters: Vec<Character>, settings: Value) {
+        let generation = self.next_sync_generation();
         let this = self.clone();
-        tauri::async_runtime::spawn(async move { this.sync_voices(characters, settings).await });
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(VOICE_SYNC_DEBOUNCE).await;
+            if this.sync_generation.load(Ordering::SeqCst) != generation {
+                return;
+            }
+            this.sync_runs.fetch_add(1, Ordering::SeqCst);
+            this.sync_voices_as(generation, characters, settings).await;
+        });
     }
 
     /// Synthesize `text` with the given reference audio (empty = default voice).
@@ -923,6 +949,20 @@ mod tests {
         assert_eq!(character_refs(&c), vec!["a.wav"]);
         c.ref_wavs.clear();
         assert_eq!(character_refs(&c), vec!["e.speaker.safetensors"]);
+    }
+
+    #[test]
+    fn rapid_scheduled_syncs_run_once() {
+        let speech = SpeechCppSupervisor::new();
+        for _ in 0..5 {
+            speech.schedule_voice_sync(Vec::new(), json!({}));
+        }
+        std::thread::sleep(VOICE_SYNC_DEBOUNCE + Duration::from_millis(700));
+        assert_eq!(speech.sync_runs.load(Ordering::SeqCst), 1);
+
+        speech.schedule_voice_sync(Vec::new(), json!({}));
+        std::thread::sleep(VOICE_SYNC_DEBOUNCE + Duration::from_millis(700));
+        assert_eq!(speech.sync_runs.load(Ordering::SeqCst), 2);
     }
 
     #[test]
