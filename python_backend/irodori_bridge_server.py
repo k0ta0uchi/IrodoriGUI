@@ -1695,6 +1695,12 @@ class IrodoriBridgeHandler(BaseHTTPRequestHandler):
             speed = clean_params.get("speed")
             cfg_scale_speaker = clean_params.get("cfg_scale_speaker")
             seed = clean_params.get("seed")
+            steps = clean_params.get("steps") or clean_params.get("num_steps")
+            if steps is not None:
+                try:
+                    steps = int(steps)
+                except Exception:
+                    steps = None
 
             # Check if resolved character corresponds to a registered resident voice
             voice_input: Any = target_refs if target_refs else None
@@ -1704,7 +1710,7 @@ class IrodoriBridgeHandler(BaseHTTPRequestHandler):
                 if cand_name in getattr(engine, "_registered_voices", {}):
                     voice_input = cand_name
 
-            print(f"[IrodoriBridge speech.cpp] Starting speech.cpp synthesis: text='{text[:30]}...', voice_input={voice_input}", flush=True)
+            print(f"[IrodoriBridge speech.cpp] Starting speech.cpp synthesis: text='{text[:30]}...', voice_input={voice_input}, steps={steps}", flush=True)
             t_start = time.time()
             wav_bytes, elapsed = engine.synthesize(
                 text=text,
@@ -1715,6 +1721,7 @@ class IrodoriBridgeHandler(BaseHTTPRequestHandler):
                 speed=speed,
                 cfg_scale_speaker=cfg_scale_speaker,
                 seed=seed,
+                steps=steps,
                 output_format="wav",
                 use_server=True,
             )

@@ -1572,6 +1572,12 @@ def main():
         choices=["vulkan", "cpu"],
         help="speech.cpp compute device (default: vulkan)",
     )
+    parser.add_argument(
+        "--speechcpp-steps",
+        type=int,
+        default=None,
+        help="speech.cpp sampler steps (e.g. 20, default: model default)",
+    )
 
     args = parser.parse_args()
 
@@ -1595,6 +1601,7 @@ def main():
                 "speech_cpp_binary": args.speechcpp_binary,
                 "speech_cpp_model": args.speechcpp_model,
                 "speech_cpp_device": args.speechcpp_device,
+                "steps": args.speechcpp_steps,
             }.items()
             if value is not None
         },
