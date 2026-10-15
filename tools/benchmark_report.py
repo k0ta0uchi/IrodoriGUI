@@ -21,8 +21,9 @@ BACKEND_LABELS = {"pytorch": "PyTorch", "speech_cpp": "speech.cpp"}
 BACKEND_COLORS = {"pytorch": "#FF8A3D", "speech_cpp": "#C6F432"}
 FALLBACK_COLORS = ["#5AC8FA", "#FF5C8A", "#B18CFF"]
 
-# Same threshold as calculate_extended_stats() in benchmark_backend.py
+# Same thresholds as calculate_extended_stats() in benchmark_backend.py
 VRAM_DRIFT_LIMIT_MB = 15.0
+RAM_DRIFT_LIMIT_MB = 25.0
 
 FONT_STACK = "'Segoe UI', 'Yu Gothic UI', 'Hiragino Sans', 'Meiryo', system-ui, sans-serif"
 
@@ -91,7 +92,27 @@ def runs_of(single: Dict[str, Any], backend: str) -> List[Dict[str, Any]]:
     return (single or {}).get("results_by_backend", {}).get(backend, {}).get("runs", []) or []
 
 
-def leak_label(diagnosis: Optional[str]) -> Tuple[str, str]:
+def scope_of(single: Dict[str, Any]) -> str:
+    """'process' when memory was measured on the engine's own processes, else 'system' (PC-wide)."""
+    if not single:
+        return "system"
+    if single.get("mem_scope") == "process":
+        return "process"
+    scopes = {summary_of(single, b).get("mem_scope") for b in backends_of(single)} - {None}
+    return "process" if scopes == {"process"} else "system"
+
+
+def scope_text(scope: str) -> str:
+    return "エンジンのみ" if scope == "process" else "PC 全体"
+
+
+def scope_note(scope: str) -> str:
+    if scope == "process":
+        return "メモリは各エンジンのプロセス（PyTorch = Python、speech.cpp = speech.exe）だけの使用量です。他のアプリの影響は含みません。"
+    return "メモリは PC 全体の使用量です（他のアプリの影響を含みます）。"
+
+
+def leak_label(diagnosis: Optional[str], scope: str = "system") -> Tuple[str, str]:
     """(text, css class)"""
     if not diagnosis or diagnosis == "N/A":
         return "判定不能", "muted"
@@ -100,7 +121,7 @@ def leak_label(diagnosis: Optional[str]) -> Tuple[str, str]:
     if diagnosis.startswith("VRAM"):
         return "VRAM 増加傾向", "bad"
     if diagnosis.startswith("RAM"):
-        return "RAM 増加傾向 (PC 全体)", "warn"
+        return ("RAM 増加傾向", "bad") if scope == "process" else ("RAM 増加傾向 (PC 全体)", "warn")
     return diagnosis, "muted"
 
 
@@ -351,7 +372,7 @@ def share_card_svg(single: Dict[str, Any], system_info: Dict[str, Any], timestam
         rt = realtime_factor(s.get("avg_rtf"))
         tiles.append(("リアルタイム比", f"×{rt:.1f}" if rt else "—", "#C6F432"))
         tiles.append(("処理速度", f"{fmt(s.get('chars_per_sec'), 1)} 字/秒", "#8CF5C8"))
-        tiles.append(("ピーク VRAM", fmt(s.get("avg_peak_vram_gb"), 1, " GB"), "#5AC8FA"))
+        tiles.append(("VRAM 使用量", fmt(s.get("avg_peak_vram_gb"), 1, " GB"), "#5AC8FA"))
     tiles.extend(extra_tiles or [])
     if len(tiles) < 4:
         ok = sum(int(summary_of(single, b).get("successful_runs") or 0) for b in backends)
@@ -392,8 +413,11 @@ SUMMARY_METRICS: List[Tuple[str, str, str, int, Optional[str]]] = [
     ("__realtime", "リアルタイム比", "×", 1, "high"),
     ("chars_per_sec", "処理速度", " 字/秒", 1, "high"),
     ("avg_audio_duration_sec", "平均音声長", " s", 2, None),
-    ("avg_peak_vram_gb", "ピーク VRAM (システム全体)", " GB", 2, "low"),
-    ("avg_peak_ram_gb", "ピーク RAM (システム全体)", " GB", 1, "low"),
+    ("avg_peak_vram_gb", "VRAM 使用量 (ピーク・{scope})", " GB", 2, "low"),
+    ("avg_vram_delta_gb", "合成中の VRAM 増加", " GB", 2, "low"),
+    ("avg_peak_ram_gb", "RAM 使用量 (ピーク・物理・{scope})", " GB", 2, "low"),
+    ("avg_peak_private_gb", "RAM 確保量 (コミット)", " GB", 2, "low"),
+    ("avg_ram_delta_gb", "合成中の RAM 増加", " GB", 2, "low"),
     ("vram_drift_mb_per_run", "VRAM 残留ドリフト", " MB/回", 1, "low"),
     ("ram_drift_mb_per_run", "RAM 残留ドリフト", " MB/回", 1, "low"),
     ("avg_rms_dbfs", "平均音量 (RMS)", " dBFS", 1, None),
@@ -415,6 +439,7 @@ def metric_value(summary: Dict[str, Any], key: str) -> Optional[float]:
 
 def summary_table(single: Dict[str, Any]) -> str:
     backends = backends_of(single)
+    scope = scope_of(single)
     head = "".join(f'<th style="color:{color_of(b, i)}">{esc(label_of(b))}</th>' for i, b in enumerate(backends))
     rows = []
     succ = "".join(
@@ -436,9 +461,9 @@ def summary_table(single: Dict[str, Any]) -> str:
             text = f"{unit}{v:.{digits}f}" if unit == "×" else f"{v:.{digits}f}{unit}"
             cls = ' class="best"' if best is not None and v == best else ""
             cells.append(f"<td{cls}>{esc(text)}</td>")
-        rows.append(f"<tr><th>{esc(label)}</th>{''.join(cells)}</tr>")
+        rows.append(f"<tr><th>{esc(label.format(scope=scope_text(scope)))}</th>{''.join(cells)}</tr>")
     leak = "".join(
-        '<td><span class="pill {1}">{0}</span></td>'.format(*leak_label(summary_of(single, b).get("leak_diagnosis")))
+        '<td><span class="pill {1}">{0}</span></td>'.format(*leak_label(summary_of(single, b).get("leak_diagnosis"), scope))
         for b in backends
     )
     rows.append(f"<tr><th>メモリリーク判定</th>{leak}</tr>")
@@ -466,7 +491,8 @@ def runs_table(single: Dict[str, Any], html_path: Path) -> str:
                 f'<td>{fmt(r.get("audio_duration_sec"), 2) if ok else "—"}</td>'
                 f'<td>{fmt(r.get("rtf"), 3)}</td>'
                 f'<td>{fmt(mem.get("peak_vram_gb"), 2)}</td>'
-                f'<td>{fmt(mem.get("peak_ram_gb"), 1)}</td>'
+                f'<td>{fmt(mem.get("vram_delta_gb"), 2, signed=True)}</td>'
+                f'<td>{fmt(mem.get("peak_ram_gb"), 2)}</td>'
                 f'<td>{fmt(aq.get("rms_dbfs"), 1)}</td>'
                 f'<td>{fmt(sil * 100 if sil is not None else None, 1)}</td>'
                 f'<td>{esc(r.get("route") or "")}</td>'
@@ -477,8 +503,8 @@ def runs_table(single: Dict[str, Any], html_path: Path) -> str:
     return (
         '<div class="scroll"><table class="grid runs"><thead><tr>'
         "<th>エンジン</th><th>#</th><th>結果</th><th>生成時間 s</th><th>音声長 s</th><th>RTF</th>"
-        "<th>ピークVRAM GB</th><th>ピークRAM GB</th><th>RMS dBFS</th><th>無音率 %</th><th>経路</th><th>エラー</th><th>音声</th>"
-        f'</tr></thead><tbody>{"".join(rows) or "<tr><td colspan=13>試行なし</td></tr>"}</tbody></table></div>'
+        "<th>VRAM GB</th><th>VRAM 増加 GB</th><th>RAM GB</th><th>RMS dBFS</th><th>無音率 %</th><th>経路</th><th>エラー</th><th>音声</th>"
+        f'</tr></thead><tbody>{"".join(rows) or "<tr><td colspan=14>試行なし</td></tr>"}</tbody></table></div>'
     )
 
 
@@ -497,6 +523,7 @@ def conditions_block(single: Dict[str, Any], system_info: Dict[str, Any]) -> str
         ("キャプション", cond.get("caption") or "なし"),
         ("ウォームアップ / 本測定", f"{cond.get('warmup_runs', '—')} 回 / {cond.get('measured_runs', '—')} 回"),
         ("エンジン設定", json.dumps(configs, ensure_ascii=False) if configs else "サーバー設定のまま"),
+        ("メモリ計測", scope_note(scope_of(single))),
     ])
     right = kv_table([
         ("GPU", system_info.get("gpu")),
@@ -527,6 +554,8 @@ def speed_charts(single: Dict[str, Any]) -> str:
             items.append((label_of(b), v, color_of(b, i), f"{v:.{digits}f}{unit}" if v is not None else ""))
         return hbar_chart(items, better=better)
 
+    scope = scope_of(single)
+    mem_hint = "エンジンのプロセスのみ" if scope == "process" else "PC 全体の使用量"
     max_runs = max((len(runs_of(single, b)) for b in backends), default=0)
     per_run = line_chart(
         [
@@ -543,7 +572,9 @@ def speed_charts(single: Dict[str, Any]) -> str:
   <div class="card"><h3>生成時間（ウォーム平均）<small>短いほど速い</small></h3>{bars("warm_avg_sec", " 秒", 2, "low")}</div>
   <div class="card"><h3>リアルタイム比<small>音声長 ÷ 生成時間・大きいほど速い</small></h3>{bars("avg_rtf", " 倍", 1, "high", lambda v: 1 / v if v > 0 else None)}</div>
   <div class="card"><h3>処理速度<small>1 秒あたりの文字数</small></h3>{bars("chars_per_sec", " 字/秒", 1, "high")}</div>
-  <div class="card"><h3>ピーク VRAM<small>GPU 全体の使用量・小さいほど軽い</small></h3>{bars("avg_peak_vram_gb", " GB", 2, "low")}</div>
+  <div class="card"><h3>VRAM 使用量<small>ピーク・{mem_hint}・小さいほど軽い</small></h3>{bars("avg_peak_vram_gb", " GB", 2, "low")}</div>
+  <div class="card"><h3>RAM 使用量<small>ピーク・物理メモリ・{mem_hint}</small></h3>{bars("avg_peak_ram_gb", " GB", 2, "low")}</div>
+  <div class="card"><h3>合成中の VRAM 増加<small>合成直前からの増え幅</small></h3>{bars("avg_vram_delta_gb", " GB", 2, "low")}</div>
   <div class="card wide"><h3>試行ごとの生成時間<small>ばらつき・初回の遅さを確認</small></h3>{legend(backends)}{per_run}</div>
 </div>"""
 
@@ -596,6 +627,7 @@ def leak_section(leak: Dict[str, Any], html_path: Path) -> str:
     if not leak:
         return ""
     backends = backends_of(leak)
+    scope = scope_of(leak)
     max_runs = max((len(runs_of(leak, b)) for b in backends), default=0)
     labels = [f"#{k + 1}" for k in range(max_runs)]
 
@@ -613,7 +645,7 @@ def leak_section(leak: Dict[str, Any], html_path: Path) -> str:
         '<div class="verdict"><b style="color:{c}">{n}</b><span class="pill {cls}">{t}</span>'
         '<small>VRAM {v} / RAM {r}</small></div>'.format(
             c=color_of(b, i), n=esc(label_of(b)),
-            t=leak_label(summary_of(leak, b).get("leak_diagnosis"))[0], cls=leak_label(summary_of(leak, b).get("leak_diagnosis"))[1],
+            t=leak_label(summary_of(leak, b).get("leak_diagnosis"), scope)[0], cls=leak_label(summary_of(leak, b).get("leak_diagnosis"), scope)[1],
             v=fmt(summary_of(leak, b).get("vram_drift_mb_per_run"), 1, " MB/回", signed=True),
             r=fmt(summary_of(leak, b).get("ram_drift_mb_per_run"), 1, " MB/回", signed=True),
         )
@@ -623,12 +655,12 @@ def leak_section(leak: Dict[str, Any], html_path: Path) -> str:
 <section>
   <h2><span>03</span>連続稼働とメモリ</h2>
   <p class="lead">同じ文を連続で合成し、合成後に残るメモリが増え続けないかを確認します。VRAM 15 MB/回・RAM 25 MB/回を超える増加で警告します。
-  値は PC 全体の使用量なので、他のアプリの影響も含みます。</p>
+  {esc(scope_note(scope))}</p>
   <div class="verdicts">{verdicts}</div>
   {legend(backends)}
   <div class="cards">
     <div class="card"><h3>合成後に残った VRAM<small>GB・横ばいなら正常</small></h3>{line_chart(series("residual_vram_gb"), labels, "", digits=2)}</div>
-    <div class="card"><h3>合成後に残った RAM<small>GB・横ばいなら正常</small></h3>{line_chart(series("residual_ram_gb"), labels, "", digits=1)}</div>
+    <div class="card"><h3>合成後に残った RAM<small>GB・横ばいなら正常</small></h3>{line_chart(series("residual_ram_gb"), labels, "", digits=2)}</div>
     <div class="card wide"><h3>試行ごとの生成時間<small>秒・後半に遅くならないか</small></h3>{line_chart([(n, c, [v for v in vs]) for n, c, vs in [(label_of(b), color_of(b, i), [num(r.get("elapsed_sec")) if r.get("success") else None for r in runs_of(leak, b)]) for i, b in enumerate(backends)]], labels, "s", width=1140, height=280)}</div>
   </div>
   <details><summary>連続稼働テストの全試行</summary>{summary_table(leak)}{runs_table(leak, html_path)}</details>
@@ -794,7 +826,7 @@ def share_text(single: Dict[str, Any], system_info: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def page(report_id: str, title: str, subtitle: str, card_svg: str, share: str, body: str) -> str:
+def page(report_id: str, title: str, subtitle: str, card_svg: str, share: str, body: str, footer_note: str = "") -> str:
     return f"""<!doctype html>
 <html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{esc(title)}</title><style>{CSS}</style></head>
@@ -810,7 +842,7 @@ def page(report_id: str, title: str, subtitle: str, card_svg: str, share: str, b
   </div>
 </div>
 {body}
-<footer>Generated by tools/benchmark_backend.py · メモリ値は PC 全体の使用量です（他のアプリの影響を含みます）</footer>
+<footer>Generated by tools/benchmark_backend.py · {esc(footer_note)}</footer>
 </main><script>{SCRIPT}</script></body></html>"""
 
 
@@ -871,7 +903,8 @@ def generate_html_report(results: Dict[str, Any], html_path: Path) -> Path:
   {conditions_block(results, system_info)}
 </section>"""
     doc = page(results.get("benchmark_id", "benchmark"), "Irodori-TTS エンジン ベンチマーク",
-               f"{results.get('suite_name', '')} · {ts[:19].replace('T', ' ')}", card, share_text(results, system_info), body)
+               f"{results.get('suite_name', '')} · {ts[:19].replace('T', ' ')}", card, share_text(results, system_info), body,
+               scope_note(scope_of(results)))
     html_path.write_text(doc, encoding="utf-8")
     return html_path
 
@@ -887,11 +920,20 @@ def generate_full_suite_html(suite: Dict[str, Any], html_path: Path) -> Path:
 
     extra: List[Tuple[str, str, str]] = []
     # The card verdict uses VRAM drift only: RAM is PC-wide and moves with browsers and other apps
-    vram_drifts = [num(summary_of(p3, b).get("vram_drift_mb_per_run")) for b in backends_of(p3)]
-    vram_drifts = [d for d in vram_drifts if d is not None]
-    if vram_drifts:
-        ok = all(d <= VRAM_DRIFT_LIMIT_MB for d in vram_drifts)
-        extra.append(("VRAM リーク", "なし" if ok else "要確認", "#3DDC97" if ok else "#FFB547"))
+    # PC-wide RAM moves with browsers and other apps, so it only counts when measured per process
+    use_ram = scope_of(p3) == "process"
+    drifts = []
+    for b in backends_of(p3):
+        s3 = summary_of(p3, b)
+        v = num(s3.get("vram_drift_mb_per_run"))
+        if v is not None:
+            drifts.append(v <= VRAM_DRIFT_LIMIT_MB)
+        r = num(s3.get("ram_drift_mb_per_run"))
+        if use_ram and r is not None:
+            drifts.append(r <= RAM_DRIFT_LIMIT_MB)
+    if drifts:
+        ok = all(drifts)
+        extra.append(("メモリリーク" if use_ram else "VRAM リーク", "なし" if ok else "要確認", "#3DDC97" if ok else "#FFB547"))
     det_tested = [d for d in p4.values() if d.get("tested", True) and d.get("hash1")]
     if det_tested:
         all_match = all(d.get("deterministic_match") for d in det_tested)
@@ -931,7 +973,8 @@ def generate_full_suite_html(suite: Dict[str, Any], html_path: Path) -> Path:
   {conditions_block(p1, system_info)}
 </section>"""
     doc = page(suite.get("suite_id", "full_suite"), "Irodori-TTS エンジン総合ベンチマーク",
-               f"標準性能・長さ別・連続稼働・再現性 · {ts[:19].replace('T', ' ')}", card, share_text(p1, system_info), body)
+               f"標準性能・長さ別・連続稼働・再現性 · {ts[:19].replace('T', ' ')}", card, share_text(p1, system_info), body,
+               scope_note(scope_of(p1)))
     html_path.write_text(doc, encoding="utf-8")
     return html_path
 

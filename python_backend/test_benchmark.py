@@ -25,6 +25,7 @@ from benchmark_backend import (
     measure_memory_usage,
 )
 from benchmark_report import generate_full_suite_html, generate_html_report
+from process_memory import engine_of, vram_by_pid
 
 
 class TestBackendBenchmark(unittest.TestCase):
@@ -231,6 +232,80 @@ class TestFailFastAndReports(unittest.TestCase):
         suite = generate_full_suite_html({"suite_id": "s", "phase1_standard": {}, "phase2_scaling": [], "phase3_leak": {},
                                           "phase4_determinism": {}}, self.test_dir / "suite.html")
         self.assertIn("share-card", suite.read_text(encoding="utf-8"))
+
+
+class StubSampler:
+    """Per-engine memory as the real EngineMemorySampler reports it."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def sample(self, read_vram=True):
+        self.calls += 1
+        grow = 0.5 if self.calls > 1 else 0.0  # the engine allocates during synthesis
+        return {
+            "pytorch": {"ram_gb": 4.0 + grow, "private_gb": 9.0, "vram_gb": 2.0 + grow, "processes": 2.0},
+            "speech_cpp": {"ram_gb": 0.1, "private_gb": 2.2, "vram_gb": 2.1, "processes": 1.0},
+        }
+
+
+class TestProcessMemory(unittest.TestCase):
+    def setUp(self):
+        self.test_dir = Path(tempfile.mkdtemp(prefix="test_bench_"))
+
+    def tearDown(self):
+        shutil.rmtree(self.test_dir, ignore_errors=True)
+
+    def test_vram_counter_instances_are_summed_per_pid(self):
+        values = {
+            "pid_100_luid_0x0_0x1_phys_0": 2 * 1024 ** 3,
+            "pid_100_luid_0x0_0x2_phys_0": 1024 ** 3,
+            "pid_200_luid_0x0_0x1_phys_0": 5,
+            "_Total": 99,
+        }
+        self.assertEqual(vram_by_pid(values), {100: 3 * 1024 ** 3, 200: 5})
+
+    def test_engine_is_attributed_by_process_name(self):
+        self.assertEqual(engine_of("python.exe"), "pytorch")
+        self.assertEqual(engine_of("Speech.exe"), "speech_cpp")
+        self.assertIsNone(engine_of("irodori-gui.exe"))
+
+    def test_tracker_uses_only_the_requested_engine(self):
+        runner = BackendBenchmarkRunner(output_dir=self.test_dir, mock_mode=False)
+        runner.memory_sampler = StubSampler()
+        self.assertEqual(runner.memory_scope(), "process")
+        tracker = runner.new_memory_tracker("speech_cpp")
+        tracker.start()
+        profile = tracker.stop()
+        self.assertEqual(profile["mem_scope"], "process")
+        self.assertEqual(profile["peak_vram_gb"], 2.1)  # speech.exe only, not PyTorch's 2.0+
+        self.assertEqual(profile["peak_private_gb"], 2.2)
+
+        runner.memory_sampler = StubSampler()
+        tracker = runner.new_memory_tracker("pytorch")
+        tracker.start()
+        profile = tracker.stop()
+        self.assertEqual(profile["baseline_vram_gb"], 2.0)
+        self.assertEqual(profile["peak_vram_gb"], 2.5)
+        self.assertEqual(profile["vram_delta_gb"], 0.5)
+
+    def test_report_labels_follow_the_measurement_scope(self):
+        def single(scope):
+            mem = {"mem_scope": scope} if scope else {}
+            summary = {"warm_avg_sec": 1.0, "avg_rtf": 0.1, "successful_runs": 1, "total_runs": 1,
+                       "avg_peak_vram_gb": 2.1, "mem_scope": scope}
+            return {
+                "benchmark_id": "b", "timestamp": "2026-10-15T12:00:00",
+                "input_conditions": {"text": "テスト", "text_length": 3},
+                "results_by_backend": {"speech_cpp": {"summary": summary, "runs": [{"success": True, "run_index": 1, "mem_profile": mem}]}},
+            }
+
+        per_process = generate_html_report(single("process"), self.test_dir / "p.html").read_text(encoding="utf-8")
+        self.assertIn("VRAM 使用量 (ピーク・エンジンのみ)", per_process)
+        self.assertNotIn("PC 全体の使用量です", per_process)
+        # Old JSON without a scope still renders, labelled as PC-wide
+        legacy = generate_html_report(single(None), self.test_dir / "l.html").read_text(encoding="utf-8")
+        self.assertIn("VRAM 使用量 (ピーク・PC 全体)", legacy)
 
 
 def fake_clock():
