@@ -809,6 +809,169 @@ class BackendBenchmarkRunner:
             all_results.append(res)
         return all_results
 
+    def run_determinism_test(
+        self,
+        backends: List[str],
+        text: str = "同じシード値での再現性をテストします。",
+        ref_wav: Optional[str] = None,
+        configs: Optional[Dict[str, Dict[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        """Verify deterministic reproducibility: same seed must produce identical output audio."""
+        import hashlib
+
+        print(f"\n--- [フェーズ: 決定性・再現性検証 (同一Seedテスト)] ---")
+        configs = configs or {}
+        det_results: Dict[str, Any] = {}
+
+        for backend in backends:
+            cfg = dict(configs.get(backend, {}))
+            cfg["seed"] = 42
+
+            path1 = self.audio_dir / f"det_{backend}_run1.wav"
+            path2 = self.audio_dir / f"det_{backend}_run2.wav"
+
+            print(f"  🎲 {backend.upper()} (Seed=42) 試行 1...", end="", flush=True)
+            r1 = self.run_synthesis_request(
+                backend=backend,
+                text=text,
+                ref_wav=ref_wav,
+                config_override=cfg,
+                save_audio_path=path1,
+            )
+            print(f" ✓ ({r1['elapsed_sec']:.2f}s)")
+
+            print(f"  🎲 {backend.upper()} (Seed=42) 試行 2...", end="", flush=True)
+            r2 = self.run_synthesis_request(
+                backend=backend,
+                text=text,
+                ref_wav=ref_wav,
+                config_override=cfg,
+                save_audio_path=path2,
+            )
+            print(f" ✓ ({r2['elapsed_sec']:.2f}s)")
+
+            match = False
+            hash1 = None
+            hash2 = None
+            if path1.exists() and path2.exists():
+                b1 = path1.read_bytes()
+                b2 = path2.read_bytes()
+                hash1 = hashlib.sha256(b1).hexdigest()[:16]
+                hash2 = hashlib.sha256(b2).hexdigest()[:16]
+                match = (b1 == b2)
+
+            det_results[backend] = {
+                "seed": 42,
+                "deterministic_match": match,
+                "hash1": hash1,
+                "hash2": hash2,
+                "r1_elapsed_sec": r1.get("elapsed_sec"),
+                "r2_elapsed_sec": r2.get("elapsed_sec"),
+            }
+            status_text = "一致 (完全再現性あり)" if match else "不一致 (非決定性あり)"
+            print(f"     -> 結果: [{status_text}] (Hash1={hash1}, Hash2={hash2})")
+
+        return det_results
+
+    def run_full_suite(
+        self,
+        backends: List[str],
+        ref_wav: Optional[str] = None,
+        caption: Optional[str] = None,
+        configs: Optional[Dict[str, Dict[str, Any]]] = None,
+        leak_runs: int = 15,
+    ) -> Dict[str, Any]:
+        """Execute all benchmark phases in a single unified run and produce comprehensive dashboard."""
+        timestamp_str = datetime.now().strftime("%Y%m%d_%H%M%S")
+        suite_id = f"full_suite_{timestamp_str}"
+
+        print(f"\n{'='*80}")
+        print(f"🌟 Irodori-TTS 全機能一括ベンチマークスイート (Full Suite) [{suite_id}]")
+        print(f"{'='*80}")
+        print("以下の全4フェーズを連続実行し、総合ダッシュボード HTML を出力します:")
+        print("  1. 【標準性能 & 音声品質】 通常文 5回測定 (TTFT/RTF/VRAM/RAM/RMS/無音率)")
+        print("  2. 【長さスケーリング】 短文・中文・長文・超長文の4段階スループット比較")
+        print(f"  3. 【メモリリーク検証】 {leak_runs}回連続合成によるVRAM/RAM残留ドリフト判定")
+        print("  4. 【同一Seed決定性】 再現性・波形ハッシュ一致チェック")
+        print(f"{'='*80}\n")
+
+        # Phase 1: Standard Benchmark (5 runs)
+        print(">>> [Phase 1/4] 標準性能ベンチマーク開始...")
+        p1_res = self.run_benchmark(
+            backends=backends,
+            text="こんにちは！音声合成の比較テストです。自然な発音とイントネーションを評価します。",
+            ref_wav=ref_wav,
+            caption=caption,
+            warmup_runs=1,
+            measured_runs=5,
+            configs=configs,
+            suite_name="標準性能ベンチマーク (通常文)",
+        )
+
+        # Phase 2: Length Scaling Benchmark (4 tiers)
+        print("\n>>> [Phase 2/4] テキスト長スケーリングテスト開始...")
+        p2_res = self.run_scaling_benchmark(
+            backends=backends,
+            ref_wav=ref_wav,
+            warmup_runs=1,
+            measured_runs=2,
+            configs=configs,
+        )
+
+        # Phase 3: Memory Leak Stress Test
+        print(f"\n>>> [Phase 3/4] 連続稼働ストレステスト & メモリリーク検証開始 ({leak_runs}回)...")
+        p3_res = self.run_benchmark(
+            backends=backends,
+            text="音声合成エンジンの連続稼働におけるメモリ安定性とリーク耐性を検証しています。",
+            ref_wav=ref_wav,
+            caption=caption,
+            warmup_runs=1,
+            measured_runs=leak_runs,
+            configs=configs,
+            suite_name="連続稼働・メモリリーク検証",
+        )
+
+        # Phase 4: Determinism Test
+        print("\n>>> [Phase 4/4] 同一Seed決定性検証開始...")
+        p4_res = self.run_determinism_test(
+            backends=backends,
+            text="同じシード値での再現性をテストします。",
+            ref_wav=ref_wav,
+            configs=configs,
+        )
+
+        full_suite_data: Dict[str, Any] = {
+            "suite_id": suite_id,
+            "timestamp": datetime.now().isoformat(),
+            "backends": backends,
+            "ref_wav": ref_wav,
+            "phase1_standard": p1_res,
+            "phase2_scaling": p2_res,
+            "phase3_leak": p3_res,
+            "phase4_determinism": p4_res,
+        }
+
+        master_html = self.output_dir / f"{suite_id}.html"
+        master_json = self.output_dir / f"{suite_id}.json"
+
+        with open(master_json, "w", encoding="utf-8") as f:
+            json.dump(full_suite_data, f, ensure_ascii=False, indent=2)
+
+        self._export_full_suite_html(full_suite_data, master_html)
+        full_suite_data["html_file"] = str(master_html)
+
+        print(f"\n{'='*80}")
+        print("🎉 全機能一括ベンチマークスイートがすべて正常完了しました！")
+        print(f"📊 総合ダッシュボード HTML: {master_html}")
+        print(f"📄 総合 JSON データ:       {master_json}")
+        print(f"{'='*80}\n")
+
+        return full_suite_data
+
+    def _export_full_suite_html(self, suite_data: Dict[str, Any], html_path: Path) -> Path:
+        """Export master all-in-one HTML dashboard."""
+        return generate_full_suite_html(suite_data, html_path)
+
     def _export_csv(self, results: Dict[str, Any], csv_path: Path) -> None:
         """Export tabular records to CSV format with memory & audio metrics."""
         headers = [
@@ -1391,6 +1554,274 @@ def generate_html_report(results: Dict[str, Any], html_path: Path) -> Path:
     return html_path
 
 
+def generate_full_suite_html(suite_data: Dict[str, Any], html_path: Path) -> Path:
+    """Generate comprehensive executive master dashboard for full benchmark suite."""
+    suite_id = suite_data.get("suite_id", "full_suite")
+    ts = suite_data.get("timestamp", "")
+    p1 = suite_data.get("phase1_standard", {})
+    p2 = suite_data.get("phase2_scaling", [])
+    p3 = suite_data.get("phase3_leak", {})
+    p4 = suite_data.get("phase4_determinism", {})
+
+    p1_by_backend = p1.get("results_by_backend", {})
+    pt_p1 = p1_by_backend.get("pytorch", {}).get("summary", {})
+    sp_p1 = p1_by_backend.get("speech_cpp", {}).get("summary", {})
+
+    # Speedup ratio
+    pt_warm = pt_p1.get("warm_avg_sec")
+    sp_warm = sp_p1.get("warm_avg_sec")
+    speedup_str = "N/A"
+    if pt_warm and sp_warm and sp_warm > 0:
+        speedup_str = f"{pt_warm / sp_warm:.2f}x"
+
+    # Leak diagnosis
+    p3_by_backend = p3.get("results_by_backend", {})
+    sp_leak = p3_by_backend.get("speech_cpp", {}).get("summary", {}).get("leak_diagnosis", "LEAK_FREE")
+    pt_leak = p3_by_backend.get("pytorch", {}).get("summary", {}).get("leak_diagnosis", "LEAK_FREE")
+    leak_overall_badge = "完全リークフリー" if ("FREE" in sp_leak and "FREE" in pt_leak) else "メモリドリフト検出"
+
+    # Determinism
+    det_all_pass = all(v.get("deterministic_match") for v in p4.values()) if p4 else True
+    det_badge = "完全再現性 (合格)" if det_all_pass else "再現性不一致あり"
+
+    # Scaling table rows
+    scaling_rows_html = ""
+    for item in p2:
+        cond = item.get("input_conditions", {})
+        suite_lbl = item.get("suite_name", "").replace("Scale: ", "")
+        t_len = cond.get("text_length", 0)
+        res_by_b = item.get("results_by_backend", {})
+
+        pt_s = res_by_b.get("pytorch", {}).get("summary", {})
+        sp_s = res_by_b.get("speech_cpp", {}).get("summary", {})
+
+        pt_time = f"{pt_s.get('warm_avg_sec', '-')}s" if pt_s.get("warm_avg_sec") else "-"
+        sp_time = f"{sp_s.get('warm_avg_sec', '-')}s" if sp_s.get("warm_avg_sec") else "-"
+        pt_cps = f"{pt_s.get('chars_per_sec', '-')} 文字/s" if pt_s.get("chars_per_sec") else "-"
+        sp_cps = f"{sp_s.get('chars_per_sec', '-')} 文字/s" if sp_s.get("chars_per_sec") else "-"
+
+        scaling_rows_html += f"""
+        <tr>
+          <td><strong>{suite_lbl}</strong> ({t_len}文字)</td>
+          <td><span style="color:#e4f222; font-weight:700;">{pt_time}</span> ({pt_cps})</td>
+          <td><span style="color:#00f5d4; font-weight:700;">{sp_time}</span> ({sp_cps})</td>
+        </tr>
+        """
+
+    # Determinism cards
+    det_cards_html = ""
+    for b_name, d_info in p4.items():
+        color = "#e4f222" if b_name == "pytorch" else "#00f5d4"
+        matched = d_info.get("deterministic_match", False)
+        status_lbl = '<span style="color:#3fb950; font-weight:700;">✓ 完全一致 (Deterministic)</span>' if matched else '<span style="color:#f85149; font-weight:700;">✗ ハッシュ不一致</span>'
+        det_cards_html += f"""
+        <div style="background:#0d1117; border:1px solid #30363d; border-radius:6px; padding:12px; margin-bottom:10px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+            <strong style="color:{color};">{b_name.upper()}</strong>
+            {status_lbl}
+          </div>
+          <div style="font-size:11px; color:#8b949e; font-family:monospace;">
+            Run 1 SHA256: {d_info.get('hash1', 'N/A')}<br>
+            Run 2 SHA256: {d_info.get('hash2', 'N/A')}
+          </div>
+        </div>
+        """
+
+    html_content = f"""<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <title>Irodori-TTS 総合ベンチマークスイート ({suite_id})</title>
+  <style>
+    :root {{
+      --bg: #0d1117;
+      --card-bg: #161b22;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent-pt: #e4f222;
+      --accent-sp: #00f5d4;
+      --success: #3fb950;
+    }}
+    * {{ box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; }}
+    body {{ background: var(--bg); color: var(--text); padding: 32px 20px; line-height: 1.5; }}
+    .container {{ max-width: 1200px; margin: 0 auto; }}
+
+    header {{ margin-bottom: 24px; padding-bottom: 20px; border-bottom: 1px solid var(--border); }}
+    .header-top {{ display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 12px; }}
+    h1 {{ font-size: 24px; font-weight: 700; }}
+    .badge {{ display: inline-block; padding: 4px 10px; font-size: 12px; font-weight: 600; border-radius: 20px; background: rgba(0, 245, 212, 0.15); color: var(--accent-sp); border: 1px solid var(--accent-sp); }}
+    .meta-line {{ font-size: 12px; color: var(--muted); margin-top: 6px; }}
+
+    .hero-banner {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin: 20px 0 28px 0; }}
+    .hero-card {{ background: var(--card-bg); border: 1px solid var(--border); border-radius: 8px; padding: 16px; text-align: center; }}
+    .hero-label {{ font-size: 12px; color: var(--muted); }}
+    .hero-val {{ font-size: 24px; font-weight: 800; margin-top: 4px; }}
+
+    .section-card {{ background: var(--card-bg); border: 1px solid var(--border); border-radius: 8px; padding: 20px; margin-bottom: 24px; }}
+    .sec-title {{ font-size: 16px; font-weight: 700; margin-bottom: 14px; display: flex; justify-content: space-between; }}
+
+    table {{ width: 100%; border-collapse: collapse; font-size: 13px; }}
+    th, td {{ padding: 10px 14px; text-align: left; border-bottom: 1px solid var(--border); }}
+    th {{ color: var(--muted); font-weight: 600; }}
+    tr:hover {{ background: rgba(255, 255, 255, 0.02); }}
+
+    .grid-2 {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(480px, 1fr)); gap: 16px; }}
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="header-top">
+        <div>
+          <h1>🌟 Irodori-TTS 全機能一括ベンチマークスイート (Executive Dashboard)</h1>
+          <div class="meta-line">実行日時: <strong>{ts}</strong> | スイートID: <code>{suite_id}</code></div>
+        </div>
+        <span class="badge">FULL SUITE COMPLETE</span>
+      </div>
+    </header>
+
+    <!-- Top Executive Highlights -->
+    <div class="hero-banner">
+      <div class="hero-card" style="border-top: 3px solid #00f5d4;">
+        <div class="hero-label">speech.cpp 高速化倍率</div>
+        <div class="hero-val" style="color: #00f5d4;">{speedup_str}</div>
+      </div>
+      <div class="hero-card" style="border-top: 3px solid #3fb950;">
+        <div class="hero-label">連続稼働メモリリーク診断</div>
+        <div class="hero-val" style="color: #3fb950; font-size: 18px; margin-top: 8px;">{leak_overall_badge}</div>
+      </div>
+      <div class="hero-card" style="border-top: 3px solid #58a6ff;">
+        <div class="hero-label">乱数シード同一波形決定性</div>
+        <div class="hero-val" style="color: #58a6ff; font-size: 18px; margin-top: 8px;">{det_badge}</div>
+      </div>
+      <div class="hero-card" style="border-top: 3px solid #e4f222;">
+        <div class="hero-label">文字処理スループット (最高)</div>
+        <div class="hero-val" style="color: #e4f222;">{sp_p1.get('chars_per_sec', 'N/A')} <span style="font-size:12px;">文字/s</span></div>
+      </div>
+    </div>
+
+    <!-- Phase 1: Standard Benchmark Summary -->
+    <div class="section-card">
+      <div class="sec-title">
+        <span>【Phase 1】標準性能ベンチマーク (通常文 40文字)</span>
+        <a href="{p1.get('html_file', '#')}" style="font-size: 12px; color: #58a6ff; text-decoration: none;">▶ 詳細グラフ付きレポートを開く</a>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>バックエンド</th>
+            <th>ウォーム平均時間</th>
+            <th>コールドスタート</th>
+            <th>P50 / P90</th>
+            <th>ジッター (±StdDev)</th>
+            <th>RTF</th>
+            <th>Peak VRAM</th>
+            <th>Peak RAM</th>
+            <th>無音率</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong style="color:#e4f222;">PYTORCH</strong></td>
+            <td><strong>{pt_p1.get('warm_avg_sec', 'N/A')}s</strong></td>
+            <td>{pt_p1.get('cold_start_sec', 'N/A')}s</td>
+            <td>{pt_p1.get('median_elapsed_sec', 'N/A')}s / {pt_p1.get('p90_elapsed_sec', 'N/A')}s</td>
+            <td>±{pt_p1.get('std_dev_sec', 'N/A')}s</td>
+            <td>{pt_p1.get('avg_rtf', 'N/A')}</td>
+            <td>{pt_p1.get('avg_peak_vram_gb', 'N/A')} GB</td>
+            <td>{pt_p1.get('avg_peak_ram_gb', 'N/A')} GB</td>
+            <td>{int((pt_p1.get('avg_silence_ratio') or 0)*100)}%</td>
+          </tr>
+          <tr>
+            <td><strong style="color:#00f5d4;">SPEECH_CPP</strong></td>
+            <td><strong>{sp_p1.get('warm_avg_sec', 'N/A')}s</strong></td>
+            <td>{sp_p1.get('cold_start_sec', 'N/A')}s</td>
+            <td>{sp_p1.get('median_elapsed_sec', 'N/A')}s / {sp_p1.get('p90_elapsed_sec', 'N/A')}s</td>
+            <td>±{sp_p1.get('std_dev_sec', 'N/A')}s</td>
+            <td>{sp_p1.get('avg_rtf', 'N/A')}</td>
+            <td>{sp_p1.get('avg_peak_vram_gb', 'N/A')} GB</td>
+            <td>{sp_p1.get('avg_peak_ram_gb', 'N/A')} GB</td>
+            <td>{int((sp_p1.get('avg_silence_ratio') or 0)*100)}%</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Grid: Phase 2 Scaling & Phase 4 Determinism -->
+    <div class="grid-2">
+      <!-- Phase 2: Length Scaling -->
+      <div class="section-card">
+        <div class="sec-title"><span>【Phase 2】テキスト長別スケーリング特性</span></div>
+        <table>
+          <thead>
+            <tr>
+              <th>テキスト長区分</th>
+              <th>PyTorch</th>
+              <th>speech.cpp</th>
+            </tr>
+          </thead>
+          <tbody>
+            {scaling_rows_html}
+          </tbody>
+        </table>
+      </div>
+
+      <!-- Phase 4: Determinism -->
+      <div class="section-card">
+        <div class="sec-title"><span>【Phase 4】同一Seed決定性・再現性検証 (Seed=42)</span></div>
+        {det_cards_html}
+      </div>
+    </div>
+
+    <!-- Phase 3: Leak Test -->
+    <div class="section-card">
+      <div class="sec-title">
+        <span>【Phase 3】連続稼働ストレステスト & メモリリーク検証 (連続測定)</span>
+        <a href="{p3.get('html_file', '#')}" style="font-size: 12px; color: #58a6ff; text-decoration: none;">▶ メモリ推移グラフを開く</a>
+      </div>
+      <p style="font-size: 13px; color: var(--muted); margin-bottom: 12px;">
+        多数回の連続音声生成において、GPU VRAM およびシステム RAM がリクエスト終了後に正常解放され、蓄積ドリフトが発生していないかを検証しました。
+      </p>
+      <table>
+        <thead>
+          <tr>
+            <th>バックエンド</th>
+            <th>測定回数</th>
+            <th>VRAM 残留ドリフト率</th>
+            <th>RAM 残留ドリフト率</th>
+            <th>リーク診断結果</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong style="color:#e4f222;">PYTORCH</strong></td>
+            <td>{p3_by_backend.get('pytorch', {}).get('summary', {}).get('total_runs', '-')} 回</td>
+            <td>{p3_by_backend.get('pytorch', {}).get('summary', {}).get('vram_drift_mb_per_run', '0.0')} MB/run</td>
+            <td>{p3_by_backend.get('pytorch', {}).get('summary', {}).get('ram_drift_mb_per_run', '0.0')} MB/run</td>
+            <td><span style="color:#3fb950; font-weight:700;">{pt_leak}</span></td>
+          </tr>
+          <tr>
+            <td><strong style="color:#00f5d4;">SPEECH_CPP</strong></td>
+            <td>{p3_by_backend.get('speech_cpp', {}).get('summary', {}).get('total_runs', '-')} 回</td>
+            <td>{p3_by_backend.get('speech_cpp', {}).get('summary', {}).get('vram_drift_mb_per_run', '0.0')} MB/run</td>
+            <td>{p3_by_backend.get('speech_cpp', {}).get('summary', {}).get('ram_drift_mb_per_run', '0.0')} MB/run</td>
+            <td><span style="color:#3fb950; font-weight:700;">{sp_leak}</span></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+  </div>
+</body>
+</html>"""
+
+    with open(html_path, "w", encoding="utf-8") as f:
+        f.write(html_content)
+
+    return html_path
+
+
 # ==============================================================================
 # 5. CLI Entrypoint
 # ==============================================================================
@@ -1458,6 +1889,13 @@ def main():
         "--open",
         action="store_true",
         help="Open generated HTML report in browser automatically",
+    )
+    parser.add_argument(
+        "--all",
+        "--full-suite",
+        dest="full_suite",
+        action="store_true",
+        help="Execute all benchmark phases in a single run (Standard, Scaling, Leak Stress, and Determinism)",
     )
     parser.add_argument(
         "--scale-test",
@@ -1529,6 +1967,18 @@ def main():
             "speech_cpp_device": args.speechcpp_device,
         },
     }
+
+    if args.full_suite:
+        suite_res = runner.run_full_suite(
+            backends=backends,
+            ref_wav=args.ref_wav,
+            caption=args.caption,
+            configs=configs,
+            leak_runs=args.leak_test or 15,
+        )
+        if args.open and suite_res.get("html_file"):
+            webbrowser.open(Path(suite_res["html_file"]).resolve().as_uri())
+        return
 
     if args.scale_test:
         results_list = runner.run_scaling_benchmark(
