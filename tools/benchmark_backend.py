@@ -30,7 +30,7 @@ import urllib.request
 import wave
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 try:
     if hasattr(sys.stdout, "reconfigure"):
@@ -43,6 +43,9 @@ except Exception:
 APP_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(APP_DIR / "python_backend"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from benchmark_report import generate_full_suite_html, generate_html_report  # noqa: E402
+from process_memory import EngineMemorySampler, find_listening_pid  # noqa: E402
 
 
 # ==============================================================================
@@ -188,8 +191,17 @@ class LiveMemoryTracker:
     Captures: baseline, peak, peak delta, post-run residual, drift, and time-series samples.
     """
 
-    def __init__(self, interval_sec: float = 0.06):
+    def __init__(
+        self,
+        interval_sec: float = 0.06,
+        measure: Optional[Callable[[], Dict[str, Optional[float]]]] = None,
+        scope: str = "system",
+    ):
         self.interval = interval_sec
+        # Returns {"ram_used_gb", "vram_used_gb", optional "private_gb"}
+        self.measure = measure or measure_memory_usage
+        self.scope = scope
+        self.peak_private_gb: Optional[float] = None
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self.samples: List[Dict[str, float]] = []
@@ -199,8 +211,9 @@ class LiveMemoryTracker:
         self.t0: float = 0.0
 
     def start(self):
-        self.baseline = measure_memory_usage()
+        self.baseline = self.measure()
         self.samples = []
+        self.peak_private_gb = self.baseline.get("private_gb")
         self.t0 = time.perf_counter()
         self.peak_ram_gb = self.baseline.get("ram_used_gb")
         self.peak_vram_gb = self.baseline.get("vram_used_gb")
@@ -212,9 +225,12 @@ class LiveMemoryTracker:
     def _poll_loop(self):
         while not self._stop_event.is_set():
             now = time.perf_counter() - self.t0
-            mem = measure_memory_usage()
+            mem = self.measure()
             ram = mem.get("ram_used_gb")
             vram = mem.get("vram_used_gb")
+            private = mem.get("private_gb")
+            if private is not None and (self.peak_private_gb is None or private > self.peak_private_gb):
+                self.peak_private_gb = private
 
             if ram is not None:
                 if self.peak_ram_gb is None or ram > self.peak_ram_gb:
@@ -235,7 +251,7 @@ class LiveMemoryTracker:
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=1.0)
 
-        residual = measure_memory_usage()
+        residual = self.measure()
         b_ram = self.baseline.get("ram_used_gb")
         b_vram = self.baseline.get("vram_used_gb")
         r_ram = residual.get("ram_used_gb")
@@ -248,6 +264,9 @@ class LiveMemoryTracker:
         vram_drift = round(r_vram - b_vram, 3) if (r_vram is not None and b_vram is not None) else None
 
         return {
+            "mem_scope": self.scope,
+            "baseline_private_gb": self.baseline.get("private_gb"),
+            "peak_private_gb": self.peak_private_gb,
             "baseline_ram_gb": b_ram,
             "baseline_vram_gb": b_vram,
             "peak_ram_gb": self.peak_ram_gb,
@@ -407,6 +426,10 @@ def calculate_extended_stats(runs: List[Dict[str, Any]], text_len: int) -> Dict[
             "avg_audio_duration_sec": None,
             "avg_peak_vram_gb": None,
             "avg_peak_ram_gb": None,
+            "avg_peak_private_gb": None,
+            "avg_vram_delta_gb": None,
+            "avg_ram_delta_gb": None,
+            "mem_scope": None,
             "vram_drift_mb_per_run": None,
             "ram_drift_mb_per_run": None,
             "leak_diagnosis": "N/A",
@@ -451,6 +474,14 @@ def calculate_extended_stats(runs: List[Dict[str, Any]], text_len: int) -> Dict[
     peak_rams = [r["mem_profile"]["peak_ram_gb"] for r in successful if r.get("mem_profile", {}).get("peak_ram_gb") is not None]
     avg_peak_vram = round(sum(peak_vrams) / len(peak_vrams), 3) if peak_vrams else None
     avg_peak_ram = round(sum(peak_rams) / len(peak_rams), 3) if peak_rams else None
+
+    def avg_of(field: str) -> Optional[float]:
+        vals = [r["mem_profile"][field] for r in successful if (r.get("mem_profile") or {}).get(field) is not None]
+        return round(sum(vals) / len(vals), 3) if vals else None
+
+    # "process": only the engine's own processes; "system": whole PC (fallback, includes other apps)
+    scopes = {(r.get("mem_profile") or {}).get("mem_scope", "system") for r in successful}
+    mem_scope = scopes.pop() if len(scopes) == 1 else "system"
 
     # Drift Slope (linear regression of residual memory vs run index)
     vram_drift_mb: Optional[float] = None
@@ -518,6 +549,10 @@ def calculate_extended_stats(runs: List[Dict[str, Any]], text_len: int) -> Dict[
         "avg_audio_duration_sec": avg_dur,
         "avg_peak_vram_gb": avg_peak_vram,
         "avg_peak_ram_gb": avg_peak_ram,
+        "avg_peak_private_gb": avg_of("peak_private_gb"),
+        "avg_vram_delta_gb": avg_of("vram_delta_gb"),
+        "avg_ram_delta_gb": avg_of("ram_delta_gb"),
+        "mem_scope": mem_scope,
         "vram_drift_mb_per_run": vram_drift_mb,
         "ram_drift_mb_per_run": ram_drift_mb,
         "leak_diagnosis": leak_diagnosis,
@@ -759,6 +794,35 @@ class BackendBenchmarkRunner:
         self.mock_mode = mock_mode
         # Set by main() when this tool started the server itself
         self.server_guard: Optional[ManagedBackendServer] = None
+        # Per-engine process memory (see attach_memory_sampler); None -> PC-wide fallback
+        self.memory_sampler: Optional[EngineMemorySampler] = None
+
+    def attach_memory_sampler(self, root_pid: Optional[int]) -> str:
+        """Measure only the server's own processes. Returns the scope actually used."""
+        if self.mock_mode or root_pid is None:
+            self.memory_sampler = None
+            return self.memory_scope()
+        sampler = EngineMemorySampler(root_pid)
+        self.memory_sampler = sampler if sampler.available else None
+        return self.memory_scope()
+
+    def memory_scope(self) -> str:
+        return "process" if self.memory_sampler is not None else "system"
+
+    def new_memory_tracker(self, backend: str) -> LiveMemoryTracker:
+        sampler = self.memory_sampler
+        if sampler is None:
+            return LiveMemoryTracker(interval_sec=0.05)
+
+        def measure() -> Dict[str, Optional[float]]:
+            engine = sampler.sample().get(backend) or {}
+            return {
+                "ram_used_gb": engine.get("ram_gb"),
+                "vram_used_gb": engine.get("vram_gb"),
+                "private_gb": engine.get("private_gb"),
+            }
+
+        return LiveMemoryTracker(interval_sec=0.05, measure=measure, scope="process")
 
     def system_info(self) -> Dict[str, Optional[str]]:
         if not hasattr(self, "_system_info"):
@@ -794,7 +858,7 @@ class BackendBenchmarkRunner:
     ) -> Dict[str, Any]:
         """Execute a single synthesis pass, capturing live memory and audio quality."""
         self.ensure_server_alive()
-        tracker = LiveMemoryTracker(interval_sec=0.05)
+        tracker = self.new_memory_tracker(backend)
         tracker.start()
         t_start = time.perf_counter()
 
@@ -958,6 +1022,7 @@ class BackendBenchmarkRunner:
             "suite_name": suite_name,
             "timestamp": datetime.now().isoformat(),
             "system_info": self.system_info(),
+            "mem_scope": self.memory_scope(),
             "input_conditions": {
                 "text": text,
                 "text_length": len(text),
@@ -1033,8 +1098,8 @@ class BackendBenchmarkRunner:
                         breakdown_str = f" (推論: {tb['backend_exec_sec']:.2f}s, Pyオーバーヘッド: {tb.get('python_overhead_sec', 0.0):.3f}s)"
 
                     mem = m_res.get("mem_profile") or {}
-                    vram_str = f"Peak VRAM: {mem.get('peak_vram_gb', 0.0):.2f}GB" if mem.get("peak_vram_gb") else ""
-                    ram_str = f"RAM: {mem.get('peak_ram_gb', 0.0):.1f}GB" if mem.get("peak_ram_gb") else ""
+                    vram_str = f"VRAM: {mem.get('peak_vram_gb', 0.0):.2f}GB" if mem.get("peak_vram_gb") is not None else ""
+                    ram_str = f"RAM: {mem.get('peak_ram_gb', 0.0):.2f}GB" if mem.get("peak_ram_gb") is not None else ""
                     mem_info = f" | {vram_str}, {ram_str}" if (vram_str or ram_str) else ""
 
                     print(f" ✓ {m_res['elapsed_sec']:.2f}s{route_info}{breakdown_str} (音声: {m_res['audio_duration_sec']:.2f}s, {rtf_str}{mem_info})")
@@ -1079,7 +1144,9 @@ class BackendBenchmarkRunner:
                 print(f"   平均経過時間: {summ['avg_elapsed_sec']:.2f} 秒 (P50: {summ['median_elapsed_sec']:.2f}s, P90: {summ['p90_elapsed_sec']:.2f}s, ジッター: ±{summ['std_dev_sec']:.3f}s)")
                 print(f"   ウォーム平均: {summ['warm_avg_sec']:.2f} 秒 (コールドスタート: {summ['cold_start_sec']:.2f}s)")
                 print(f"   処理速度:     {summ['chars_per_sec']} 文字/秒 | RTF: {summ['avg_rtf']:.3f}")
-                print(f"   ピークメモリ: VRAM {summ.get('avg_peak_vram_gb', 'N/A')} GB, RAM {summ.get('avg_peak_ram_gb', 'N/A')} GB (システム全体の使用量)")
+                scope_str = "エンジンのプロセスのみ" if summ.get("mem_scope") == "process" else "PC 全体"
+                print(f"   メモリ使用量: VRAM {summ.get('avg_peak_vram_gb', 'N/A')} GB, RAM {summ.get('avg_peak_ram_gb', 'N/A')} GB ({scope_str}のピーク)")
+                print(f"   合成中の増加: VRAM {summ.get('avg_vram_delta_gb', 'N/A')} GB, RAM {summ.get('avg_ram_delta_gb', 'N/A')} GB")
                 v_drift = f"{summ['vram_drift_mb_per_run']:+.1f} MB/run" if summ.get('vram_drift_mb_per_run') is not None else "N/A"
                 r_drift = f"{summ['ram_drift_mb_per_run']:+.1f} MB/run" if summ.get('ram_drift_mb_per_run') is not None else "N/A"
                 print(f"   メモリ推移:   残留ドリフト VRAM {v_drift} / RAM {r_drift} -> 判定: [{summ['leak_diagnosis']}]")
@@ -1269,6 +1336,7 @@ class BackendBenchmarkRunner:
             "suite_id": suite_id,
             "timestamp": datetime.now().isoformat(),
             "system_info": self.system_info(),
+            "mem_scope": self.memory_scope(),
             "backends": backends,
             "ref_wav": ref_wav,
             "phase1_standard": p1_res,
@@ -1375,7 +1443,6 @@ class BackendBenchmarkRunner:
 # 4. Interactive HTML Report Generator
 # ==============================================================================
 
-from benchmark_report import generate_full_suite_html, generate_html_report  # noqa: E402
 
 
 # ==============================================================================
@@ -1544,6 +1611,18 @@ def main():
             print(f"\n❌ エラー: サーバー ({args.server_url}) に接続できませんでした。")
             print("💡 アプリを起動するか、--no-auto-start を外して自動起動を有効にしてください。")
             sys.exit(1)
+
+        if not args.mock:
+            if server.process is not None:
+                root_pid: Optional[int] = server.process.pid
+            else:
+                parsed = urllib.parse.urlparse(args.server_url)
+                is_local = (parsed.hostname or "") in ("127.0.0.1", "localhost", "::1")
+                root_pid = find_listening_pid(parsed.port or 50021) if is_local else None
+            if runner.attach_memory_sampler(root_pid) == "process":
+                print(f"🧠 メモリ計測: エンジンのプロセスだけを計測します (サーバー PID {root_pid})")
+            else:
+                print("🧠 メモリ計測: プロセス単位で計測できないため、PC 全体の使用量で代用します")
 
         if args.full_suite:
             suite_res = runner.run_full_suite(
