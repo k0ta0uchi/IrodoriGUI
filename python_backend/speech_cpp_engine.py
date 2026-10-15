@@ -26,6 +26,104 @@ from typing import Any, Dict, Optional, Tuple
 APP_DIR = Path(__file__).resolve().parent.parent
 
 
+# ==============================================================================
+# Text preprocessing: keep sentences together in one request
+# (same as prepare_text() in src-tauri/src/speech_cpp.rs)
+# ==============================================================================
+#
+# `speech serve` / `speech tts` speak an Irodori-TTS text of several sentences one sentence per
+# request, so the voice and the reading drift from sentence to sentence. A request speaks at most
+# 30 s, so the sentences are grouped into chunks that fit and the sentence ends inside a chunk are
+# hidden from speech.cpp's splitter; speech.cpp still cuts between chunks with its sentence pause.
+
+CHUNK_CHARS = 80.0
+MIN_CHUNK_CHARS = 20
+# Not a sentence end to speech.cpp's splitter; the model's normalizer turns it back into 。 by NFKC
+HIDDEN_SENTENCE_STOP = "︒"
+
+_ENDS_ANYWHERE = set("。｡！？．")
+_ENDS_BEFORE_SPACE = set(".!?")
+_CLOSES = set("」』）】〕〉》］｝｣”’\"')]}")
+
+
+def _is_end_or_close(c: str) -> bool:
+    return c in _ENDS_ANYWHERE or c in _ENDS_BEFORE_SPACE or c in _CLOSES
+
+
+def split_sentences(text: str) -> list[str]:
+    """The sentences speech.cpp would speak as separate requests (a port of its cut_text)."""
+    pieces: list[str] = []
+
+    def add(piece: str) -> None:
+        piece = piece.strip()
+        if piece:
+            pieces.append(piece)
+
+    start = at = 0
+    n = len(text)
+    while at < n:
+        c = text[at]
+        end = None
+        if c in "\r\n":
+            end = at + 1
+        elif c in _ENDS_ANYWHERE or c in _ENDS_BEFORE_SPACE:
+            after = at
+            anywhere = False
+            while after < n and _is_end_or_close(text[after]):
+                anywhere |= text[after] in _ENDS_ANYWHERE
+                after += 1
+            if anywhere or after == n or text[after].isspace():
+                end = after
+            else:
+                at = after
+                continue
+        if end is not None:
+            add(text[start:end])
+            start = at = end
+        else:
+            at += 1
+    add(text[start:])
+    return pieces
+
+
+_HIDE = str.maketrans({"！": "!", "？": "?", "．": ".", "。": HIDDEN_SENTENCE_STOP, "｡": HIDDEN_SENTENCE_STOP})
+
+
+def _hide_sentence_end(sentence: str) -> str:
+    """A sentence whose end no longer splits, every mark read the same by the model."""
+    body = len(sentence)
+    while body > 0 and _is_end_or_close(sentence[body - 1]):
+        body -= 1
+    tail = sentence[body:]
+    out = sentence[:body] + tail.translate(_HIDE)
+    if all(c in _CLOSES for c in tail) and not out.endswith(("、", "，", ",", "…")):
+        # No end mark (a line break, or only a closing bracket)
+        out += HIDDEN_SENTENCE_STOP
+    return out
+
+
+def prepare_text(text: str, speed: Optional[float] = None, duration_scale: Optional[float] = None) -> str:
+    """Rewrites text so speech.cpp speaks it in as few requests as fit, not one per sentence."""
+    sentences = split_sentences(text)
+    if len(sentences) <= 1:
+        return text
+    stretch = (duration_scale if duration_scale and duration_scale > 1.0 else 1.0) / (
+        speed if speed and 0.0 < speed < 1.0 else 1.0
+    )
+    budget = max(int(CHUNK_CHARS / stretch), MIN_CHUNK_CHARS)
+
+    chunks: list[list[str]] = []
+    length = 0
+    for s in sentences:
+        if chunks and length + len(s) <= budget:
+            chunks[-1].append(s)
+            length += len(s)
+        else:
+            chunks.append([s])
+            length = len(s)
+    return "\n".join("".join(_hide_sentence_end(s) for s in chunk[:-1]) + chunk[-1] for chunk in chunks)
+
+
 def find_available_port(preferred_port: int) -> int:
     """
     Check if preferred_port is available. If occupied, find an alternate free port.
@@ -682,6 +780,7 @@ class SpeechCppEngine:
         Synthesize speech using resident server (for unconditioned voice or pre-registered voices)
         or CLI mode (for unregistered on-the-fly reference WAVs).
         """
+        text = prepare_text(text, speed, duration_scale)
         matched_voice_name: Optional[str] = None
         prep_sec = 0.0
 
