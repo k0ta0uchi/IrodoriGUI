@@ -21,6 +21,9 @@ BACKEND_LABELS = {"pytorch": "PyTorch", "speech_cpp": "speech.cpp"}
 BACKEND_COLORS = {"pytorch": "#FF8A3D", "speech_cpp": "#C6F432"}
 FALLBACK_COLORS = ["#5AC8FA", "#FF5C8A", "#B18CFF"]
 
+# Same threshold as calculate_extended_stats() in benchmark_backend.py
+VRAM_DRIFT_LIMIT_MB = 15.0
+
 FONT_STACK = "'Segoe UI', 'Yu Gothic UI', 'Hiragino Sans', 'Meiryo', system-ui, sans-serif"
 
 
@@ -97,7 +100,7 @@ def leak_label(diagnosis: Optional[str]) -> Tuple[str, str]:
     if diagnosis.startswith("VRAM"):
         return "VRAM 増加傾向", "bad"
     if diagnosis.startswith("RAM"):
-        return "RAM 増加傾向", "warn"
+        return "RAM 増加傾向 (PC 全体)", "warn"
     return diagnosis, "muted"
 
 
@@ -378,7 +381,7 @@ def share_card_svg(single: Dict[str, Any], system_info: Dict[str, Any], timestam
 # key, label, unit, digits, better ("low" / "high" / None)
 SUMMARY_METRICS: List[Tuple[str, str, str, int, Optional[str]]] = [
     ("warm_avg_sec", "ウォーム平均", " s", 3, "low"),
-    ("cold_start_sec", "初回 (コールド)", " s", 3, "low"),
+    ("cold_start_sec", "本測定 1 回目", " s", 3, "low"),
     ("median_elapsed_sec", "中央値 P50", " s", 3, "low"),
     ("p90_elapsed_sec", "P90", " s", 3, "low"),
     ("p95_elapsed_sec", "P95", " s", 3, "low"),
@@ -883,11 +886,12 @@ def generate_full_suite_html(suite: Dict[str, Any], html_path: Path) -> Path:
     ts = suite.get("timestamp", "")
 
     extra: List[Tuple[str, str, str]] = []
-    diags = [summary_of(p3, b).get("leak_diagnosis") for b in backends_of(p3)]
-    tested = [d for d in diags if d and d != "N/A"]
-    if tested:
-        ok = all(d == "LEAK_FREE" for d in tested)
-        extra.append(("メモリリーク", "なし" if ok else "要確認", "#3DDC97" if ok else "#FFB547"))
+    # The card verdict uses VRAM drift only: RAM is PC-wide and moves with browsers and other apps
+    vram_drifts = [num(summary_of(p3, b).get("vram_drift_mb_per_run")) for b in backends_of(p3)]
+    vram_drifts = [d for d in vram_drifts if d is not None]
+    if vram_drifts:
+        ok = all(d <= VRAM_DRIFT_LIMIT_MB for d in vram_drifts)
+        extra.append(("VRAM リーク", "なし" if ok else "要確認", "#3DDC97" if ok else "#FFB547"))
     det_tested = [d for d in p4.values() if d.get("tested", True) and d.get("hash1")]
     if det_tested:
         all_match = all(d.get("deterministic_match") for d in det_tested)
