@@ -8,13 +8,23 @@ import csv
 import json
 import shutil
 import tempfile
+import os
 import unittest
+from unittest import mock
 from pathlib import Path
 
 APP_DIR = Path(__file__).resolve().parent.parent
 import sys
 sys.path.insert(0, str(APP_DIR / "tools"))
-from benchmark_backend import BackendBenchmarkRunner, analyze_wav_file, measure_memory_usage
+from benchmark_backend import (
+    MAX_CONSECUTIVE_FAILURES,
+    BackendBenchmarkRunner,
+    ManagedBackendServer,
+    ServerDiedError,
+    analyze_wav_file,
+    measure_memory_usage,
+)
+from benchmark_report import generate_full_suite_html, generate_html_report
 
 
 class TestBackendBenchmark(unittest.TestCase):
@@ -78,11 +88,13 @@ class TestBackendBenchmark(unittest.TestCase):
         self.assertEqual(len(html_files), 1)
         self.assertGreaterEqual(len(audio_files), 4)  # 2 warmups + 4 measured runs
 
-        # Verify HTML content contains chart canvas
+        # Verify HTML: share card, inline SVG charts, run table, no external scripts
         html_content = html_files[0].read_text(encoding="utf-8")
-        self.assertIn("timeChart", html_content)
-        self.assertIn("rtfChart", html_content)
-        self.assertIn("Irodori-TTS 推論バックエンド", html_content)
+        self.assertIn('id="share-card"', html_content)
+        self.assertIn('viewBox="0 0 1200 675"', html_content)
+        self.assertIn('class="chart"', html_content)
+        self.assertIn("全試行の記録", html_content)
+        self.assertNotIn("<script src=", html_content)
 
         # Verify CSV contents
         with open(csv_files[0], "r", encoding="utf-8-sig") as f:
@@ -110,6 +122,123 @@ class TestBackendBenchmark(unittest.TestCase):
         self.assertIsNotNone(res["error"])
         self.assertIsNone(res["rtf"])
         self.assertIsNone(res["audio_path"])
+
+
+class FailingRunner(BackendBenchmarkRunner):
+    """Every request fails, like a hung or unreachable server."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.requests = 0
+
+    def run_synthesis_request(self, backend, text, ref_wav=None, caption=None, config_override=None, save_audio_path=None):
+        self.requests += 1
+        return {
+            "success": False, "ttft_sec": None, "elapsed_sec": 0.01, "audio_duration_sec": 0.0, "rtf": None,
+            "sample_rate": None, "audio_path": None, "mem_profile": {},
+            "audio_quality": {"rms_dbfs": None, "peak_amplitude": None, "is_clipped": False, "silence_ratio": None},
+            "error": "timed out",
+        }
+
+
+class TestFailFastAndReports(unittest.TestCase):
+    def setUp(self):
+        self.test_dir = Path(tempfile.mkdtemp(prefix="test_bench_"))
+
+    def tearDown(self):
+        shutil.rmtree(self.test_dir, ignore_errors=True)
+
+    def test_backend_is_skipped_after_consecutive_failures(self):
+        runner = FailingRunner(output_dir=self.test_dir, mock_mode=False)
+        results = runner.run_benchmark(backends=["pytorch", "speech_cpp"], text="テスト", warmup_runs=1, measured_runs=5)
+        # Each backend stops after the failure budget instead of timing out 6 times
+        self.assertEqual(runner.requests, 2 * MAX_CONSECUTIVE_FAILURES)
+        runs = results["results_by_backend"]["pytorch"]["runs"]
+        self.assertEqual(len(runs), 5)
+        self.assertTrue(all(r.get("skipped") for r in runs[1:]))
+        self.assertEqual(results["results_by_backend"]["pytorch"]["summary"]["successful_runs"], 0)
+        # The report renders even when every run failed
+        html_content = Path(results["html_file"]).read_text(encoding="utf-8")
+        self.assertIn("すべての試行が失敗しました", html_content)
+
+    def test_determinism_ignores_stale_files_when_synthesis_fails(self):
+        runner = FailingRunner(output_dir=self.test_dir, mock_mode=False)
+        for n in (1, 2):
+            (runner.audio_dir / f"det_pytorch_run{n}.wav").write_bytes(b"same old bytes")
+        det = runner.run_determinism_test(backends=["pytorch"])
+        self.assertFalse(det["pytorch"]["tested"])
+        self.assertFalse(det["pytorch"]["deterministic_match"])
+
+    def test_dead_managed_server_aborts_immediately(self):
+        runner = BackendBenchmarkRunner(output_dir=self.test_dir, mock_mode=False)
+        guard = ManagedBackendServer(log_dir=self.test_dir)
+
+        class Exited:
+            pid = 0
+
+            def poll(self):
+                return 1
+
+        guard.process = Exited()
+        runner.server_guard = guard
+        with self.assertRaises(ServerDiedError):
+            runner.run_synthesis_request(backend="pytorch", text="テスト")
+
+    def test_managed_server_output_goes_to_a_log_file(self):
+        # An undrained PIPE blocked the server after a few requests; output must go to a file
+        port = 50000 + (os.getpid() % 900) + 60
+        script = self.test_dir / "python_backend" / "irodori_bridge_server.py"
+        script.parent.mkdir(parents=True)
+        script.write_text(
+            "import sys, time\n"
+            "for i in range(20000): print('log line', i, 'x' * 100)\n"
+            "sys.stdout.flush()\n"
+            "time.sleep(30)\n",
+            encoding="utf-8",
+        )
+        import benchmark_backend
+
+        original_app_dir = benchmark_backend.APP_DIR
+        benchmark_backend.APP_DIR = self.test_dir
+        guard = ManagedBackendServer(server_url=f"http://127.0.0.1:{port}", log_dir=self.test_dir)
+        guard.find_backend_python = staticmethod(lambda: sys.executable)
+        try:
+            with self.assertRaises(TimeoutError):
+                with mock.patch.object(benchmark_backend.time, "time", side_effect=fake_clock()):
+                    guard.__enter__()
+        finally:
+            benchmark_backend.APP_DIR = original_app_dir
+            guard._terminate_process()
+        self.assertIsNotNone(guard.log_path)
+        self.assertIn("log line 0", guard.log_path.read_text(encoding="utf-8"))
+
+    def test_report_renderers_handle_empty_and_partial_data(self):
+        single = {
+            "benchmark_id": "b",
+            "timestamp": "2026-10-15T12:00:00",
+            "input_conditions": {"text": "テスト", "text_length": 3},
+            "results_by_backend": {
+                "pytorch": {"summary": {"warm_avg_sec": 2.0, "avg_rtf": 0.25, "successful_runs": 1, "total_runs": 1},
+                            "runs": [{"success": True, "run_index": 1, "elapsed_sec": 2.0, "rtf": 0.25}]},
+                "speech_cpp": {"summary": {"warm_avg_sec": 1.0, "avg_rtf": 0.1, "successful_runs": 1, "total_runs": 1},
+                               "runs": [{"success": True, "run_index": 1, "elapsed_sec": 1.0, "rtf": 0.1}]},
+            },
+        }
+        out = generate_html_report(single, self.test_dir / "single.html").read_text(encoding="utf-8")
+        self.assertIn("×2.00", out)
+        self.assertIn("speech.cpp は PyTorch より 2.00 倍速い", out)
+
+        suite = generate_full_suite_html({"suite_id": "s", "phase1_standard": {}, "phase2_scaling": [], "phase3_leak": {},
+                                          "phase4_determinism": {}}, self.test_dir / "suite.html")
+        self.assertIn("share-card", suite.read_text(encoding="utf-8"))
+
+
+def fake_clock():
+    """time.time() values that end the 45 s startup wait after a few polls."""
+    t = 0.0
+    while True:
+        yield t
+        t += 15.0
 
 
 if __name__ == "__main__":

@@ -8,7 +8,7 @@ Compares PyTorch and speech.cpp inference engines across:
 - Memory Leak and Drift Detection across repetitive runs (MB/run slope)
 - Character Throughput (chars/sec) & Text Length Scaling (short, medium, long, super-long)
 - Audio Quality Metrics (RMS dBFS, Silence Ratio, Peak Amplitude, Clipping Detection)
-- Interactive HTML Reports with 4 dynamic Canvas charts, CSV, and JSON outputs.
+- Self-contained HTML reports (share card + inline SVG charts + full run tables, see benchmark_report.py), CSV, and JSON outputs.
 """
 
 from __future__ import annotations
@@ -42,6 +42,7 @@ except Exception:
 
 APP_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(APP_DIR / "python_backend"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 
 # ==============================================================================
@@ -111,6 +112,74 @@ def measure_memory_usage() -> Dict[str, Optional[float]]:
         "ram_used_gb": ram_gb,
         "vram_used_gb": vram_gb,
     }
+
+
+def collect_system_info() -> Dict[str, Optional[str]]:
+    """GPU / CPU / RAM / OS names shown on the report (best effort, never raises)."""
+    import platform
+
+    info: Dict[str, Optional[str]] = {
+        "gpu": None,
+        "gpu_memory": None,
+        "cpu": None,
+        "ram": None,
+        "os": None,
+        "python": platform.python_version(),
+    }
+    try:
+        flags = 0x08000000 if sys.platform == "win32" else 0
+        out = subprocess.check_output(
+            ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
+            creationflags=flags,
+            timeout=3,
+            text=True,
+        )
+        name, mem_mb = [x.strip() for x in out.strip().splitlines()[0].split(",")[:2]]
+        info["gpu"] = name.replace("NVIDIA ", "")
+        info["gpu_memory"] = f"{float(mem_mb) / 1024:.0f} GB"
+    except Exception:
+        pass
+    try:
+        if sys.platform == "win32":
+            import winreg
+
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as key:
+                info["cpu"] = str(winreg.QueryValueEx(key, "ProcessorNameString")[0]).strip()
+        else:
+            info["cpu"] = platform.processor() or None
+    except Exception:
+        info["cpu"] = platform.processor() or None
+    try:
+        import ctypes
+
+        class MEMORYSTATUSEX(ctypes.Structure):
+            _fields_ = [
+                ("dwLength", ctypes.c_ulong),
+                ("dwMemoryLoad", ctypes.c_ulong),
+                ("ullTotalPhys", ctypes.c_ulonglong),
+                ("ullAvailPhys", ctypes.c_ulonglong),
+                ("ullTotalPageFile", ctypes.c_ulonglong),
+                ("ullAvailPageFile", ctypes.c_ulonglong),
+                ("ullTotalVirtual", ctypes.c_ulonglong),
+                ("ullAvailVirtual", ctypes.c_ulonglong),
+                ("sAvailExtendedVirtual", ctypes.c_ulonglong),
+            ]
+
+        stat = MEMORYSTATUSEX()
+        stat.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
+            info["ram"] = f"{stat.ullTotalPhys / (1024 ** 3):.0f} GB"
+    except Exception:
+        pass
+    try:
+        if sys.platform == "win32":
+            build = int(platform.version().split(".")[-1])
+            info["os"] = f"Windows {'11' if build >= 22000 else platform.release()}"
+        else:
+            info["os"] = f"{platform.system()} {platform.release()}"
+    except Exception:
+        info["os"] = platform.system() or None
+    return info
 
 
 class LiveMemoryTracker:
@@ -498,12 +567,29 @@ class ManagedBackendServer:
         server_url: str = "http://127.0.0.1:50021",
         enabled: bool = True,
         mock_mode: bool = False,
+        log_dir: Optional[Path] = None,
     ) -> None:
         self.server_url = server_url.rstrip("/")
         self.enabled = enabled
         self.mock_mode = mock_mode
         self.process: Optional[subprocess.Popen] = None
         self.was_already_running = False
+        self.log_dir = log_dir or (APP_DIR / "benchmark_results")
+        self.log_path: Optional[Path] = None
+        self._log_file: Optional[Any] = None
+
+    def is_managed_process_dead(self) -> bool:
+        """True when this tool started the server and that process has exited."""
+        return self.process is not None and self.process.poll() is not None
+
+    def log_tail(self, max_lines: int = 30) -> str:
+        if not self.log_path or not self.log_path.exists():
+            return ""
+        try:
+            lines = self.log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+            return "\n".join(lines[-max_lines:])
+        except Exception:
+            return ""
 
     def is_online(self) -> bool:
         if self.mock_mode:
@@ -551,14 +637,19 @@ class ManagedBackendServer:
         cmd = [python_bin, str(bridge_script), "--port", str(port)]
         flags = 0x08000000 if sys.platform == "win32" else 0  # CREATE_NO_WINDOW
 
+        # The server logs every request. Its output must go to a file: an undrained PIPE
+        # fills up after a few syntheses and then blocks the server (every later request times out).
+        self.log_dir.mkdir(parents=True, exist_ok=True)
+        self.log_path = self.log_dir / f"server_{datetime.now().strftime('%Y%m%d_%H%M%S')}.log"
+        self._log_file = open(self.log_path, "w", encoding="utf-8", errors="replace")
+        print(f"  📝 サーバーログ: {self.log_path}")
+
         self.process = subprocess.Popen(
             cmd,
             cwd=str(APP_DIR),
-            stdout=subprocess.PIPE,
+            stdin=subprocess.DEVNULL,
+            stdout=self._log_file,
             stderr=subprocess.STDOUT,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
             env=env,
             creationflags=flags,
         )
@@ -568,9 +659,9 @@ class ManagedBackendServer:
         print("  ⏳ サーバーの起動とモデル初期化を待機中", end="", flush=True)
         while time.time() - t_start < 45.0:
             if self.process.poll() is not None:
-                out = self.process.stdout.read() if self.process.stdout else ""
                 print(" ✗")
-                raise RuntimeError(f"バックエンドサーバーの起動プロセスが終了しました:\n{out}")
+                self._close_log()
+                raise RuntimeError(f"バックエンドサーバーの起動プロセスが終了しました ({self.log_path}):\n{self.log_tail()}")
             if self.is_online():
                 ready = True
                 break
@@ -588,6 +679,14 @@ class ManagedBackendServer:
 
     def _terminate_process(self) -> None:
         if self.process and self.process.poll() is None:
+            if sys.platform == "win32":
+                # /T also stops the speech.cpp `speech serve` child the server spawned
+                subprocess.run(
+                    ["taskkill", "/T", "/F", "/PID", str(self.process.pid)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=0x08000000,
+                )
             try:
                 self.process.terminate()
                 self.process.wait(timeout=5.0)
@@ -596,7 +695,16 @@ class ManagedBackendServer:
                     self.process.kill()
                 except Exception:
                     pass
-            self.process = None
+        self.process = None
+        self._close_log()
+
+    def _close_log(self) -> None:
+        if self._log_file:
+            try:
+                self._log_file.close()
+            except Exception:
+                pass
+            self._log_file = None
 
     def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
         if self.process and not self.was_already_running:
@@ -608,6 +716,31 @@ class ManagedBackendServer:
 # ==============================================================================
 # 4. Benchmark Runner Core
 # ==============================================================================
+
+class ServerDiedError(RuntimeError):
+    """The auto-started backend server exited mid-benchmark."""
+
+
+# Consecutive failed requests after which the remaining runs of a backend are skipped
+MAX_CONSECUTIVE_FAILURES = 2
+REQUEST_TIMEOUT_SEC = 120.0
+
+
+def skipped_run(reason: str) -> Dict[str, Any]:
+    return {
+        "success": False,
+        "skipped": True,
+        "ttft_sec": None,
+        "elapsed_sec": 0.0,
+        "audio_duration_sec": 0.0,
+        "rtf": None,
+        "sample_rate": None,
+        "audio_path": None,
+        "mem_profile": {},
+        "audio_quality": {"rms_dbfs": None, "peak_amplitude": None, "is_clipped": False, "silence_ratio": None},
+        "error": reason,
+    }
+
 
 class BackendBenchmarkRunner:
     """Orchestrates comprehensive benchmark passes across PyTorch and speech.cpp engines."""
@@ -624,6 +757,21 @@ class BackendBenchmarkRunner:
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self.audio_dir.mkdir(parents=True, exist_ok=True)
         self.mock_mode = mock_mode
+        # Set by main() when this tool started the server itself
+        self.server_guard: Optional[ManagedBackendServer] = None
+
+    def system_info(self) -> Dict[str, Optional[str]]:
+        if not hasattr(self, "_system_info"):
+            self._system_info = collect_system_info()
+        return self._system_info
+
+    def ensure_server_alive(self) -> None:
+        """Abort at once if the server this tool started has died (instead of timing out run after run)."""
+        guard = self.server_guard
+        if guard is not None and guard.is_managed_process_dead():
+            raise ServerDiedError(
+                f"自動起動したバックエンドサーバーが終了しました。ログ: {guard.log_path}\n{guard.log_tail()}"
+            )
 
     def is_server_online(self) -> bool:
         if self.mock_mode:
@@ -645,6 +793,7 @@ class BackendBenchmarkRunner:
         save_audio_path: Optional[Path] = None,
     ) -> Dict[str, Any]:
         """Execute a single synthesis pass, capturing live memory and audio quality."""
+        self.ensure_server_alive()
         tracker = LiveMemoryTracker(interval_sec=0.05)
         tracker.start()
         t_start = time.perf_counter()
@@ -712,7 +861,7 @@ class BackendBenchmarkRunner:
 
         ttft: Optional[float] = None
         try:
-            with urllib.request.urlopen(req, timeout=120.0) as resp:
+            with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT_SEC) as resp:
                 ttft = time.perf_counter() - t_start
                 resp_bytes = resp.read()
                 elapsed = time.perf_counter() - t_start
@@ -808,6 +957,7 @@ class BackendBenchmarkRunner:
             "benchmark_id": benchmark_id,
             "suite_name": suite_name,
             "timestamp": datetime.now().isoformat(),
+            "system_info": self.system_info(),
             "input_conditions": {
                 "text": text,
                 "text_length": len(text),
@@ -831,6 +981,8 @@ class BackendBenchmarkRunner:
             backend_cfg = configs.get(backend, {})
             print(f"--- [バックエンド: {backend.upper()}] ---")
             backend_records: List[Dict[str, Any]] = []
+            consecutive_failures = 0
+            give_up_reason: Optional[str] = None
 
             # 1. Warmup runs
             for w in range(warmup_runs):
@@ -846,9 +998,18 @@ class BackendBenchmarkRunner:
                 )
                 status_str = "✓" if w_res["success"] else f"✗ ({w_res['error']})"
                 print(f" {status_str} ({w_res['elapsed_sec']:.2f}s)")
+                consecutive_failures = 0 if w_res["success"] else consecutive_failures + 1
+                if consecutive_failures >= MAX_CONSECUTIVE_FAILURES:
+                    give_up_reason = f"連続 {consecutive_failures} 回失敗したためスキップ (最後のエラー: {w_res['error']})"
+                    break
 
             # 2. Measured runs
             for m in range(measured_runs):
+                if give_up_reason:
+                    skipped = skipped_run(give_up_reason)
+                    skipped["run_index"] = m + 1
+                    backend_records.append(skipped)
+                    continue
                 m_audio_path = self.audio_dir / f"{benchmark_id}_{backend}_run{m+1}.wav"
                 print(f"  ⏱ Run {m+1}/{measured_runs}...", end="", flush=True)
                 m_res = self.run_synthesis_request(
@@ -879,6 +1040,13 @@ class BackendBenchmarkRunner:
                     print(f" ✓ {m_res['elapsed_sec']:.2f}s{route_info}{breakdown_str} (音声: {m_res['audio_duration_sec']:.2f}s, {rtf_str}{mem_info})")
                 else:
                     print(f" ✗ エラー: {m_res['error']}")
+
+                consecutive_failures = 0 if m_res["success"] else consecutive_failures + 1
+                if consecutive_failures >= MAX_CONSECUTIVE_FAILURES and not give_up_reason:
+                    give_up_reason = f"連続 {consecutive_failures} 回失敗したためスキップ (最後のエラー: {m_res['error']})"
+
+            if give_up_reason:
+                print(f"  ⏭ {backend.upper()} の残りの試行をスキップしました: {give_up_reason}")
 
             # Calculate comprehensive statistics
             summary = calculate_extended_stats(backend_records, len(text))
@@ -911,14 +1079,15 @@ class BackendBenchmarkRunner:
                 print(f"   平均経過時間: {summ['avg_elapsed_sec']:.2f} 秒 (P50: {summ['median_elapsed_sec']:.2f}s, P90: {summ['p90_elapsed_sec']:.2f}s, ジッター: ±{summ['std_dev_sec']:.3f}s)")
                 print(f"   ウォーム平均: {summ['warm_avg_sec']:.2f} 秒 (コールドスタート: {summ['cold_start_sec']:.2f}s)")
                 print(f"   処理速度:     {summ['chars_per_sec']} 文字/秒 | RTF: {summ['avg_rtf']:.3f}")
-                print(f"   ピークメモリ: VRAM {summ.get('avg_peak_vram_gb', 'N/A')} GB, RAM {summ.get('avg_peak_ram_gb', 'N/A')} GB")
+                print(f"   ピークメモリ: VRAM {summ.get('avg_peak_vram_gb', 'N/A')} GB, RAM {summ.get('avg_peak_ram_gb', 'N/A')} GB (システム全体の使用量)")
                 v_drift = f"{summ['vram_drift_mb_per_run']:+.1f} MB/run" if summ.get('vram_drift_mb_per_run') is not None else "N/A"
-                print(f"   メモリ推移:   残留ドリフト {v_drift} -> 判定: [{summ['leak_diagnosis']}]")
+                r_drift = f"{summ['ram_drift_mb_per_run']:+.1f} MB/run" if summ.get('ram_drift_mb_per_run') is not None else "N/A"
+                print(f"   メモリ推移:   残留ドリフト VRAM {v_drift} / RAM {r_drift} -> 判定: [{summ['leak_diagnosis']}]")
             else:
                 print(f"   結果: 全試行失敗")
 
         print(f"\n📁 出力レポートファイル:")
-        print(f"   HTML: {html_file} (4種のグラフ・音声再生付き)")
+        print(f"   HTML: {html_file} (シェア用カード・グラフ・全試行の一覧付き)")
         print(f"   JSON: {json_file}")
         print(f"   CSV:  {csv_file}")
         print(f"   音声: {self.audio_dir}")
@@ -977,6 +1146,9 @@ class BackendBenchmarkRunner:
 
             path1 = self.audio_dir / f"det_{backend}_run1.wav"
             path2 = self.audio_dir / f"det_{backend}_run2.wav"
+            # Files from an earlier run would otherwise compare equal when both requests fail
+            for stale in (path1, path2):
+                stale.unlink(missing_ok=True)
 
             print(f"  🎲 {backend.upper()} (Seed=42) 試行 1...", end="", flush=True)
             r1 = self.run_synthesis_request(
@@ -986,7 +1158,7 @@ class BackendBenchmarkRunner:
                 config_override=cfg,
                 save_audio_path=path1,
             )
-            print(f" ✓ ({r1['elapsed_sec']:.2f}s)")
+            print(f" {'✓' if r1['success'] else '✗ ' + str(r1['error'])} ({r1['elapsed_sec']:.2f}s)")
 
             print(f"  🎲 {backend.upper()} (Seed=42) 試行 2...", end="", flush=True)
             r2 = self.run_synthesis_request(
@@ -996,12 +1168,13 @@ class BackendBenchmarkRunner:
                 config_override=cfg,
                 save_audio_path=path2,
             )
-            print(f" ✓ ({r2['elapsed_sec']:.2f}s)")
+            print(f" {'✓' if r2['success'] else '✗ ' + str(r2['error'])} ({r2['elapsed_sec']:.2f}s)")
 
+            both_ok = bool(r1.get("success") and r2.get("success"))
             match = False
             hash1 = None
             hash2 = None
-            if path1.exists() and path2.exists():
+            if both_ok and path1.exists() and path2.exists():
                 b1 = path1.read_bytes()
                 b2 = path2.read_bytes()
                 hash1 = hashlib.sha256(b1).hexdigest()[:16]
@@ -1010,13 +1183,17 @@ class BackendBenchmarkRunner:
 
             det_results[backend] = {
                 "seed": 42,
+                "tested": both_ok,
                 "deterministic_match": match,
                 "hash1": hash1,
                 "hash2": hash2,
                 "r1_elapsed_sec": r1.get("elapsed_sec"),
                 "r2_elapsed_sec": r2.get("elapsed_sec"),
             }
-            status_text = "一致 (完全再現性あり)" if match else "不一致 (非決定性あり)"
+            if not both_ok:
+                status_text = "判定不能 (合成に失敗)"
+            else:
+                status_text = "一致 (完全再現性あり)" if match else "不一致 (非決定性あり)"
             print(f"     -> 結果: [{status_text}] (Hash1={hash1}, Hash2={hash2})")
 
         return det_results
@@ -1091,6 +1268,7 @@ class BackendBenchmarkRunner:
         full_suite_data: Dict[str, Any] = {
             "suite_id": suite_id,
             "timestamp": datetime.now().isoformat(),
+            "system_info": self.system_info(),
             "backends": backends,
             "ref_wav": ref_wav,
             "phase1_standard": p1_res,
@@ -1197,777 +1375,7 @@ class BackendBenchmarkRunner:
 # 4. Interactive HTML Report Generator
 # ==============================================================================
 
-def generate_html_report(results: Dict[str, Any], html_path: Path) -> Path:
-    """Generate modern, dark-themed responsive HTML report with 4 interactive Canvas charts."""
-    b_id = results.get("benchmark_id", "benchmark")
-    ts = results.get("timestamp", "")
-    suite_name = results.get("suite_name", "Standard")
-    conditions = results.get("input_conditions", {})
-    text = conditions.get("text", "")
-    text_len = conditions.get("text_length", len(text))
-    ref_wav = conditions.get("ref_wav") or "なし"
-    caption = conditions.get("caption") or "なし"
-    warmup_runs = conditions.get("warmup_runs", 1)
-    measured_runs = conditions.get("measured_runs", 3)
-
-    by_backend = results.get("results_by_backend", {})
-    pt_summary = by_backend.get("pytorch", {}).get("summary", {})
-    sp_summary = by_backend.get("speech_cpp", {}).get("summary", {})
-
-    pt_avg = pt_summary.get("avg_elapsed_sec")
-    sp_avg = sp_summary.get("avg_elapsed_sec")
-    pt_warm = pt_summary.get("warm_avg_sec")
-    sp_warm = sp_summary.get("warm_avg_sec")
-
-    # Speedup ratio calculation
-    speedup_text = ""
-    speedup_badge_class = "speedup-pill"
-    if pt_warm and sp_warm and sp_warm > 0:
-        ratio = pt_warm / sp_warm
-        speedup_text = f"⚡ speech.cpp は PyTorch 比で約 {ratio:.2f}倍 高速（ウォーム平均）"
-    elif pt_avg and sp_avg and sp_avg > 0:
-        ratio = pt_avg / sp_avg
-        speedup_text = f"⚡ speech.cpp は PyTorch 比で約 {ratio:.2f}倍 高速"
-    elif sp_avg and not pt_avg:
-        speedup_text = "speech.cpp 単独ベンチマーク完了"
-    elif pt_avg and not sp_avg:
-        speedup_text = "PyTorch 単独ベンチマーク完了"
-
-    # Prepare chart data in JSON
-    chart_payload = {
-        "backends": list(by_backend.keys()),
-        "avg_elapsed": [by_backend[b]["summary"].get("avg_elapsed_sec") or 0 for b in by_backend],
-        "warm_avg": [by_backend[b]["summary"].get("warm_avg_sec") or 0 for b in by_backend],
-        "avg_rtf": [by_backend[b]["summary"].get("avg_rtf") or 0 for b in by_backend],
-        "runs_by_backend": {},
-    }
-
-    for b in by_backend:
-        chart_payload["runs_by_backend"][b] = []
-        for r in by_backend[b].get("runs", []):
-            mem = r.get("mem_profile") or {}
-            chart_payload["runs_by_backend"][b].append({
-                "run": r.get("run_index", 1),
-                "elapsed": r.get("elapsed_sec") or 0.0,
-                "rtf": r.get("rtf") or 0.0,
-                "peak_ram": mem.get("peak_ram_gb") or 0.0,
-                "peak_vram": mem.get("peak_vram_gb") or 0.0,
-                "res_vram": mem.get("residual_vram_gb") or 0.0,
-            })
-
-    # Summary cards HTML
-    summary_cards_html = ""
-    for b_name, b_data in by_backend.items():
-        s = b_data.get("summary", {})
-        color = "#e4f222" if b_name == "pytorch" else "#00f5d4"
-        bg_tint = "rgba(228, 242, 34, 0.08)" if b_name == "pytorch" else "rgba(0, 245, 212, 0.08)"
-
-        leak_diag = s.get("leak_diagnosis", "LEAK_FREE")
-        leak_color = "#00f5d4" if "FREE" in leak_diag else "#ff6b6b"
-        leak_label = "完全リークフリー" if "FREE" in leak_diag else "メモリドリフト検出"
-
-        summary_cards_html += f"""
-        <div class="summary-card" style="border-top: 3px solid {color}; background: {bg_tint};">
-          <div class="card-header">
-            <span class="backend-title" style="color: {color};">{b_name.upper()}</span>
-            <span class="leak-badge" style="color: {leak_color}; border-color: {leak_color};">{leak_label}</span>
-          </div>
-          <div class="metric-grid">
-            <div class="metric-item">
-              <span class="metric-label">平均時間 (ウォーム)</span>
-              <span class="metric-value">{s.get('warm_avg_sec', 'N/A')}s</span>
-            </div>
-            <div class="metric-item">
-              <span class="metric-label">中央値 P50 / P90</span>
-              <span class="metric-value">{s.get('median_elapsed_sec', 'N/A')}s / {s.get('p90_elapsed_sec', 'N/A')}s</span>
-            </div>
-            <div class="metric-item">
-              <span class="metric-label">RTF (リアルタイム係数)</span>
-              <span class="metric-value">{s.get('avg_rtf', 'N/A')}</span>
-            </div>
-            <div class="metric-item">
-              <span class="metric-label">スループット (文字/秒)</span>
-              <span class="metric-value">{s.get('chars_per_sec', 'N/A')} 文字/s</span>
-            </div>
-            <div class="metric-item">
-              <span class="metric-label">Peak VRAM / RAM</span>
-              <span class="metric-value">{s.get('avg_peak_vram_gb', 'N/A')} GB / {s.get('avg_peak_ram_gb', 'N/A')} GB</span>
-            </div>
-            <div class="metric-item">
-              <span class="metric-label">残存ドリフト</span>
-              <span class="metric-value">{s.get('vram_drift_mb_per_run', '0.0')} MB/run</span>
-            </div>
-          </div>
-        </div>
-        """
-
-    # Audio comparison cards HTML
-    audio_cards_html = ""
-    for b_name, b_data in by_backend.items():
-        runs = b_data.get("runs", [])
-        successful = [r for r in runs if r.get("success") and r.get("audio_path")]
-        audio_src = ""
-        dur_str = "N/A"
-        rtf_str = "N/A"
-        rms_str = "N/A"
-        sil_str = "N/A"
-        clip_str = "正常"
-
-        if successful:
-            first_audio = Path(successful[0]["audio_path"])
-            try:
-                rel_path = os.path.relpath(first_audio, html_path.parent).replace("\\", "/")
-            except Exception:
-                rel_path = f"audio/{first_audio.name}"
-            audio_src = rel_path
-            dur_str = f"{successful[0].get('audio_duration_sec', 0):.2f}s"
-            rtf_str = f"{successful[0].get('rtf', 0):.3f}" if successful[0].get("rtf") else "N/A"
-            aq = successful[0].get("audio_quality") or {}
-            rms_str = f"{aq.get('rms_dbfs', 'N/A')} dBFS"
-            sil_str = f"{int((aq.get('silence_ratio') or 0)*100)}%"
-            clip_str = "⚠ 音割れ検出" if aq.get("is_clipped") else "正常"
-
-        color = "#e4f222" if b_name == "pytorch" else "#00f5d4"
-        audio_cards_html += f"""
-        <div class="audio-card">
-          <div class="audio-header">
-            <span class="backend-tag" style="color: {color}; border-color: {color};">{b_name.upper()}</span>
-            <span class="audio-meta">音声長: <strong>{dur_str}</strong> | RTF: <strong>{rtf_str}</strong> | 音量: {rms_str} | 無音率: {sil_str}</span>
-          </div>
-          {f'<audio controls src="{audio_src}" preload="metadata" style="width: 100%; margin-top: 10px;"></audio>' if audio_src else '<div class="no-audio">(生成音声なし)</div>'}
-        </div>
-        """
-
-    # Detail table rows
-    table_rows_html = ""
-    for b_name, b_data in by_backend.items():
-        for r in b_data.get("runs", []):
-            success = r.get("success", False)
-            status_badge = '<span class="status-success">✓ 成功</span>' if success else '<span class="status-fail">✗ 失敗</span>'
-            elapsed_fmt = f"{r.get('elapsed_sec'):.3f}s" if r.get("elapsed_sec") is not None else "-"
-            dur_fmt = f"{r.get('audio_duration_sec'):.2f}s" if r.get("audio_duration_sec") else "-"
-            rtf_fmt = f"{r.get('rtf'):.3f}" if r.get("rtf") is not None else "-"
-            route_fmt = str(r.get("route") or b_name).upper()
-
-            mem = r.get("mem_profile") or {}
-            pvram = f"{mem.get('peak_vram_gb', '-')} GB" if mem.get('peak_vram_gb') else "-"
-            pram = f"{mem.get('peak_ram_gb', '-')} GB" if mem.get('peak_ram_gb') else "-"
-
-            aq = r.get("audio_quality") or {}
-            rms_fmt = f"{aq.get('rms_dbfs', '-')} dBFS" if aq.get('rms_dbfs') else "-"
-            sil_fmt = f"{int((aq.get('silence_ratio') or 0)*100)}%" if aq.get('silence_ratio') is not None else "-"
-
-            table_rows_html += f"""
-            <tr>
-              <td><strong>{b_name.upper()}</strong></td>
-              <td>#{r.get('run_index', 1)}</td>
-              <td>{status_badge}</td>
-              <td><span class="badge-route">{route_fmt}</span></td>
-              <td><strong>{elapsed_fmt}</strong></td>
-              <td>{dur_fmt}</td>
-              <td>{rtf_fmt}</td>
-              <td>{pvram}</td>
-              <td>{pram}</td>
-              <td>{rms_fmt}</td>
-              <td>{sil_fmt}</td>
-            </tr>
-            """
-
-    html_content = f"""<!DOCTYPE html>
-<html lang="ja">
-<head>
-  <meta charset="UTF-8">
-  <title>Irodori-TTS ベンチマークレポート ({b_id})</title>
-  <style>
-    :root {{
-      --bg: #0d1117;
-      --card-bg: #161b22;
-      --border: #30363d;
-      --text: #e6edf3;
-      --muted: #8b949e;
-      --accent-pt: #e4f222;
-      --accent-sp: #00f5d4;
-      --success: #3fb950;
-      --danger: #f85149;
-    }}
-    * {{ box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; }}
-    body {{ background: var(--bg); color: var(--text); padding: 32px 20px; line-height: 1.5; }}
-    .container {{ max-width: 1200px; margin: 0 auto; }}
-
-    header {{ margin-bottom: 24px; padding-bottom: 20px; border-bottom: 1px solid var(--border); }}
-    .header-top {{ display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 12px; }}
-    h1 {{ font-size: 22px; font-weight: 700; letter-spacing: -0.5px; }}
-    .badge {{ display: inline-block; padding: 4px 10px; font-size: 12px; font-weight: 600; border-radius: 20px; background: rgba(0, 245, 212, 0.15); color: var(--accent-sp); border: 1px solid var(--accent-sp); }}
-    .meta-line {{ font-size: 12px; color: var(--muted); margin-top: 6px; }}
-
-    .speedup-banner {{ margin: 20px 0; padding: 14px 20px; background: rgba(0, 245, 212, 0.1); border: 1px solid var(--accent-sp); border-radius: 8px; font-size: 15px; font-weight: 600; color: #ffffff; display: flex; align-items: center; justify-content: space-between; }}
-
-    .summary-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 16px; margin-bottom: 28px; }}
-    .summary-card {{ background: var(--card-bg); border: 1px solid var(--border); border-radius: 8px; padding: 18px; }}
-    .card-header {{ display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }}
-    .backend-title {{ font-size: 18px; font-weight: 700; }}
-    .leak-badge {{ font-size: 11px; padding: 2px 8px; border-radius: 12px; border: 1px solid; font-weight: 600; }}
-    .metric-grid {{ display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; }}
-    .metric-item {{ display: flex; flex-direction: column; }}
-    .metric-label {{ font-size: 11px; color: var(--muted); }}
-    .metric-value {{ font-size: 16px; font-weight: 700; margin-top: 2px; }}
-
-    .charts-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(480px, 1fr)); gap: 16px; margin-bottom: 28px; }}
-    .chart-box {{ background: var(--card-bg); border: 1px solid var(--border); border-radius: 8px; padding: 18px; }}
-    .chart-title {{ font-size: 13px; font-weight: 600; color: var(--muted); margin-bottom: 12px; display: flex; justify-content: space-between; }}
-    canvas {{ width: 100%; height: 220px; }}
-
-    .audio-section {{ background: var(--card-bg); border: 1px solid var(--border); border-radius: 8px; padding: 18px; margin-bottom: 28px; }}
-    .section-title {{ font-size: 15px; font-weight: 700; margin-bottom: 14px; }}
-    .audio-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 14px; }}
-    .audio-card {{ background: #0d1117; border: 1px solid var(--border); border-radius: 6px; padding: 14px; }}
-    .audio-header {{ display: flex; justify-content: space-between; align-items: center; font-size: 11px; }}
-    .backend-tag {{ font-weight: 700; border: 1px solid; padding: 2px 8px; border-radius: 4px; }}
-    .audio-meta {{ color: var(--muted); }}
-
-    .table-section {{ background: var(--card-bg); border: 1px solid var(--border); border-radius: 8px; padding: 18px; overflow-x: auto; }}
-    table {{ width: 100%; border-collapse: collapse; font-size: 12px; }}
-    th, td {{ padding: 10px 12px; text-align: left; border-bottom: 1px solid var(--border); }}
-    th {{ color: var(--muted); font-weight: 600; }}
-    tr:hover {{ background: rgba(255, 255, 255, 0.02); }}
-    .status-success {{ color: var(--success); font-weight: 600; }}
-    .status-fail {{ color: var(--danger); font-weight: 600; }}
-    .badge-route {{ background: rgba(255, 255, 255, 0.06); padding: 2px 6px; border-radius: 4px; font-family: monospace; font-size: 10px; }}
-  </style>
-</head>
-<body>
-  <div class="container">
-    <header>
-      <div class="header-top">
-        <div>
-          <h1>🚀 Irodori-TTS 推論エンジン総合ベンチマークレポート</h1>
-          <div class="meta-line">
-            実行日時: <strong>{ts}</strong> | テストスイート: <strong>{suite_name}</strong> | 試行回数: 本測定 {measured_runs} 回 (ウォームアップ {warmup_runs} 回)
-          </div>
-        </div>
-        <span class="badge">{b_id}</span>
-      </div>
-      <div class="meta-line" style="margin-top: 12px; background: rgba(255,255,255,0.03); padding: 10px; border-radius: 6px;">
-        <div>入力テキスト ({text_len}文字): <strong>"{text}"</strong></div>
-        <div style="margin-top: 4px;">参照音声: <code>{ref_wav}</code> | 感情/話者指示: <em>{caption}</em></div>
-      </div>
-    </header>
-
-    {f'<div class="speedup-banner"><span>{speedup_text}</span><span style="font-size:12px; opacity:0.8;">Zero-Latency Inference</span></div>' if speedup_text else ''}
-
-    <div class="summary-grid">
-      {summary_cards_html}
-    </div>
-
-    <!-- 4 Charts Grid -->
-    <div class="charts-grid">
-      <div class="chart-box">
-        <div class="chart-title"><span>⏱ 平均経過時間 (ウォーム測定)</span><span>単位: 秒 (低いほど高速)</span></div>
-        <canvas id="timeChart"></canvas>
-      </div>
-      <div class="chart-box">
-        <div class="chart-title"><span>⚡ RTF (リアルタイム係数)</span><span>1.0未満で実時間より高速</span></div>
-        <canvas id="rtfChart"></canvas>
-      </div>
-      <div class="chart-box">
-        <div class="chart-title"><span>💾 GPU VRAM ピーク推移 (各試行別)</span><span>単位: GB (水平推移でリークフリー)</span></div>
-        <canvas id="vramChart"></canvas>
-      </div>
-      <div class="chart-box">
-        <div class="chart-title"><span>📈 システム RAM ピーク推移</span><span>単位: GB</span></div>
-        <canvas id="ramChart"></canvas>
-      </div>
-    </div>
-
-    <!-- Audio Comparison Section -->
-    <div class="audio-section">
-      <div class="section-title">🎧 生成音声 A/B 比較プレイヤー & 品質メトリクス</div>
-      <div class="audio-grid">
-        {audio_cards_html}
-      </div>
-    </div>
-
-    <!-- Detailed Results Table -->
-    <div class="table-section">
-      <div class="section-title">📋 試行別詳細データ</div>
-      <table>
-        <thead>
-          <tr>
-            <th>バックエンド</th>
-            <th>試行</th>
-            <th>状態</th>
-            <th>経路</th>
-            <th>経過時間</th>
-            <th>音声長</th>
-            <th>RTF</th>
-            <th>Peak VRAM</th>
-            <th>Peak RAM</th>
-            <th>RMS音量</th>
-            <th>無音率</th>
-          </tr>
-        </thead>
-        <tbody>
-          {table_rows_html}
-        </tbody>
-      </table>
-    </div>
-  </div>
-
-  <script>
-    const chartData = {json.dumps(chart_payload)};
-
-    // Lightweight Canvas Bar Chart Renderer
-    function renderBarChart(canvasId, labels, values, colors, unit, threshold) {{
-      const cvs = document.getElementById(canvasId);
-      if (!cvs) return;
-      const dpr = window.devicePixelRatio || 1;
-      const rect = cvs.getBoundingClientRect();
-      cvs.width = rect.width * dpr;
-      cvs.height = rect.height * dpr;
-      const ctx = cvs.getContext('2d');
-      ctx.scale(dpr, dpr);
-
-      const w = rect.width;
-      const h = rect.height;
-      const pad = {{ top: 25, bottom: 30, left: 45, right: 20 }};
-      const chartW = w - pad.left - pad.right;
-      const chartH = h - pad.top - pad.bottom;
-
-      let maxVal = Math.max(...values, threshold || 0) * 1.25 || 1.0;
-      ctx.clearRect(0, 0, w, h);
-
-      // Grid lines
-      ctx.strokeStyle = '#21262d';
-      ctx.lineWidth = 1;
-      for (let i = 0; i <= 4; i++) {{
-        const y = pad.top + (chartH / 4) * i;
-        ctx.beginPath();
-        ctx.moveTo(pad.left, y);
-        ctx.lineTo(w - pad.right, y);
-        ctx.stroke();
-
-        ctx.fillStyle = '#8b949e';
-        ctx.font = '10px monospace';
-        ctx.textAlign = 'right';
-        const v = (maxVal * (4 - i) / 4).toFixed(2);
-        ctx.fillText(v, pad.left - 8, y + 3);
-      }}
-
-      // Threshold dashed line (e.g. 1.0 for RTF)
-      if (threshold !== null && threshold !== undefined) {{
-        const thY = pad.top + chartH - (threshold / maxVal) * chartH;
-        ctx.strokeStyle = 'rgba(255, 107, 107, 0.7)';
-        ctx.setLineDash([4, 4]);
-        ctx.beginPath();
-        ctx.moveTo(pad.left, thY);
-        ctx.lineTo(w - pad.right, thY);
-        ctx.stroke();
-        ctx.setLineDash([]);
-        ctx.fillStyle = '#ff6b6b';
-        ctx.textAlign = 'right';
-        ctx.fillText(threshold + ' (等速)', w - pad.right, thY - 4);
-      }}
-
-      // Bars
-      const barWidth = Math.min(50, chartW / (labels.length * 2.2));
-      labels.forEach((label, idx) => {{
-        const val = values[idx] || 0;
-        const barH = (val / maxVal) * chartH;
-        const x = pad.left + (chartW / labels.length) * idx + ((chartW / labels.length) - barWidth) / 2;
-        const y = pad.top + (chartH - barH);
-
-        ctx.fillStyle = colors[idx] || '#00f5d4';
-        if (ctx.roundRect) {{
-          ctx.beginPath();
-          ctx.roundRect(x, y, barWidth, barH, [4, 4, 0, 0]);
-          ctx.fill();
-        }} else {{
-          ctx.fillRect(x, y, barWidth, barH);
-        }}
-
-        ctx.fillStyle = '#ffffff';
-        ctx.font = 'bold 11px sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillText(val.toFixed(3) + unit, x + barWidth / 2, y - 6);
-
-        ctx.fillStyle = '#8b949e';
-        ctx.font = '11px sans-serif';
-        ctx.fillText(label.toUpperCase(), x + barWidth / 2, h - 10);
-      }});
-    }}
-
-    // Lightweight Line Chart for Run-by-Run Memory Tracking
-    function renderLineChart(canvasId, metricKey, unit) {{
-      const cvs = document.getElementById(canvasId);
-      if (!cvs) return;
-      const dpr = window.devicePixelRatio || 1;
-      const rect = cvs.getBoundingClientRect();
-      cvs.width = rect.width * dpr;
-      cvs.height = rect.height * dpr;
-      const ctx = cvs.getContext('2d');
-      ctx.scale(dpr, dpr);
-
-      const w = rect.width;
-      const h = rect.height;
-      const pad = {{ top: 25, bottom: 30, left: 45, right: 20 }};
-      const chartW = w - pad.left - pad.right;
-      const chartH = h - pad.top - pad.bottom;
-
-      let allVals = [];
-      Object.keys(chartData.runs_by_backend).forEach(b => {{
-        chartData.runs_by_backend[b].forEach(r => {{
-          if (r[metricKey]) allVals.push(r[metricKey]);
-        }});
-      }});
-      if (allVals.length === 0) allVals = [1.0];
-
-      let maxVal = Math.max(...allVals) * 1.25 || 1.0;
-      let minVal = Math.min(...allVals) * 0.8 || 0.0;
-      if (maxVal === minVal) {{ maxVal += 1.0; }}
-
-      ctx.clearRect(0, 0, w, h);
-
-      // Grid lines
-      ctx.strokeStyle = '#21262d';
-      ctx.lineWidth = 1;
-      for (let i = 0; i <= 4; i++) {{
-        const y = pad.top + (chartH / 4) * i;
-        ctx.beginPath();
-        ctx.moveTo(pad.left, y);
-        ctx.lineTo(w - pad.right, y);
-        ctx.stroke();
-
-        ctx.fillStyle = '#8b949e';
-        ctx.font = '10px monospace';
-        ctx.textAlign = 'right';
-        const v = (maxVal - ((maxVal - minVal) / 4) * i).toFixed(2);
-        ctx.fillText(v, pad.left - 8, y + 3);
-      }}
-
-      const colors = {{ 'pytorch': '#e4f222', 'speech_cpp': '#00f5d4' }};
-      Object.keys(chartData.runs_by_backend).forEach(b => {{
-        const runs = chartData.runs_by_backend[b];
-        if (!runs || runs.length === 0) return;
-
-        const color = colors[b] || '#ffffff';
-        ctx.strokeStyle = color;
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-
-        const xStep = runs.length > 1 ? chartW / (runs.length - 1) : chartW / 2;
-        runs.forEach((r, idx) => {{
-          const val = r[metricKey] || minVal;
-          const x = runs.length > 1 ? pad.left + idx * xStep : pad.left + chartW / 2;
-          const y = pad.top + chartH - ((val - minVal) / (maxVal - minVal)) * chartH;
-          if (idx === 0) ctx.moveTo(x, y);
-          else ctx.lineTo(x, y);
-        }});
-        ctx.stroke();
-
-        // Dots
-        runs.forEach((r, idx) => {{
-          const val = r[metricKey] || minVal;
-          const x = runs.length > 1 ? pad.left + idx * xStep : pad.left + chartW / 2;
-          const y = pad.top + chartH - ((val - minVal) / (maxVal - minVal)) * chartH;
-          ctx.fillStyle = color;
-          ctx.beginPath();
-          ctx.arc(x, y, 4, 0, Math.PI * 2);
-          ctx.fill();
-
-          ctx.fillStyle = '#8b949e';
-          ctx.font = '10px sans-serif';
-          ctx.textAlign = 'center';
-          ctx.fillText('R' + r.run, x, h - 10);
-        }});
-      }});
-    }}
-
-    function renderAll() {{
-      const colors = ['#e4f222', '#00f5d4'];
-      renderBarChart('timeChart', chartData.backends, chartData.warm_avg, colors, 's', null);
-      renderBarChart('rtfChart', chartData.backends, chartData.avg_rtf, colors, '', 1.0);
-      renderLineChart('vramChart', 'peak_vram', 'GB');
-      renderLineChart('ramChart', 'peak_ram', 'GB');
-    }}
-
-    window.addEventListener('DOMContentLoaded', renderAll);
-    window.addEventListener('resize', renderAll);
-  </script>
-</body>
-</html>"""
-
-    with open(html_path, "w", encoding="utf-8") as f:
-        f.write(html_content)
-
-    return html_path
-
-
-def generate_full_suite_html(suite_data: Dict[str, Any], html_path: Path) -> Path:
-    """Generate comprehensive executive master dashboard for full benchmark suite."""
-    suite_id = suite_data.get("suite_id", "full_suite")
-    ts = suite_data.get("timestamp", "")
-    p1 = suite_data.get("phase1_standard", {})
-    p2 = suite_data.get("phase2_scaling", [])
-    p3 = suite_data.get("phase3_leak", {})
-    p4 = suite_data.get("phase4_determinism", {})
-
-    p1_by_backend = p1.get("results_by_backend", {})
-    pt_p1 = p1_by_backend.get("pytorch", {}).get("summary", {})
-    sp_p1 = p1_by_backend.get("speech_cpp", {}).get("summary", {})
-
-    # Speedup ratio
-    pt_warm = pt_p1.get("warm_avg_sec")
-    sp_warm = sp_p1.get("warm_avg_sec")
-    speedup_str = "N/A"
-    if pt_warm and sp_warm and sp_warm > 0:
-        speedup_str = f"{pt_warm / sp_warm:.2f}x"
-
-    # Leak diagnosis
-    p3_by_backend = p3.get("results_by_backend", {})
-    sp_leak = p3_by_backend.get("speech_cpp", {}).get("summary", {}).get("leak_diagnosis", "LEAK_FREE")
-    pt_leak = p3_by_backend.get("pytorch", {}).get("summary", {}).get("leak_diagnosis", "LEAK_FREE")
-    leak_overall_badge = "完全リークフリー" if ("FREE" in sp_leak and "FREE" in pt_leak) else "メモリドリフト検出"
-
-    # Determinism
-    det_all_pass = all(v.get("deterministic_match") for v in p4.values()) if p4 else True
-    det_badge = "完全再現性 (合格)" if det_all_pass else "再現性不一致あり"
-
-    # Scaling table rows
-    scaling_rows_html = ""
-    for item in p2:
-        cond = item.get("input_conditions", {})
-        suite_lbl = item.get("suite_name", "").replace("Scale: ", "")
-        t_len = cond.get("text_length", 0)
-        res_by_b = item.get("results_by_backend", {})
-
-        pt_s = res_by_b.get("pytorch", {}).get("summary", {})
-        sp_s = res_by_b.get("speech_cpp", {}).get("summary", {})
-
-        pt_time = f"{pt_s.get('warm_avg_sec', '-')}s" if pt_s.get("warm_avg_sec") else "-"
-        sp_time = f"{sp_s.get('warm_avg_sec', '-')}s" if sp_s.get("warm_avg_sec") else "-"
-        pt_cps = f"{pt_s.get('chars_per_sec', '-')} 文字/s" if pt_s.get("chars_per_sec") else "-"
-        sp_cps = f"{sp_s.get('chars_per_sec', '-')} 文字/s" if sp_s.get("chars_per_sec") else "-"
-
-        scaling_rows_html += f"""
-        <tr>
-          <td><strong>{suite_lbl}</strong> ({t_len}文字)</td>
-          <td><span style="color:#e4f222; font-weight:700;">{pt_time}</span> ({pt_cps})</td>
-          <td><span style="color:#00f5d4; font-weight:700;">{sp_time}</span> ({sp_cps})</td>
-        </tr>
-        """
-
-    # Determinism cards
-    det_cards_html = ""
-    for b_name, d_info in p4.items():
-        color = "#e4f222" if b_name == "pytorch" else "#00f5d4"
-        matched = d_info.get("deterministic_match", False)
-        status_lbl = '<span style="color:#3fb950; font-weight:700;">✓ 完全一致 (Deterministic)</span>' if matched else '<span style="color:#f85149; font-weight:700;">✗ ハッシュ不一致</span>'
-        det_cards_html += f"""
-        <div style="background:#0d1117; border:1px solid #30363d; border-radius:6px; padding:12px; margin-bottom:10px;">
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
-            <strong style="color:{color};">{b_name.upper()}</strong>
-            {status_lbl}
-          </div>
-          <div style="font-size:11px; color:#8b949e; font-family:monospace;">
-            Run 1 SHA256: {d_info.get('hash1', 'N/A')}<br>
-            Run 2 SHA256: {d_info.get('hash2', 'N/A')}
-          </div>
-        </div>
-        """
-
-    html_content = f"""<!DOCTYPE html>
-<html lang="ja">
-<head>
-  <meta charset="UTF-8">
-  <title>Irodori-TTS 総合ベンチマークスイート ({suite_id})</title>
-  <style>
-    :root {{
-      --bg: #0d1117;
-      --card-bg: #161b22;
-      --border: #30363d;
-      --text: #e6edf3;
-      --muted: #8b949e;
-      --accent-pt: #e4f222;
-      --accent-sp: #00f5d4;
-      --success: #3fb950;
-    }}
-    * {{ box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; }}
-    body {{ background: var(--bg); color: var(--text); padding: 32px 20px; line-height: 1.5; }}
-    .container {{ max-width: 1200px; margin: 0 auto; }}
-
-    header {{ margin-bottom: 24px; padding-bottom: 20px; border-bottom: 1px solid var(--border); }}
-    .header-top {{ display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 12px; }}
-    h1 {{ font-size: 24px; font-weight: 700; }}
-    .badge {{ display: inline-block; padding: 4px 10px; font-size: 12px; font-weight: 600; border-radius: 20px; background: rgba(0, 245, 212, 0.15); color: var(--accent-sp); border: 1px solid var(--accent-sp); }}
-    .meta-line {{ font-size: 12px; color: var(--muted); margin-top: 6px; }}
-
-    .hero-banner {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin: 20px 0 28px 0; }}
-    .hero-card {{ background: var(--card-bg); border: 1px solid var(--border); border-radius: 8px; padding: 16px; text-align: center; }}
-    .hero-label {{ font-size: 12px; color: var(--muted); }}
-    .hero-val {{ font-size: 24px; font-weight: 800; margin-top: 4px; }}
-
-    .section-card {{ background: var(--card-bg); border: 1px solid var(--border); border-radius: 8px; padding: 20px; margin-bottom: 24px; }}
-    .sec-title {{ font-size: 16px; font-weight: 700; margin-bottom: 14px; display: flex; justify-content: space-between; }}
-
-    table {{ width: 100%; border-collapse: collapse; font-size: 13px; }}
-    th, td {{ padding: 10px 14px; text-align: left; border-bottom: 1px solid var(--border); }}
-    th {{ color: var(--muted); font-weight: 600; }}
-    tr:hover {{ background: rgba(255, 255, 255, 0.02); }}
-
-    .grid-2 {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(480px, 1fr)); gap: 16px; }}
-  </style>
-</head>
-<body>
-  <div class="container">
-    <header>
-      <div class="header-top">
-        <div>
-          <h1>🌟 Irodori-TTS 全機能一括ベンチマークスイート (Executive Dashboard)</h1>
-          <div class="meta-line">実行日時: <strong>{ts}</strong> | スイートID: <code>{suite_id}</code></div>
-        </div>
-        <span class="badge">FULL SUITE COMPLETE</span>
-      </div>
-    </header>
-
-    <!-- Top Executive Highlights -->
-    <div class="hero-banner">
-      <div class="hero-card" style="border-top: 3px solid #00f5d4;">
-        <div class="hero-label">speech.cpp 高速化倍率</div>
-        <div class="hero-val" style="color: #00f5d4;">{speedup_str}</div>
-      </div>
-      <div class="hero-card" style="border-top: 3px solid #3fb950;">
-        <div class="hero-label">連続稼働メモリリーク診断</div>
-        <div class="hero-val" style="color: #3fb950; font-size: 18px; margin-top: 8px;">{leak_overall_badge}</div>
-      </div>
-      <div class="hero-card" style="border-top: 3px solid #58a6ff;">
-        <div class="hero-label">乱数シード同一波形決定性</div>
-        <div class="hero-val" style="color: #58a6ff; font-size: 18px; margin-top: 8px;">{det_badge}</div>
-      </div>
-      <div class="hero-card" style="border-top: 3px solid #e4f222;">
-        <div class="hero-label">文字処理スループット (最高)</div>
-        <div class="hero-val" style="color: #e4f222;">{sp_p1.get('chars_per_sec', 'N/A')} <span style="font-size:12px;">文字/s</span></div>
-      </div>
-    </div>
-
-    <!-- Phase 1: Standard Benchmark Summary -->
-    <div class="section-card">
-      <div class="sec-title">
-        <span>【Phase 1】標準性能ベンチマーク (通常文 40文字)</span>
-        <a href="{p1.get('html_file', '#')}" style="font-size: 12px; color: #58a6ff; text-decoration: none;">▶ 詳細グラフ付きレポートを開く</a>
-      </div>
-      <table>
-        <thead>
-          <tr>
-            <th>バックエンド</th>
-            <th>ウォーム平均時間</th>
-            <th>コールドスタート</th>
-            <th>P50 / P90</th>
-            <th>ジッター (±StdDev)</th>
-            <th>RTF</th>
-            <th>Peak VRAM</th>
-            <th>Peak RAM</th>
-            <th>無音率</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr>
-            <td><strong style="color:#e4f222;">PYTORCH</strong></td>
-            <td><strong>{pt_p1.get('warm_avg_sec', 'N/A')}s</strong></td>
-            <td>{pt_p1.get('cold_start_sec', 'N/A')}s</td>
-            <td>{pt_p1.get('median_elapsed_sec', 'N/A')}s / {pt_p1.get('p90_elapsed_sec', 'N/A')}s</td>
-            <td>±{pt_p1.get('std_dev_sec', 'N/A')}s</td>
-            <td>{pt_p1.get('avg_rtf', 'N/A')}</td>
-            <td>{pt_p1.get('avg_peak_vram_gb', 'N/A')} GB</td>
-            <td>{pt_p1.get('avg_peak_ram_gb', 'N/A')} GB</td>
-            <td>{int((pt_p1.get('avg_silence_ratio') or 0)*100)}%</td>
-          </tr>
-          <tr>
-            <td><strong style="color:#00f5d4;">SPEECH_CPP</strong></td>
-            <td><strong>{sp_p1.get('warm_avg_sec', 'N/A')}s</strong></td>
-            <td>{sp_p1.get('cold_start_sec', 'N/A')}s</td>
-            <td>{sp_p1.get('median_elapsed_sec', 'N/A')}s / {sp_p1.get('p90_elapsed_sec', 'N/A')}s</td>
-            <td>±{sp_p1.get('std_dev_sec', 'N/A')}s</td>
-            <td>{sp_p1.get('avg_rtf', 'N/A')}</td>
-            <td>{sp_p1.get('avg_peak_vram_gb', 'N/A')} GB</td>
-            <td>{sp_p1.get('avg_peak_ram_gb', 'N/A')} GB</td>
-            <td>{int((sp_p1.get('avg_silence_ratio') or 0)*100)}%</td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
-
-    <!-- Grid: Phase 2 Scaling & Phase 4 Determinism -->
-    <div class="grid-2">
-      <!-- Phase 2: Length Scaling -->
-      <div class="section-card">
-        <div class="sec-title"><span>【Phase 2】テキスト長別スケーリング特性</span></div>
-        <table>
-          <thead>
-            <tr>
-              <th>テキスト長区分</th>
-              <th>PyTorch</th>
-              <th>speech.cpp</th>
-            </tr>
-          </thead>
-          <tbody>
-            {scaling_rows_html}
-          </tbody>
-        </table>
-      </div>
-
-      <!-- Phase 4: Determinism -->
-      <div class="section-card">
-        <div class="sec-title"><span>【Phase 4】同一Seed決定性・再現性検証 (Seed=42)</span></div>
-        {det_cards_html}
-      </div>
-    </div>
-
-    <!-- Phase 3: Leak Test -->
-    <div class="section-card">
-      <div class="sec-title">
-        <span>【Phase 3】連続稼働ストレステスト & メモリリーク検証 (連続測定)</span>
-        <a href="{p3.get('html_file', '#')}" style="font-size: 12px; color: #58a6ff; text-decoration: none;">▶ メモリ推移グラフを開く</a>
-      </div>
-      <p style="font-size: 13px; color: var(--muted); margin-bottom: 12px;">
-        多数回の連続音声生成において、GPU VRAM およびシステム RAM がリクエスト終了後に正常解放され、蓄積ドリフトが発生していないかを検証しました。
-      </p>
-      <table>
-        <thead>
-          <tr>
-            <th>バックエンド</th>
-            <th>測定回数</th>
-            <th>VRAM 残留ドリフト率</th>
-            <th>RAM 残留ドリフト率</th>
-            <th>リーク診断結果</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr>
-            <td><strong style="color:#e4f222;">PYTORCH</strong></td>
-            <td>{p3_by_backend.get('pytorch', {}).get('summary', {}).get('total_runs', '-')} 回</td>
-            <td>{p3_by_backend.get('pytorch', {}).get('summary', {}).get('vram_drift_mb_per_run', '0.0')} MB/run</td>
-            <td>{p3_by_backend.get('pytorch', {}).get('summary', {}).get('ram_drift_mb_per_run', '0.0')} MB/run</td>
-            <td><span style="color:#3fb950; font-weight:700;">{pt_leak}</span></td>
-          </tr>
-          <tr>
-            <td><strong style="color:#00f5d4;">SPEECH_CPP</strong></td>
-            <td>{p3_by_backend.get('speech_cpp', {}).get('summary', {}).get('total_runs', '-')} 回</td>
-            <td>{p3_by_backend.get('speech_cpp', {}).get('summary', {}).get('vram_drift_mb_per_run', '0.0')} MB/run</td>
-            <td>{p3_by_backend.get('speech_cpp', {}).get('summary', {}).get('ram_drift_mb_per_run', '0.0')} MB/run</td>
-            <td><span style="color:#3fb950; font-weight:700;">{sp_leak}</span></td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
-
-  </div>
-</body>
-</html>"""
-
-    with open(html_path, "w", encoding="utf-8") as f:
-        f.write(html_content)
-
-    return html_path
+from benchmark_report import generate_full_suite_html, generate_html_report  # noqa: E402
 
 
 # ==============================================================================
@@ -2081,14 +1489,14 @@ def main():
     parser.add_argument(
         "--speechcpp-binary",
         type=str,
-        default="speech",
-        help="speech.cpp binary path",
+        default=None,
+        help="speech.cpp binary path (default: the server's setting, normally bin/speech_cpp/speech.exe)",
     )
     parser.add_argument(
         "--speechcpp-model",
         type=str,
-        default="irodori-tts-mf",
-        help="speech.cpp model name",
+        default=None,
+        help="speech.cpp model name (default: the server's setting)",
     )
     parser.add_argument(
         "--speechcpp-device",
@@ -2115,9 +1523,13 @@ def main():
             "tea_cache_strength": args.pytorch_teacache,
         },
         "speech_cpp": {
-            "speech_cpp_binary": args.speechcpp_binary,
-            "speech_cpp_model": args.speechcpp_model,
-            "speech_cpp_device": args.speechcpp_device,
+            key: value
+            for key, value in {
+                "speech_cpp_binary": args.speechcpp_binary,
+                "speech_cpp_model": args.speechcpp_model,
+                "speech_cpp_device": args.speechcpp_device,
+            }.items()
+            if value is not None
         },
     }
 
@@ -2125,7 +1537,9 @@ def main():
         server_url=args.server_url,
         enabled=not args.no_auto_start,
         mock_mode=args.mock,
-    ):
+        log_dir=out_dir,
+    ) as server:
+        runner.server_guard = server
         if not runner.is_server_online():
             print(f"\n❌ エラー: サーバー ({args.server_url}) に接続できませんでした。")
             print("💡 アプリを起動するか、--no-auto-start を外して自動起動を有効にしてください。")
@@ -2176,4 +1590,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except ServerDiedError as exc:
+        print(f"\n❌ {exc}")
+        sys.exit(1)
