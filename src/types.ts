@@ -124,6 +124,7 @@ export interface ServerStatus {
     devices: string[];
     default_device: string;
     default_precisions: string[];
+    inference_backend?: string;
   };
 }
 
