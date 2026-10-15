@@ -368,11 +368,22 @@ export const App: React.FC = () => {
 
   // Poll server status
   useEffect(() => {
-    addLog('Tauri アプリを起動しました。Python エンジンを接続中...');
+    addLog('Tauri アプリを起動しました。バックエンドに接続中...');
+    // Log only connection changes (the status is polled every 8 s)
+    let wasRunning: boolean | null = null;
     const checkStatus = async () => {
       try {
         const status = await invoke<ServerStatus>('check_python_status');
         setServerStatus(status);
+        if (status.is_running !== wasRunning) {
+          if (status.is_running) {
+            const backend = status.server_info?.inference_backend === 'speech_cpp' ? 'speech.cpp' : 'PyTorch';
+            addLog(`バックエンドに接続しました（推論エンジン: ${backend}）`, 'success');
+          } else if (wasRunning) {
+            addLog('バックエンドとの接続が切れました。再接続を待っています...', 'warn');
+          }
+          wasRunning = status.is_running;
+        }
         if (status.server_info?.default_device) {
           setParams((prev) => {
             // Only update device if not explicitly set/saved differently
