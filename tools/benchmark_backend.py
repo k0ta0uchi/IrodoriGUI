@@ -472,6 +472,27 @@ class ManagedBackendServer:
     it attaches to it and leaves it untouched when exiting.
     """
 
+    @staticmethod
+    def find_backend_python() -> str:
+        """Resolve python interpreter with Irodori-TTS and PyTorch dependencies."""
+        env_py = os.environ.get("PYTHON_EXECUTABLE") or os.environ.get("IRODORI_PYTHON")
+        if env_py and os.path.isfile(env_py):
+            return env_py
+
+        candidates = [
+            Path(r"J:\Irodori-TTS\.venv\Scripts\python.exe"),
+            APP_DIR / ".venv" / "Scripts" / "python.exe",
+            APP_DIR / "Irodori-TTS" / ".venv" / "Scripts" / "python.exe",
+            APP_DIR.parent / "Irodori-TTS" / ".venv" / "Scripts" / "python.exe",
+            Path("Irodori-TTS/.venv/Scripts/python.exe"),
+            Path(r"J:\Irodori-TTS\.venv\bin\python"),
+        ]
+        for cand in candidates:
+            if cand.exists() and cand.is_file():
+                return str(cand.resolve())
+
+        return sys.executable
+
     def __init__(
         self,
         server_url: str = "http://127.0.0.1:50021",
@@ -520,8 +541,14 @@ class ManagedBackendServer:
             print(f"⚠️ バックエンドスクリプトが見つかりません: {bridge_script}")
             return self
 
-        print(f"⚡ バックエンドサーバーが未起動のため、一時サーバーを自動起動しています (ポート: {port})...")
-        cmd = [sys.executable, str(bridge_script), "--port", str(port)]
+        python_bin = self.find_backend_python()
+        print(f"⚡ バックエンドサーバーが未起動のため、一時サーバーを自動起動しています (ポート: {port}, Python: {Path(python_bin).name})...")
+
+        env = os.environ.copy()
+        env["PYTHONIOENCODING"] = "utf-8"
+        env["PYTHONUTF8"] = "1"
+
+        cmd = [python_bin, str(bridge_script), "--port", str(port)]
         flags = 0x08000000 if sys.platform == "win32" else 0  # CREATE_NO_WINDOW
 
         self.process = subprocess.Popen(
@@ -532,6 +559,7 @@ class ManagedBackendServer:
             text=True,
             encoding="utf-8",
             errors="replace",
+            env=env,
             creationflags=flags,
         )
 
@@ -836,7 +864,8 @@ class BackendBenchmarkRunner:
 
                 if m_res["success"]:
                     rtf_str = f"RTF={m_res['rtf']:.3f}" if m_res['rtf'] is not None else ""
-                    route_info = f" [{m_res.get('route', 'SERVER').upper()}]"
+                    route_val = m_res.get("route") or (backend if backend == "pytorch" else "server")
+                    route_info = f" [{str(route_val).upper()}]"
                     tb = m_res.get("timing_breakdown") or {}
                     breakdown_str = ""
                     if tb.get("backend_exec_sec") is not None:
@@ -1318,7 +1347,7 @@ def generate_html_report(results: Dict[str, Any], html_path: Path) -> Path:
             elapsed_fmt = f"{r.get('elapsed_sec'):.3f}s" if r.get("elapsed_sec") is not None else "-"
             dur_fmt = f"{r.get('audio_duration_sec'):.2f}s" if r.get("audio_duration_sec") else "-"
             rtf_fmt = f"{r.get('rtf'):.3f}" if r.get("rtf") is not None else "-"
-            route_fmt = r.get("route", "").upper() or "-"
+            route_fmt = str(r.get("route") or b_name).upper()
 
             mem = r.get("mem_profile") or {}
             pvram = f"{mem.get('peak_vram_gb', '-')} GB" if mem.get('peak_vram_gb') else "-"

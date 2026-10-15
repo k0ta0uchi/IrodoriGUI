@@ -109,11 +109,19 @@ try:
                 print("[IrodoriBridge] Applied defensive runtime patch for caption CFG guidance.", flush=True)
     except Exception as _patch_err:
         print(f"[IrodoriBridge] Note on caption CFG patch: {_patch_err}", file=sys.stderr, flush=True)
-except ImportError as exc:
+except (ImportError, ModuleNotFoundError) as exc:
     print(f"[IrodoriBridge] Failed to import irodori_tts from {IRODORI_ROOT}: {exc}", file=sys.stderr)
     list_available_runtime_devices = lambda: ["cpu"]
     list_available_runtime_precisions = lambda dev: ["fp32"]
     default_runtime_device = lambda: "cpu"
+    RuntimeKey = None
+    InferenceRuntime = None
+    SamplingRequest = None
+    SamplingResult = None
+    clear_cached_runtime = lambda: None
+    get_cached_runtime = lambda *args, **kwargs: None
+    save_wav = lambda *args, **kwargs: None
+    is_speaker_inversion_safetensors_path = lambda *args: False
 
 # Import self-contained ConvRot engine from this app
 try:
@@ -1765,6 +1773,13 @@ class IrodoriBridgeHandler(BaseHTTPRequestHandler):
             backend = params.get("inference_backend") or GLOBAL_SETTINGS.get("inference_backend", "pytorch")
             if backend == "speech_cpp":
                 self.handle_speech_cpp_generate(params)
+                return
+
+            if RuntimeKey is None or InferenceRuntime is None:
+                self._send_json(500, {
+                    "status": "error",
+                    "error": f"PyTorch バックエンド (irodori_tts) の読み込みに失敗しました。依存関係を満たしたPython仮想環境 (.venv) で実行されているか確認してください。(root: {IRODORI_ROOT})"
+                })
                 return
 
             checkpoint_raw = params.get("checkpoint", DEFAULT_CHECKPOINT)
