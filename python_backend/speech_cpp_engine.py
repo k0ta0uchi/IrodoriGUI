@@ -36,9 +36,10 @@ APP_DIR = Path(__file__).resolve().parent.parent
 # 30 s, so the sentences are grouped into chunks that fit and the sentence ends inside a chunk are
 # hidden from speech.cpp's splitter; speech.cpp still cuts between chunks with its sentence pause.
 
-CHUNK_CHARS = 100.0
+CHUNK_CHARS = 80.0
 MIN_CHUNK_CHARS = 20
-HIDDEN_SENTENCE_STOP = "、"
+# Not a sentence end to speech.cpp's splitter; the model's normalizer turns it back into 。 by NFKC
+HIDDEN_SENTENCE_STOP = "︒"
 
 _ENDS_ANYWHERE = set("。｡！？．")
 _ENDS_BEFORE_SPACE = set(".!?")
@@ -85,33 +86,19 @@ def split_sentences(text: str) -> list[str]:
     return pieces
 
 
+_HIDE = str.maketrans({"！": "!", "？": "?", "．": ".", "。": HIDDEN_SENTENCE_STOP, "｡": HIDDEN_SENTENCE_STOP})
+
+
 def _hide_sentence_end(sentence: str) -> str:
+    """A sentence whose end no longer splits, every mark read the same by the model."""
     body = len(sentence)
     while body > 0 and _is_end_or_close(sentence[body - 1]):
         body -= 1
-    out = sentence[:body]
     tail = sentence[body:]
-    if all(c in _CLOSES for c in tail):
-        out += tail
-        if not out.endswith(("、", "，", ",", "…", HIDDEN_SENTENCE_STOP)):
-            out += HIDDEN_SENTENCE_STOP
-        return out
-    dots = tail.count(".")
-    stopped = False
-    for c in tail:
-        if c in "！!":
-            out += "!"
-        elif c in "？?":
-            out += "?"
-        elif c == "." and dots >= 2:
-            if not out.endswith("…"):
-                out += "…"
-        elif c in "。｡．.":
-            if not stopped:
-                out += HIDDEN_SENTENCE_STOP
-                stopped = True
-        else:
-            out += c
+    out = sentence[:body] + tail.translate(_HIDE)
+    if all(c in _CLOSES for c in tail) and not out.endswith(("、", "，", ",", "…")):
+        # No end mark (a line break, or only a closing bracket)
+        out += HIDDEN_SENTENCE_STOP
     return out
 
 

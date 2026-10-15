@@ -485,16 +485,23 @@ class TestSpeechCppTextPreparation(unittest.TestCase):
             self.assertEqual(prepare_text(t), t)
 
     def test_short_sentences_become_one_request(self):
+        import unicodedata
         from speech_cpp_engine import prepare_text, split_sentences
+
+        def model_reads(t):
+            # speech.cpp's Irodori-TTS text normalizer: ！？ → !?, then NFKC
+            return unicodedata.normalize("NFKC", t.replace("！", "!").replace("？", "?"))
+
         cases = {
-            "こんにちは。今日はいい天気ですね！散歩に行きませんか？": "こんにちは、今日はいい天気ですね!散歩に行きませんか？",
-            "「えっ？本当？」と言った。\n次の行": "「えっ?本当?」と言った、次の行",
-            "そうなの...。うん。": "そうなの…、うん。",
+            "こんにちは。今日はいい天気ですね！散歩に行きませんか？": "こんにちは︒今日はいい天気ですね!散歩に行きませんか？",
+            "「えっ？本当？」と言った。\n次の行": "「えっ?本当?」と言った︒次の行",
+            "そうなの...。うん．はい。": "そうなの...︒うん.はい。",
         }
         for text, expected in cases.items():
             out = prepare_text(text)
             self.assertEqual(out, expected)
             self.assertEqual(len(split_sentences(out)), 1)
+            self.assertEqual(model_reads(out), model_reads(text.replace("\n", "")))
 
     def test_chunks_stay_within_the_request_limit(self):
         from speech_cpp_engine import CHUNK_CHARS, prepare_text, split_sentences
@@ -503,7 +510,7 @@ class TestSpeechCppTextPreparation(unittest.TestCase):
         chunks = split_sentences(out)
         self.assertGreaterEqual(len(chunks), 3)
         self.assertTrue(all(len(c) <= CHUNK_CHARS for c in chunks))
-        self.assertEqual(out.replace("、", "").replace("。", "").replace("\n", ""), text.replace("。", ""))
+        self.assertEqual(out.replace("\n", "").replace("︒", "。"), text)
         slow = len(split_sentences(prepare_text(text, duration_scale=2.0)))
         self.assertGreater(slow, len(chunks))
         self.assertEqual(len(split_sentences(prepare_text(text, speed=0.5))), slow)

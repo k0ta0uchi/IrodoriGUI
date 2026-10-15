@@ -164,13 +164,14 @@ pub fn build_speech_payload(text: &str, voice: Option<&str>, opts: &SynthOptions
 // chunks that fit and the sentence ends inside a chunk are hidden from speech.cpp's splitter.
 // The chunks themselves are still cut by speech.cpp, which joins them with its sentence pause.
 
-/// Characters of a chunk at normal speed (~15 s of Japanese speech, well under the 30 s limit).
-const CHUNK_CHARS: f64 = 100.0;
+/// Characters of a chunk at normal speed (~15 s of Japanese speech with its pauses, well under the
+/// 30 s limit; 226 characters were predicted at 33 s in speech.cpp's own measurement).
+const CHUNK_CHARS: f64 = 80.0;
 /// A chunk is never made shorter than this, however slow the speech.
 const MIN_CHUNK_CHARS: usize = 20;
-/// What a 。 (or ｡ ．.) inside a chunk becomes. No mark reads exactly like 。 without being a
-/// sentence end to speech.cpp, and 、 is the closest one the model knows.
-const HIDDEN_SENTENCE_STOP: char = '、';
+/// What a 。 inside a chunk becomes: ︒ (U+FE12) is not a sentence end to speech.cpp's splitter,
+/// and the model's text normalizer turns it back into 。 by NFKC, so the model reads a real 。.
+const HIDDEN_SENTENCE_STOP: char = '︒';
 
 /// Marks that end a sentence wherever they stand (speech.cpp's `ends_anywhere`).
 fn ends_sentence_anywhere(c: char) -> bool {
@@ -234,8 +235,9 @@ pub fn split_sentences(text: &str) -> Vec<String> {
     pieces
 }
 
-/// A sentence whose end no longer splits: ！？ become !? (the model reads them the same) and
-/// 。｡．. become HIDDEN_SENTENCE_STOP. A sentence cut at a line break gets the stop appended.
+/// A sentence whose end no longer splits, with every mark read the same by the model (its text
+/// normalizer applies NFKC and maps ！？ to !?): ！→!, ？→?, ．→., 。｡→HIDDEN_SENTENCE_STOP.
+/// A sentence cut at a line break gets HIDDEN_SENTENCE_STOP appended.
 fn hide_sentence_end(sentence: &str) -> String {
     let chars: Vec<char> = sentence.chars().collect();
     let mut body = chars.len();
@@ -244,34 +246,16 @@ fn hide_sentence_end(sentence: &str) -> String {
     }
     let mut out: String = chars[..body].iter().collect();
     let tail = &chars[body..];
-    if tail.iter().all(|c| closes_sentence(*c)) {
-        // No end mark (a line break, or only a closing bracket): add a pause unless one is there
-        out.extend(tail);
-        if !out.ends_with(['、', '，', ',', '…', HIDDEN_SENTENCE_STOP]) {
-            out.push(HIDDEN_SENTENCE_STOP);
-        }
-        return out;
-    }
-    let dots = tail.iter().filter(|c| **c == '.').count();
-    let mut stopped = false;
-    for &c in tail {
-        match c {
-            '！' | '!' => out.push('!'),
-            '？' | '?' => out.push('?'),
-            '.' if dots >= 2 => {
-                // ".." / "..." is an ellipsis to the model
-                if !out.ends_with('…') {
-                    out.push('…');
-                }
-            }
-            '。' | '｡' | '．' | '.' => {
-                if !stopped {
-                    out.push(HIDDEN_SENTENCE_STOP);
-                    stopped = true;
-                }
-            }
-            c => out.push(c),
-        }
+    out.extend(tail.iter().map(|&c| match c {
+        '！' => '!',
+        '？' => '?',
+        '．' => '.',
+        '。' | '｡' => HIDDEN_SENTENCE_STOP,
+        c => c,
+    }));
+    if tail.iter().all(|c| closes_sentence(*c)) && !out.ends_with(['、', '，', ',', '…']) {
+        // No end mark (a line break, or only a closing bracket)
+        out.push(HIDDEN_SENTENCE_STOP);
     }
     out
 }
@@ -1325,15 +1309,15 @@ mod tests {
     #[test]
     fn prepare_text_makes_short_sentences_one_request() {
         let out = prepare_text("こんにちは。今日はいい天気ですね！散歩に行きませんか？", None, None);
-        assert_eq!(out, "こんにちは、今日はいい天気ですね!散歩に行きませんか？");
+        assert_eq!(out, "こんにちは︒今日はいい天気ですね!散歩に行きませんか？");
         assert_eq!(split_sentences(&out).len(), 1);
 
         let out = prepare_text("「えっ？本当？」と言った。\n次の行", None, None);
-        assert_eq!(out, "「えっ?本当?」と言った、次の行");
+        assert_eq!(out, "「えっ?本当?」と言った︒次の行");
         assert_eq!(split_sentences(&out).len(), 1);
 
         let out = prepare_text("そうなの...。うん。", None, None);
-        assert_eq!(out, "そうなの…、うん。");
+        assert_eq!(out, "そうなの...︒うん。");
         assert_eq!(split_sentences(&out).len(), 1);
     }
 
@@ -1345,8 +1329,8 @@ mod tests {
         let chunks = split_sentences(&out);
         assert!(chunks.len() >= 3, "{:?}", chunks);
         assert!(chunks.iter().all(|c| c.chars().count() <= CHUNK_CHARS as usize));
-        // Every character survives except the hidden stops
-        assert_eq!(out.replace(['、', '。', '\n'], ""), text.replace('。', ""));
+        // Every character survives, the hidden stops as ︒
+        assert_eq!(out.replace('\n', "").replace('︒', "。"), text);
 
         // Slower speech fits fewer sentences in a chunk
         let slow = split_sentences(&prepare_text(&text, None, Some(2.0))).len();
