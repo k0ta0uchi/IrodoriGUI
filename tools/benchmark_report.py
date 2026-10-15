@@ -416,7 +416,8 @@ SUMMARY_METRICS: List[Tuple[str, str, str, int, Optional[str]]] = [
     ("avg_peak_vram_gb", "VRAM 使用量 (ピーク・{scope})", " GB", 2, "low"),
     ("avg_vram_delta_gb", "合成中の VRAM 増加", " GB", 2, "low"),
     ("avg_peak_ram_gb", "RAM 使用量 (ピーク・物理・{scope})", " GB", 2, "low"),
-    ("avg_peak_private_gb", "RAM 確保量 (コミット)", " GB", 2, "low"),
+    # Commit also counts GPU-backed allocations (speech.exe: ~= its VRAM), so it is not RAM and gets no ★
+    ("avg_peak_private_gb", "コミット量 (GPU 確保分を含む・参考)", " GB", 2, None),
     ("avg_ram_delta_gb", "合成中の RAM 増加", " GB", 2, "low"),
     ("vram_drift_mb_per_run", "VRAM 残留ドリフト", " MB/回", 1, "low"),
     ("ram_drift_mb_per_run", "RAM 残留ドリフト", " MB/回", 1, "low"),
