@@ -459,7 +459,126 @@ def calculate_extended_stats(runs: List[Dict[str, Any]], text_len: int) -> Dict[
 
 
 # ==============================================================================
-# 3. Benchmark Runner Core
+# 3. Managed Backend Server (Auto-Launch & Standalone Support)
+# ==============================================================================
+
+class ManagedBackendServer:
+    """
+    Context manager that ensures the backend server is reachable.
+    If the target server is local and currently offline, it automatically starts
+    a background Python bridge server instance, awaits health check readiness,
+    and cleanly terminates it upon exiting the context.
+    If the server was already running (e.g. GUI app or user-launched server),
+    it attaches to it and leaves it untouched when exiting.
+    """
+
+    def __init__(
+        self,
+        server_url: str = "http://127.0.0.1:50021",
+        enabled: bool = True,
+        mock_mode: bool = False,
+    ) -> None:
+        self.server_url = server_url.rstrip("/")
+        self.enabled = enabled
+        self.mock_mode = mock_mode
+        self.process: Optional[subprocess.Popen] = None
+        self.was_already_running = False
+
+    def is_online(self) -> bool:
+        if self.mock_mode:
+            return True
+        try:
+            req = urllib.request.Request(f"{self.server_url}/api/status")
+            with urllib.request.urlopen(req, timeout=1.5) as resp:
+                return resp.status == 200
+        except Exception:
+            return False
+
+    def __enter__(self) -> "ManagedBackendServer":
+        if self.mock_mode:
+            return self
+
+        if self.is_online():
+            self.was_already_running = True
+            print(f"ℹ️ 稼働中のバックエンドサーバー ({self.server_url}) を検出しました。そのまま利用します。")
+            return self
+
+        if not self.enabled:
+            print(f"⚠️ サーバー ({self.server_url}) が未起動で、自動起動は無効化されています。")
+            return self
+
+        parsed = urllib.parse.urlparse(self.server_url)
+        hostname = parsed.hostname or "127.0.0.1"
+        port = parsed.port or 50021
+
+        if hostname not in ("127.0.0.1", "localhost", "0.0.0.0", "::1"):
+            print(f"ℹ️ リモートホスト ({self.server_url}) のため、ローカルでの自動起動はスキップします。")
+            return self
+
+        bridge_script = APP_DIR / "python_backend" / "irodori_bridge_server.py"
+        if not bridge_script.exists():
+            print(f"⚠️ バックエンドスクリプトが見つかりません: {bridge_script}")
+            return self
+
+        print(f"⚡ バックエンドサーバーが未起動のため、一時サーバーを自動起動しています (ポート: {port})...")
+        cmd = [sys.executable, str(bridge_script), "--port", str(port)]
+        flags = 0x08000000 if sys.platform == "win32" else 0  # CREATE_NO_WINDOW
+
+        self.process = subprocess.Popen(
+            cmd,
+            cwd=str(APP_DIR),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=flags,
+        )
+
+        t_start = time.time()
+        ready = False
+        print("  ⏳ サーバーの起動とモデル初期化を待機中", end="", flush=True)
+        while time.time() - t_start < 45.0:
+            if self.process.poll() is not None:
+                out = self.process.stdout.read() if self.process.stdout else ""
+                print(" ✗")
+                raise RuntimeError(f"バックエンドサーバーの起動プロセスが終了しました:\n{out}")
+            if self.is_online():
+                ready = True
+                break
+            time.sleep(0.8)
+            print(".", end="", flush=True)
+
+        if ready:
+            print(f" ✓ 準備完了! ({time.time() - t_start:.1f}s)")
+        else:
+            print(" ✗ タイムアウト")
+            self._terminate_process()
+            raise TimeoutError("バックエンドサーバーの起動待機がタイムアウトしました。")
+
+        return self
+
+    def _terminate_process(self) -> None:
+        if self.process and self.process.poll() is None:
+            try:
+                self.process.terminate()
+                self.process.wait(timeout=5.0)
+            except Exception:
+                try:
+                    self.process.kill()
+                except Exception:
+                    pass
+            self.process = None
+
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+        if self.process and not self.was_already_running:
+            print("\n🧹 自動起動したバックエンドサーバーを停止しています...", end="", flush=True)
+            self._terminate_process()
+            print(" ✓ 停止完了")
+
+
+# ==============================================================================
+# 4. Benchmark Runner Core
 # ==============================================================================
 
 class BackendBenchmarkRunner:
@@ -1881,6 +2000,11 @@ def main():
         help="URL of Irodori bridge server (default: 50021)",
     )
     parser.add_argument(
+        "--no-auto-start",
+        action="store_true",
+        help="Do not auto-start bridge server if not running",
+    )
+    parser.add_argument(
         "--mock",
         action="store_true",
         help="Run in mock mode without live backend",
@@ -1968,48 +2092,58 @@ def main():
         },
     }
 
-    if args.full_suite:
-        suite_res = runner.run_full_suite(
+    with ManagedBackendServer(
+        server_url=args.server_url,
+        enabled=not args.no_auto_start,
+        mock_mode=args.mock,
+    ):
+        if not runner.is_server_online():
+            print(f"\n❌ エラー: サーバー ({args.server_url}) に接続できませんでした。")
+            print("💡 アプリを起動するか、--no-auto-start を外して自動起動を有効にしてください。")
+            sys.exit(1)
+
+        if args.full_suite:
+            suite_res = runner.run_full_suite(
+                backends=backends,
+                ref_wav=args.ref_wav,
+                caption=args.caption,
+                configs=configs,
+                leak_runs=args.leak_test or 15,
+            )
+            if args.open and suite_res.get("html_file"):
+                webbrowser.open(Path(suite_res["html_file"]).resolve().as_uri())
+            return
+
+        if args.scale_test:
+            results_list = runner.run_scaling_benchmark(
+                backends=backends,
+                ref_wav=args.ref_wav,
+                warmup_runs=args.warmup,
+                measured_runs=args.runs,
+                configs=configs,
+            )
+            if args.open and results_list and results_list[0].get("html_file"):
+                webbrowser.open(Path(results_list[0]["html_file"]).resolve().as_uri())
+            return
+
+        runs_count = args.leak_test if args.leak_test is not None else args.runs
+        suite_name = "Memory Leak Stress Test" if args.leak_test is not None else "Standard Benchmark"
+
+        results = runner.run_benchmark(
             backends=backends,
+            text=args.text,
             ref_wav=args.ref_wav,
             caption=args.caption,
-            configs=configs,
-            leak_runs=args.leak_test or 15,
-        )
-        if args.open and suite_res.get("html_file"):
-            webbrowser.open(Path(suite_res["html_file"]).resolve().as_uri())
-        return
-
-    if args.scale_test:
-        results_list = runner.run_scaling_benchmark(
-            backends=backends,
-            ref_wav=args.ref_wav,
             warmup_runs=args.warmup,
-            measured_runs=args.runs,
+            measured_runs=runs_count,
             configs=configs,
+            suite_name=suite_name,
         )
-        if args.open and results_list and results_list[0].get("html_file"):
-            webbrowser.open(Path(results_list[0]["html_file"]).resolve().as_uri())
-        return
 
-    runs_count = args.leak_test if args.leak_test is not None else args.runs
-    suite_name = "Memory Leak Stress Test" if args.leak_test is not None else "Standard Benchmark"
-
-    results = runner.run_benchmark(
-        backends=backends,
-        text=args.text,
-        ref_wav=args.ref_wav,
-        caption=args.caption,
-        warmup_runs=args.warmup,
-        measured_runs=runs_count,
-        configs=configs,
-        suite_name=suite_name,
-    )
-
-    if args.open and results.get("html_file"):
-        html_p = Path(results["html_file"])
-        if html_p.exists():
-            webbrowser.open(html_p.resolve().as_uri())
+        if args.open and results.get("html_file"):
+            html_p = Path(results["html_file"])
+            if html_p.exists():
+                webbrowser.open(html_p.resolve().as_uri())
 
 
 if __name__ == "__main__":
