@@ -153,6 +153,165 @@ pub fn build_speech_payload(text: &str, voice: Option<&str>, opts: &SynthOptions
     body
 }
 
+// ==============================================================================
+// Text preprocessing: keep sentences together in one request
+// ==============================================================================
+//
+// `speech serve` / `speech tts` speak an Irodori-TTS text of several sentences one sentence per
+// request (tools/common/sentences.cpp in speech.cpp). Each request loses the context of the others,
+// so the voice and the reading drift from sentence to sentence, unlike the PyTorch engine, which
+// reads the whole text at once. A request speaks at most 30 s, so the sentences are grouped into
+// chunks that fit and the sentence ends inside a chunk are hidden from speech.cpp's splitter.
+// The chunks themselves are still cut by speech.cpp, which joins them with its sentence pause.
+
+/// Characters of a chunk at normal speed (~15 s of Japanese speech, well under the 30 s limit).
+const CHUNK_CHARS: f64 = 100.0;
+/// A chunk is never made shorter than this, however slow the speech.
+const MIN_CHUNK_CHARS: usize = 20;
+/// What a 。 (or ｡ ．.) inside a chunk becomes. No mark reads exactly like 。 without being a
+/// sentence end to speech.cpp, and 、 is the closest one the model knows.
+const HIDDEN_SENTENCE_STOP: char = '、';
+
+/// Marks that end a sentence wherever they stand (speech.cpp's `ends_anywhere`).
+fn ends_sentence_anywhere(c: char) -> bool {
+    matches!(c, '。' | '｡' | '！' | '？' | '．')
+}
+
+/// Marks that end a sentence only before a space or the end (so that 3.14 stays whole).
+fn ends_sentence_before_space(c: char) -> bool {
+    matches!(c, '.' | '!' | '?')
+}
+
+/// Closing brackets and quotation marks, which stay with the sentence before them.
+fn closes_sentence(c: char) -> bool {
+    matches!(c, '」' | '』' | '）' | '】' | '〕' | '〉' | '》' | '］' | '｝' | '｣' | '”' | '’' | '"' | '\'' | ')' | ']' | '}')
+}
+
+/// The sentences speech.cpp would speak as separate requests (a port of its `cut_text`).
+pub fn split_sentences(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut pieces = Vec::new();
+    let mut add = |piece: &[char]| {
+        let s: String = piece.iter().collect::<String>().trim().to_string();
+        if !s.is_empty() {
+            pieces.push(s);
+        }
+    };
+    let (mut start, mut at) = (0, 0);
+    while at < chars.len() {
+        let c = chars[at];
+        let mut end = None;
+        if c == '\n' || c == '\r' {
+            end = Some(at + 1);
+        } else if ends_sentence_anywhere(c) || ends_sentence_before_space(c) {
+            let mut after = at;
+            let mut anywhere = false;
+            while after < chars.len() {
+                let d = chars[after];
+                if !ends_sentence_anywhere(d) && !ends_sentence_before_space(d) && !closes_sentence(d) {
+                    break;
+                }
+                anywhere |= ends_sentence_anywhere(d);
+                after += 1;
+            }
+            if anywhere || after == chars.len() || chars[after].is_whitespace() {
+                end = Some(after);
+            } else {
+                at = after;
+                continue;
+            }
+        }
+        match end {
+            Some(e) => {
+                add(&chars[start..e]);
+                start = e;
+                at = e;
+            }
+            None => at += 1,
+        }
+    }
+    add(&chars[start..]);
+    pieces
+}
+
+/// A sentence whose end no longer splits: ！？ become !? (the model reads them the same) and
+/// 。｡．. become HIDDEN_SENTENCE_STOP. A sentence cut at a line break gets the stop appended.
+fn hide_sentence_end(sentence: &str) -> String {
+    let chars: Vec<char> = sentence.chars().collect();
+    let mut body = chars.len();
+    while body > 0 && (ends_sentence_anywhere(chars[body - 1]) || ends_sentence_before_space(chars[body - 1]) || closes_sentence(chars[body - 1])) {
+        body -= 1;
+    }
+    let mut out: String = chars[..body].iter().collect();
+    let tail = &chars[body..];
+    if tail.iter().all(|c| closes_sentence(*c)) {
+        // No end mark (a line break, or only a closing bracket): add a pause unless one is there
+        out.extend(tail);
+        if !out.ends_with(['、', '，', ',', '…', HIDDEN_SENTENCE_STOP]) {
+            out.push(HIDDEN_SENTENCE_STOP);
+        }
+        return out;
+    }
+    let dots = tail.iter().filter(|c| **c == '.').count();
+    let mut stopped = false;
+    for &c in tail {
+        match c {
+            '！' | '!' => out.push('!'),
+            '？' | '?' => out.push('?'),
+            '.' if dots >= 2 => {
+                // ".." / "..." is an ellipsis to the model
+                if !out.ends_with('…') {
+                    out.push('…');
+                }
+            }
+            '。' | '｡' | '．' | '.' => {
+                if !stopped {
+                    out.push(HIDDEN_SENTENCE_STOP);
+                    stopped = true;
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Rewrites `text` so that speech.cpp speaks it in as few requests as fit its length limit,
+/// instead of one request per sentence. A text of one sentence is returned unchanged.
+pub fn prepare_text(text: &str, speed: Option<f64>, duration_scale: Option<f64>) -> String {
+    let sentences = split_sentences(text);
+    if sentences.len() <= 1 {
+        return text.to_string();
+    }
+    // Slower speech (speed < 1, duration_scale > 1) fits fewer characters in a request
+    let stretch = duration_scale.filter(|d| *d > 1.0).unwrap_or(1.0) / speed.filter(|s| *s > 0.0 && *s < 1.0).unwrap_or(1.0);
+    let budget = ((CHUNK_CHARS / stretch) as usize).max(MIN_CHUNK_CHARS);
+
+    let mut chunks: Vec<Vec<&str>> = Vec::new();
+    let mut len = 0;
+    for s in &sentences {
+        let n = s.chars().count();
+        match chunks.last_mut() {
+            Some(chunk) if len + n <= budget => {
+                chunk.push(s);
+                len += n;
+            }
+            _ => {
+                chunks.push(vec![s]);
+                len = n;
+            }
+        }
+    }
+    chunks
+        .iter()
+        .map(|chunk| {
+            let (last, rest) = chunk.split_last().expect("chunks are never empty");
+            rest.iter().map(|s| hide_sentence_end(s)).chain(std::iter::once(last.to_string())).collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Arguments for `speech voice MODEL REFERENCE... VOICE.gguf --device D` (positional, no -r/-o flags).
 pub fn build_voice_args(model: &str, refs: &[String], out: &Path, device: &str) -> Vec<String> {
     let mut args = vec!["voice".to_string(), model.to_string()];
@@ -873,6 +1032,8 @@ impl SpeechCppSupervisor {
         text: &str,
         opts: &SynthOptions,
     ) -> Result<SynthResult, SpeechError> {
+        let prepared = prepare_text(text, opts.speed(), opts.duration_scale());
+        let text = prepared.as_str();
         let voice_path = resolve_requested_voice(&cfg.model, &refs).map_err(SpeechError::BadRequest)?;
         let desired_has_voice = match &voice_path {
             None => true,
@@ -1143,5 +1304,60 @@ mod tests {
         assert_eq!(cfg.port, 50040);
         assert_eq!(cfg.binary, "speech");
         assert_eq!(cfg.device, "vulkan");
+    }
+
+    #[test]
+    fn split_sentences_follows_speech_cpp_rules() {
+        assert_eq!(split_sentences("こんにちは。元気？うん！"), ["こんにちは。", "元気？", "うん！"]);
+        assert_eq!(split_sentences("円周率は3.14です。"), ["円周率は3.14です。"]);
+        assert_eq!(split_sentences("「えっ？本当？」と言った。"), ["「えっ？", "本当？」", "と言った。"]);
+        assert_eq!(split_sentences("Hi! How are you?"), ["Hi!", "How are you?"]);
+        assert_eq!(split_sentences("一行目\n二行目"), ["一行目", "二行目"]);
+    }
+
+    #[test]
+    fn prepare_text_keeps_a_single_sentence_unchanged() {
+        for t in ["こんにちは。", "円周率は3.14です", "  前後に空白。 "] {
+            assert_eq!(prepare_text(t, None, None), t);
+        }
+    }
+
+    #[test]
+    fn prepare_text_makes_short_sentences_one_request() {
+        let out = prepare_text("こんにちは。今日はいい天気ですね！散歩に行きませんか？", None, None);
+        assert_eq!(out, "こんにちは、今日はいい天気ですね!散歩に行きませんか？");
+        assert_eq!(split_sentences(&out).len(), 1);
+
+        let out = prepare_text("「えっ？本当？」と言った。\n次の行", None, None);
+        assert_eq!(out, "「えっ?本当?」と言った、次の行");
+        assert_eq!(split_sentences(&out).len(), 1);
+
+        let out = prepare_text("そうなの...。うん。", None, None);
+        assert_eq!(out, "そうなの…、うん。");
+        assert_eq!(split_sentences(&out).len(), 1);
+    }
+
+    #[test]
+    fn prepare_text_keeps_chunks_within_the_request_limit() {
+        let sentence = "これは長さを確かめるための文章です。"; // 18 chars
+        let text = sentence.repeat(12);
+        let out = prepare_text(&text, None, None);
+        let chunks = split_sentences(&out);
+        assert!(chunks.len() >= 3, "{:?}", chunks);
+        assert!(chunks.iter().all(|c| c.chars().count() <= CHUNK_CHARS as usize));
+        // Every character survives except the hidden stops
+        assert_eq!(out.replace(['、', '。', '\n'], ""), text.replace('。', ""));
+
+        // Slower speech fits fewer sentences in a chunk
+        let slow = split_sentences(&prepare_text(&text, None, Some(2.0))).len();
+        assert!(slow > chunks.len());
+        assert_eq!(split_sentences(&prepare_text(&text, Some(0.5), None)).len(), slow);
+    }
+
+    #[test]
+    fn prepare_text_leaves_an_overlong_sentence_to_speech_cpp() {
+        let long = "あ".repeat(150) + "。";
+        let out = prepare_text(&format!("短い。{}短い。", long), None, None);
+        assert_eq!(split_sentences(&out), ["短い。", long.as_str(), "短い。"]);
     }
 }

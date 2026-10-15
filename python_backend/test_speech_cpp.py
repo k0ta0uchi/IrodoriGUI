@@ -468,6 +468,52 @@ class TestInternalWorkerGuard(unittest.TestCase):
         self.assertFalse(rejected)
 
 
+class TestSpeechCppTextPreparation(unittest.TestCase):
+    """Same cases as the prepare_text tests in src-tauri/src/speech_cpp.rs."""
+
+    def test_split_sentences_follows_speech_cpp_rules(self):
+        from speech_cpp_engine import split_sentences
+        self.assertEqual(split_sentences("こんにちは。元気？うん！"), ["こんにちは。", "元気？", "うん！"])
+        self.assertEqual(split_sentences("円周率は3.14です。"), ["円周率は3.14です。"])
+        self.assertEqual(split_sentences("「えっ？本当？」と言った。"), ["「えっ？", "本当？」", "と言った。"])
+        self.assertEqual(split_sentences("Hi! How are you?"), ["Hi!", "How are you?"])
+        self.assertEqual(split_sentences("一行目\n二行目"), ["一行目", "二行目"])
+
+    def test_single_sentence_is_unchanged(self):
+        from speech_cpp_engine import prepare_text
+        for t in ["こんにちは。", "円周率は3.14です", "  前後に空白。 "]:
+            self.assertEqual(prepare_text(t), t)
+
+    def test_short_sentences_become_one_request(self):
+        from speech_cpp_engine import prepare_text, split_sentences
+        cases = {
+            "こんにちは。今日はいい天気ですね！散歩に行きませんか？": "こんにちは、今日はいい天気ですね!散歩に行きませんか？",
+            "「えっ？本当？」と言った。\n次の行": "「えっ?本当?」と言った、次の行",
+            "そうなの...。うん。": "そうなの…、うん。",
+        }
+        for text, expected in cases.items():
+            out = prepare_text(text)
+            self.assertEqual(out, expected)
+            self.assertEqual(len(split_sentences(out)), 1)
+
+    def test_chunks_stay_within_the_request_limit(self):
+        from speech_cpp_engine import CHUNK_CHARS, prepare_text, split_sentences
+        text = "これは長さを確かめるための文章です。" * 12
+        out = prepare_text(text)
+        chunks = split_sentences(out)
+        self.assertGreaterEqual(len(chunks), 3)
+        self.assertTrue(all(len(c) <= CHUNK_CHARS for c in chunks))
+        self.assertEqual(out.replace("、", "").replace("。", "").replace("\n", ""), text.replace("。", ""))
+        slow = len(split_sentences(prepare_text(text, duration_scale=2.0)))
+        self.assertGreater(slow, len(chunks))
+        self.assertEqual(len(split_sentences(prepare_text(text, speed=0.5))), slow)
+
+    def test_overlong_sentence_is_left_to_speech_cpp(self):
+        from speech_cpp_engine import prepare_text, split_sentences
+        long = "あ" * 150 + "。"
+        self.assertEqual(split_sentences(prepare_text(f"短い。{long}短い。")), ["短い。", long, "短い。"])
+
+
 if __name__ == "__main__":
     unittest.main()
 
