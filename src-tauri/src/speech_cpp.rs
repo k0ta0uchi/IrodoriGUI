@@ -169,6 +169,11 @@ pub fn build_speech_payload(text: &str, voice: Option<&str>, opts: &SynthOptions
 const CHUNK_CHARS: f64 = 80.0;
 /// A chunk is never made shorter than this, however slow the speech.
 const MIN_CHUNK_CHARS: usize = 20;
+/// A chunk shorter than this is spoken badly by Irodori-TTS-MF with a reference voice: the
+/// model predicts about twice its length and fills the rest with made-up words. Such a chunk is
+/// merged into a neighbour, up to MAX_CHUNK_CHARS (~24 s at a reference voice's ~0.24 s/char).
+const SMALL_CHUNK_CHARS: usize = 25;
+const MAX_CHUNK_CHARS: f64 = 100.0;
 /// What a 。 inside a chunk becomes: ︒ (U+FE12) is not a sentence end to speech.cpp's splitter,
 /// and the model's text normalizer turns it back into 。 by NFKC, so the model reads a real 。.
 const HIDDEN_SENTENCE_STOP: char = '︒';
@@ -270,30 +275,62 @@ pub fn prepare_text(text: &str, speed: Option<f64>, duration_scale: Option<f64>)
     // Slower speech (speed < 1, duration_scale > 1) fits fewer characters in a request
     let stretch = duration_scale.filter(|d| *d > 1.0).unwrap_or(1.0) / speed.filter(|s| *s > 0.0 && *s < 1.0).unwrap_or(1.0);
     let budget = ((CHUNK_CHARS / stretch) as usize).max(MIN_CHUNK_CHARS);
+    let cap = ((MAX_CHUNK_CHARS / stretch) as usize).max(budget);
 
-    let mut chunks: Vec<Vec<&str>> = Vec::new();
-    let mut len = 0;
+    // (sentences, characters)
+    let mut chunks: Vec<(Vec<&str>, usize)> = Vec::new();
     for s in &sentences {
         let n = s.chars().count();
         match chunks.last_mut() {
-            Some(chunk) if len + n <= budget => {
+            Some((chunk, len)) if *len + n <= budget => {
                 chunk.push(s);
-                len += n;
+                *len += n;
             }
-            _ => {
-                chunks.push(vec![s]);
-                len = n;
-            }
+            _ => chunks.push((vec![s], n)),
         }
     }
+    merge_small_chunks(&mut chunks, cap);
     chunks
         .iter()
-        .map(|chunk| {
+        .map(|(chunk, _)| {
             let (last, rest) = chunk.split_last().expect("chunks are never empty");
             rest.iter().map(|s| hide_sentence_end(s)).chain(std::iter::once(last.to_string())).collect::<String>()
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// Merges each chunk under SMALL_CHUNK_CHARS into its shorter neighbour that it fits with.
+fn merge_small_chunks(chunks: &mut Vec<(Vec<&str>, usize)>, cap: usize) {
+    let mut i = 0;
+    while i < chunks.len() {
+        let len = chunks[i].1;
+        if len >= SMALL_CHUNK_CHARS || chunks.len() == 1 {
+            i += 1;
+            continue;
+        }
+        let prev = (i > 0).then(|| chunks[i - 1].1).filter(|n| n + len <= cap);
+        let next = chunks.get(i + 1).map(|c| c.1).filter(|n| n + len <= cap);
+        let into_prev = match (prev, next) {
+            (Some(p), Some(n)) => p <= n,
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+            (None, None) => {
+                i += 1;
+                continue;
+            }
+        };
+        let (small, n) = chunks.remove(i);
+        if into_prev {
+            chunks[i - 1].0.extend(small);
+            chunks[i - 1].1 += n;
+            i -= 1;
+        } else {
+            let next = &mut chunks[i];
+            next.0.splice(0..0, small);
+            next.1 += n;
+        }
+    }
 }
 
 /// Arguments for `speech voice MODEL REFERENCE... VOICE.gguf --device D` (positional, no -r/-o flags).
@@ -1345,6 +1382,25 @@ mod tests {
         let slow = split_sentences(&prepare_text(&text, None, Some(2.0))).len();
         assert!(slow > chunks.len());
         assert_eq!(split_sentences(&prepare_text(&text, Some(0.5), None)).len(), slow);
+    }
+
+    #[test]
+    fn prepare_text_merges_a_short_tail_into_the_previous_chunk() {
+        // 天の川: greedy chunks 66 73 69 27 85 13 — the 13-char tail went to a request of its own
+        let first = "あ".repeat(84) + "。";
+        let out = prepare_text(&format!("{}この模型をごらんなさい。」", first), None, None);
+        assert_eq!(split_sentences(&out).len(), 1, "{}", out);
+
+        // A short head goes into the following chunk
+        let out = prepare_text(&format!("はい。{}{}", "い".repeat(70) + "。", "う".repeat(70) + "。"), None, None);
+        let chunks = split_sentences(&out);
+        assert_eq!(chunks.len(), 2, "{:?}", chunks);
+        assert!(chunks[0].starts_with("はい︒"));
+
+        // Never past the cap: a short piece next to two full chunks stays alone
+        let full = "え".repeat(99) + "。";
+        let out = prepare_text(&format!("{}短い。{}", full, full), None, None);
+        assert_eq!(split_sentences(&out).len(), 3);
     }
 
     #[test]

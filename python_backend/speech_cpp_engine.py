@@ -38,6 +38,11 @@ APP_DIR = Path(__file__).resolve().parent.parent
 
 CHUNK_CHARS = 80.0
 MIN_CHUNK_CHARS = 20
+# A chunk shorter than this is spoken badly by Irodori-TTS-MF with a reference voice (the model
+# predicts about twice its length and fills the rest with made-up words), so it is merged into a
+# neighbour, up to MAX_CHUNK_CHARS (~24 s at a reference voice's ~0.24 s/char).
+SMALL_CHUNK_CHARS = 25
+MAX_CHUNK_CHARS = 100.0
 # Not a sentence end to speech.cpp's splitter; the model's normalizer turns it back into 。 by NFKC
 HIDDEN_SENTENCE_STOP = "︒"
 
@@ -102,6 +107,28 @@ def _hide_sentence_end(sentence: str) -> str:
     return out
 
 
+def _merge_small_chunks(chunks: list[list[str]], cap: int) -> None:
+    """Merges each chunk under SMALL_CHUNK_CHARS into its shorter neighbour that it fits with."""
+    size = lambda c: sum(len(s) for s in c)  # noqa: E731
+    i = 0
+    while i < len(chunks):
+        n = size(chunks[i])
+        if n >= SMALL_CHUNK_CHARS or len(chunks) == 1:
+            i += 1
+            continue
+        prev = size(chunks[i - 1]) if i > 0 and size(chunks[i - 1]) + n <= cap else None
+        nxt = size(chunks[i + 1]) if i + 1 < len(chunks) and size(chunks[i + 1]) + n <= cap else None
+        if prev is None and nxt is None:
+            i += 1
+            continue
+        small = chunks.pop(i)
+        if prev is not None and (nxt is None or prev <= nxt):
+            chunks[i - 1].extend(small)
+            i -= 1
+        else:
+            chunks[i][:0] = small
+
+
 def prepare_text(text: str, speed: Optional[float] = None, duration_scale: Optional[float] = None) -> str:
     """Rewrites text so speech.cpp speaks it in as few requests as fit, not one per sentence."""
     sentences = split_sentences(text)
@@ -111,6 +138,7 @@ def prepare_text(text: str, speed: Optional[float] = None, duration_scale: Optio
         speed if speed and 0.0 < speed < 1.0 else 1.0
     )
     budget = max(int(CHUNK_CHARS / stretch), MIN_CHUNK_CHARS)
+    cap = max(int(MAX_CHUNK_CHARS / stretch), budget)
 
     chunks: list[list[str]] = []
     length = 0
@@ -121,6 +149,7 @@ def prepare_text(text: str, speed: Optional[float] = None, duration_scale: Optio
         else:
             chunks.append([s])
             length = len(s)
+    _merge_small_chunks(chunks, cap)
     return "\n".join("".join(_hide_sentence_end(s) for s in chunk[:-1]) + chunk[-1] for chunk in chunks)
 
 

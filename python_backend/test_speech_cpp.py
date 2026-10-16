@@ -515,6 +515,19 @@ class TestSpeechCppTextPreparation(unittest.TestCase):
         self.assertGreater(slow, len(chunks))
         self.assertEqual(len(split_sentences(prepare_text(text, speed=0.5))), slow)
 
+    def test_short_tail_is_merged_into_the_previous_chunk(self):
+        from speech_cpp_engine import prepare_text, split_sentences
+        first = "あ" * 84 + "。"
+        out = prepare_text(first + "この模型をごらんなさい。」")
+        self.assertEqual(len(split_sentences(out)), 1, out)
+
+        chunks = split_sentences(prepare_text("はい。" + "い" * 70 + "。" + "う" * 70 + "。"))
+        self.assertEqual(len(chunks), 2, chunks)
+        self.assertTrue(chunks[0].startswith("はい︒"))
+
+        full = "え" * 99 + "。"
+        self.assertEqual(len(split_sentences(prepare_text(full + "短い。" + full))), 3)
+
     def test_overlong_sentence_is_left_to_speech_cpp(self):
         from speech_cpp_engine import prepare_text, split_sentences
         long = "あ" * 150 + "。"
