@@ -61,10 +61,31 @@ pub fn write_pcm(path: &Path, pcm: &Pcm) -> Result<(), String> {
     writer.finalize().map_err(|e| format!("{} を保存できません: {}", path.display(), e))
 }
 
-/// Concatenate with `silence_ms` of silence between clips. All clips must share one format.
+/// Concatenate with `silence_ms` of silence between clips. All clips must share one format, except
+/// all-silent clips (the UI's silence rows, made at 24 kHz), which are rebuilt at the same length in
+/// the format of the first clip with sound.
 pub fn merge(clips: &[Pcm], silence_ms: i64) -> Result<Pcm, String> {
     let first = clips.first().ok_or("結合対象の音声ファイルが存在しません")?;
-    let spec = first.spec;
+    let is_silent = |c: &Pcm| c.samples.iter().all(|&s| s == 0);
+    let spec = clips.iter().find(|c| !is_silent(c)).unwrap_or(first).spec;
+    let rebuilt: Vec<Pcm>;
+    let clips = if clips.iter().any(|c| c.spec != spec && is_silent(c)) {
+        rebuilt = clips
+            .iter()
+            .map(|c| {
+                if c.spec == spec || !is_silent(c) {
+                    return c.clone();
+                }
+                let frames = c.samples.len() / c.spec.channels.max(1) as usize;
+                let secs = frames as f64 / c.spec.sample_rate.max(1) as f64;
+                let len = (secs * spec.sample_rate as f64).round() as usize * spec.channels as usize;
+                Pcm { spec, samples: vec![0; len] }
+            })
+            .collect();
+        &rebuilt[..]
+    } else {
+        clips
+    };
     if let Some(other) = clips.iter().find(|c| c.spec != spec) {
         return Err(format!(
             "音声の形式が一致しないため結合できません（{} Hz / {} ch / {} bit と {} Hz / {} ch / {} bit）",
@@ -334,6 +355,15 @@ mod tests {
     #[test]
     fn merge_refuses_mixed_formats_instead_of_corrupting_audio() {
         assert!(merge(&[mono16(48000, vec![1]), mono16(24000, vec![1])], 150).is_err());
+    }
+
+    #[test]
+    fn merge_rebuilds_silence_rows_in_the_speech_format() {
+        // 0.5 s of 24 kHz silence (a silence row) first, then 48 kHz speech
+        let merged = merge(&[mono16(24000, vec![0; 12000]), mono16(48000, vec![5, 6])], 0).unwrap();
+        assert_eq!(merged.spec.sample_rate, 48000);
+        assert_eq!(merged.samples.len(), 24000 + 2);
+        assert_eq!(&merged.samples[24000..], &[5, 6]);
     }
 
     #[test]

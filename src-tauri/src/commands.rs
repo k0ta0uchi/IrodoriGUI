@@ -434,8 +434,8 @@ fn decode_wav_data_url(data_url: &str) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-/// Write the WAV inside a data URL to `destination`, or to a new file in the output folder when it
-/// is omitted (so copy / merge / export, which take file paths, can use it). Returns the written path.
+/// Write the WAV inside a data URL to `destination`, or to a new temp file when it is omitted (so
+/// merge / export, which take file paths, can use it). Returns the written path.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn write_data_url_audio(data_url: String, destination: Option<String>) -> Result<String, String> {
     let bytes = decode_wav_data_url(&data_url)?;
@@ -446,7 +446,7 @@ pub async fn write_data_url_audio(data_url: String, destination: Option<String>)
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_nanos())
                 .unwrap_or(0);
-            crate::speech_cpp::output_dir().join(format!("silence_{}.wav", stamp))
+            std::env::temp_dir().join("irodori_silence").join(format!("silence_{}.wav", stamp))
         }
     };
     if let Some(parent) = dest.parent().filter(|p| !p.as_os_str().is_empty()) {
