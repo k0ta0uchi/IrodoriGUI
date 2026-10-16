@@ -61,6 +61,7 @@ benchmark_results/
 models/*.safetensors
 models/*.pt
 models/*.bin
+models/speech_cpp/
 !models/.gitkeep
 
 # IDE & OS Artifacts

@@ -1,80 +1,6 @@
-//! OS helpers for child processes: tying their lifetime to this app (Windows Job Object) and
-//! choosing a drive with enough free space for the speech.cpp model cache.
+//! OS helpers for child processes: tying their lifetime to this app (Windows Job Object).
 
-use std::path::{Path, PathBuf};
 use std::process::Child;
-use std::sync::OnceLock;
-
-/// Drives other than C: that may hold (or receive) the speech.cpp model cache, in priority order.
-const CACHE_DRIVES: [&str; 3] = ["E:\\", "J:\\", "D:\\"];
-/// Below this much free space on C: the model cache is moved to another drive.
-const C_LOW_FREE_GB: f64 = 4.0;
-/// A drive needs at least this much free space to receive the model cache.
-const TARGET_MIN_FREE_GB: f64 = 3.0;
-
-/// Where `LOCALAPPDATA` should point for speech.exe, or `None` to leave it alone. Same rule as the
-/// Python backend's `resolve_speech_cpp_env`: a drive that already holds speech.cpp models wins;
-/// otherwise, when C: is low on space, the other drive with the most free space (if enough).
-pub fn choose_cache_root(
-    has_models: impl Fn(&Path) -> bool,
-    drive_exists: impl Fn(&str) -> bool,
-    free_gb: impl Fn(&str) -> Option<f64>,
-) -> Option<PathBuf> {
-    for drive in CACHE_DRIVES {
-        let cache = Path::new(drive).join("speech_cpp_cache");
-        if has_models(&cache.join("speech.cpp").join("models")) {
-            return Some(cache);
-        }
-    }
-
-    let c_free = free_gb("C:\\")?;
-    if c_free >= C_LOW_FREE_GB {
-        return None;
-    }
-    CACHE_DRIVES
-        .iter()
-        .filter(|d| drive_exists(d))
-        .filter_map(|d| free_gb(d).map(|f| (*d, f)))
-        .max_by(|a, b| a.1.total_cmp(&b.1))
-        .filter(|(_, f)| *f >= TARGET_MIN_FREE_GB)
-        .map(|(d, _)| Path::new(d).join("speech_cpp_cache"))
-}
-
-/// The model cache root for this process, decided once so that `serve`, `voice` and `tts` never
-/// end up using different caches when C: hovers around the threshold.
-pub fn speech_cpp_cache_root() -> Option<&'static Path> {
-    static ROOT: OnceLock<Option<PathBuf>> = OnceLock::new();
-    ROOT.get_or_init(|| {
-        if !cfg!(target_os = "windows") {
-            return None;
-        }
-        let root = choose_cache_root(|p| p.exists(), |d| Path::new(d).exists(), disk_free_gb)?;
-        if let Err(e) = std::fs::create_dir_all(&root) {
-            eprintln!("[speech.cpp] Cannot create model cache {:?}: {}", root, e);
-            return None;
-        }
-        println!("[speech.cpp] Model cache redirected to {:?}", root);
-        Some(root)
-    })
-    .as_deref()
-}
-
-#[cfg(target_os = "windows")]
-fn disk_free_gb(drive: &str) -> Option<f64> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
-
-    let wide: Vec<u16> = std::ffi::OsStr::new(drive).encode_wide().chain(Some(0)).collect();
-    let mut available: u64 = 0;
-    // SAFETY: `wide` is NUL-terminated and outlives the call; the out pointers are valid or null.
-    let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut available, std::ptr::null_mut(), std::ptr::null_mut()) };
-    (ok != 0).then(|| available as f64 / (1024.0 * 1024.0 * 1024.0))
-}
-
-#[cfg(not(target_os = "windows"))]
-fn disk_free_gb(_drive: &str) -> Option<f64> {
-    None
-}
 
 #[cfg(target_os = "windows")]
 mod job {
@@ -134,6 +60,7 @@ pub fn tie_to_app_lifetime(child: &Child) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::io::AsRawHandle;
+        use std::sync::OnceLock;
         static JOB: OnceLock<Result<job::KillOnCloseJob, String>> = OnceLock::new();
         let job = JOB.get_or_init(job::KillOnCloseJob::create).as_ref().map_err(|e| e.clone())?;
         job.assign(child.as_raw_handle() as _)
@@ -148,44 +75,6 @@ pub fn tie_to_app_lifetime(child: &Child) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn free(map: &'static [(&'static str, f64)]) -> impl Fn(&str) -> Option<f64> {
-        move |d| map.iter().find(|(k, _)| *k == d).map(|(_, v)| *v)
-    }
-
-    #[test]
-    fn drive_with_existing_models_wins_regardless_of_space() {
-        let root = choose_cache_root(
-            |p| p.starts_with("J:\\"),
-            |_| true,
-            free(&[("C:\\", 100.0), ("E:\\", 500.0), ("J:\\", 1.0)]),
-        );
-        assert_eq!(root, Some(Path::new("J:\\").join("speech_cpp_cache")));
-    }
-
-    #[test]
-    fn enough_space_on_c_keeps_the_default_cache() {
-        let root = choose_cache_root(|_| false, |_| true, free(&[("C:\\", 4.0), ("E:\\", 500.0)]));
-        assert_eq!(root, None);
-    }
-
-    #[test]
-    fn low_c_moves_to_the_drive_with_most_free_space() {
-        let root = choose_cache_root(
-            |_| false,
-            |d| d != "E:\\",
-            free(&[("C:\\", 1.5), ("E:\\", 900.0), ("J:\\", 20.0), ("D:\\", 50.0)]),
-        );
-        assert_eq!(root, Some(Path::new("D:\\").join("speech_cpp_cache")));
-    }
-
-    #[test]
-    fn low_c_without_a_roomy_drive_keeps_the_default_cache() {
-        let root = choose_cache_root(|_| false, |_| true, free(&[("C:\\", 1.0), ("D:\\", 2.5)]));
-        assert_eq!(root, None);
-        // Unknown C: free space (query failed) never redirects
-        assert_eq!(choose_cache_root(|_| false, |_| true, free(&[("D:\\", 500.0)])), None);
-    }
 
     #[cfg(target_os = "windows")]
     #[test]

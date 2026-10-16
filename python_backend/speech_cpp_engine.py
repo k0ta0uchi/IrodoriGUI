@@ -142,45 +142,19 @@ def find_available_port(preferred_port: int) -> int:
         return s.getsockname()[1]
 
 
+# speech.exe keeps its models here, next to the PyTorch models (same as speech_model_dir() in
+# src-tauri/src/speech_cpp.rs); SPEECH_MODEL_DIR replaces %LOCALAPPDATA%\speech.cpp\models.
+SPEECH_MODEL_DIR = APP_DIR / "models" / "speech_cpp"
+
+
 def resolve_speech_cpp_env() -> Dict[str, str]:
-    """
-    Construct safe execution environment for speech.cpp.
-    Redirects LOCALAPPDATA to a drive with ample free space if C: drive is low on storage.
-    """
+    """Environment for speech.exe: the models in the app's models/speech_cpp folder."""
     env = os.environ.copy()
-    if sys.platform != "win32":
-        return env
-
-    # Check for existing models on other drives first
-    for drive in ["E:\\", "J:\\", "D:\\"]:
-        cand = Path(drive) / "speech_cpp_cache"
-        if (cand / "speech.cpp" / "models").exists():
-            env["LOCALAPPDATA"] = str(cand.resolve())
-            return env
-
-    # Check C: drive free space (GB)
     try:
-        c_usage = shutil.disk_usage("C:\\")
-        c_free_gb = c_usage.free / (1024**3)
-        if c_free_gb < 4.0:
-            best_drive = None
-            max_free = 0
-            for d in ["E:\\", "J:\\", "D:\\"]:
-                if os.path.exists(d):
-                    try:
-                        u = shutil.disk_usage(d)
-                        if u.free > max_free:
-                            max_free = u.free
-                            best_drive = d
-                    except Exception:
-                        pass
-            if best_drive and (max_free / (1024**3)) >= 3.0:
-                target_cache = Path(best_drive) / "speech_cpp_cache"
-                target_cache.mkdir(parents=True, exist_ok=True)
-                env["LOCALAPPDATA"] = str(target_cache.resolve())
-    except Exception:
-        pass
-
+        SPEECH_MODEL_DIR.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        print(f"[SpeechCppEngine] Cannot create model folder {SPEECH_MODEL_DIR}: {e}", file=sys.stderr, flush=True)
+    env["SPEECH_MODEL_DIR"] = str(SPEECH_MODEL_DIR)
     return env
 
 

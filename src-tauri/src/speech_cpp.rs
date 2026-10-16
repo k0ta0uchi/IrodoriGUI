@@ -21,7 +21,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-use crate::process_guard::{speech_cpp_cache_root, tie_to_app_lifetime};
+use crate::process_guard::tie_to_app_lifetime;
 use crate::python_manager::{add_backend_log, PythonServerState, PUBLIC_PORT, PYTHON_PORT};
 use crate::state_store::Character;
 
@@ -588,8 +588,15 @@ pub fn postprocess_wav(wav: &[u8], pp: &PostProcess) -> Result<Vec<u8>, String> 
     Ok(out.into_inner())
 }
 
-/// `Command` for speech.exe: no console window, and the model cache redirected to another drive
-/// when one already holds the models or C: is low on space (see `process_guard::choose_cache_root`).
+/// Where speech.exe keeps its models: `models/speech_cpp` of the app, next to the PyTorch models
+/// (passed as `SPEECH_MODEL_DIR`, which replaces speech.cpp's `%LOCALAPPDATA%\speech.cpp\models`).
+pub fn speech_model_dir() -> PathBuf {
+    let root = PythonServerState::detect_app_root();
+    let root = std::path::absolute(&root).unwrap_or(root);
+    root.join("models").join("speech_cpp")
+}
+
+/// `Command` for speech.exe: no console window, and the models in the app's `models` folder.
 fn speech_command(binary: &Path) -> Command {
     let mut cmd = Command::new(binary);
     #[cfg(target_os = "windows")]
@@ -598,9 +605,11 @@ fn speech_command(binary: &Path) -> Command {
         const CREATE_NO_WINDOW: u32 = 0x08000000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    if let Some(cache) = speech_cpp_cache_root() {
-        cmd.env("LOCALAPPDATA", cache);
+    let models = speech_model_dir();
+    if let Err(e) = fs::create_dir_all(&models) {
+        eprintln!("[speech.cpp] Cannot create model folder {:?}: {}", models, e);
     }
+    cmd.env("SPEECH_MODEL_DIR", models);
     cmd
 }
 
