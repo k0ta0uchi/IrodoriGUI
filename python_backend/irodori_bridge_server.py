@@ -1695,7 +1695,9 @@ class IrodoriBridgeHandler(BaseHTTPRequestHandler):
             speed = clean_params.get("speed")
             cfg_scale_speaker = clean_params.get("cfg_scale_speaker")
             seed = clean_params.get("seed")
-            steps = clean_params.get("steps") or clean_params.get("num_steps")
+            # Only an explicit speech.cpp `steps` (e.g. the benchmark's --speechcpp-steps). num_steps is
+            # PyTorch's; speech_cpp_engine.sampling_options() picks the steps that suit the model.
+            steps = clean_params.get("steps")
             if steps is not None:
                 try:
                     steps = int(steps)

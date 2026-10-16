@@ -9,6 +9,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -151,6 +152,39 @@ def prepare_text(text: str, speed: Optional[float] = None, duration_scale: Optio
             length = len(s)
     _merge_small_chunks(chunks, cap)
     return "\n".join("".join(_hide_sentence_end(s) for s in chunk[:-1]) + chunk[-1] for chunk in chunks)
+
+
+# ==============================================================================
+# Sampling settings per model (same as SynthOptions::with_model_defaults in speech_cpp.rs)
+# ==============================================================================
+
+# Steps for the full Irodori-TTS (its own default is 40). 16 read the short test texts as cleanly
+# as 40 by ASR, in 2.1 s instead of 4.8 s for a sentence (RTX, Vulkan, 2026-10-16).
+FULL_MODEL_STEPS = 16
+# The full model's own CFG defaults (`speech info irodori-tts`), the same as the PyTorch settings.
+FULL_MODEL_CFG = {"cfg_scale_text": 3.0, "cfg_scale_speaker": 5.0, "cfg_scale_instructions": 3.0}
+
+
+def model_profile(model: str) -> str:
+    """'mf' (Irodori-TTS-MF, refuses CFG), 'full' (Irodori-TTS with CFG) or 'unknown'."""
+    name = Path(str(model or "").strip()).name.lower().split(":")[0]
+    if "irodori" not in name:
+        return "unknown"
+    return "mf" if "mf" in re.split(r"[^a-z0-9]+", name) else "full"
+
+
+def sampling_options(model: str, steps: Optional[int] = None, cfg_scale_speaker: Optional[float] = None) -> Dict[str, Any]:
+    """Steps and CFG for a request to `model`: the model's suitable defaults, an explicit value winning.
+    CFG never reaches MF or an unknown model, which would refuse it (400)."""
+    out: Dict[str, Any] = {}
+    if steps is not None and int(steps) > 0:
+        out["steps"] = int(steps)
+    if model_profile(model) == "full":
+        out.setdefault("steps", FULL_MODEL_STEPS)
+        out.update(FULL_MODEL_CFG)
+        if cfg_scale_speaker is not None and float(cfg_scale_speaker) >= 0:
+            out["cfg_scale_speaker"] = float(cfg_scale_speaker)
+    return out
 
 
 def find_available_port(preferred_port: int) -> int:
@@ -440,7 +474,7 @@ class SpeechCppEngine:
         duration_scale: Optional[float] = None,
         speed: Optional[float] = None,
         seed: Optional[int] = None,
-        steps: Optional[int] = None,
+        sampling: Optional[Dict[str, Any]] = None,
         output_format: str = "wav",
         timeout_sec: float = 60.0,
     ) -> Tuple[bytes, float]:
@@ -467,8 +501,7 @@ class SpeechCppEngine:
             payload["speed"] = float(speed)
         if duration_scale is not None and float(duration_scale) > 0:
             payload["duration_scale"] = float(duration_scale)
-        if steps is not None and int(steps) > 0:
-            payload["steps"] = int(steps)
+        payload.update(sampling or {})
 
         data = json.dumps(payload).encode("utf-8")
         req = urllib.request.Request(
@@ -666,6 +699,7 @@ class SpeechCppEngine:
         speed: Optional[float] = None,
         cfg_scale_speaker: Optional[float] = None,
         seed: Optional[int] = None,
+        sampling: Optional[Dict[str, Any]] = None,
         output_wav_path: Optional[str] = None,
         timeout_sec: float = 60.0,
     ) -> Tuple[bytes, float]:
@@ -724,6 +758,8 @@ class SpeechCppEngine:
             cmd.extend(["--speed", str(float(speed))])
         if seed is not None and int(seed) >= 0:
             cmd.extend(["--seed", str(int(seed))])
+        for key, value in (sampling or {}).items():
+            cmd.extend(["--" + key.replace("_", "-"), str(value)])
 
         if self.device == "cpu":
             cmd.extend(["--device", "cpu"])
@@ -784,6 +820,7 @@ class SpeechCppEngine:
         or CLI mode (for unregistered on-the-fly reference WAVs).
         """
         text = prepare_text(text, speed, duration_scale)
+        sampling = sampling_options(self.model_path, steps, cfg_scale_speaker)
         matched_voice_name: Optional[str] = None
         prep_sec = 0.0
 
@@ -822,7 +859,7 @@ class SpeechCppEngine:
                     duration_scale=duration_scale,
                     speed=speed,
                     seed=seed,
-                    steps=steps,
+                    sampling=sampling,
                     output_format=output_format,
                     timeout_sec=timeout_sec,
                 )
@@ -845,6 +882,7 @@ class SpeechCppEngine:
                     speed=speed,
                     cfg_scale_speaker=cfg_scale_speaker,
                     seed=seed,
+                    sampling=sampling,
                     timeout_sec=timeout_sec,
                 )
         else:
@@ -861,6 +899,7 @@ class SpeechCppEngine:
                 speed=speed,
                 cfg_scale_speaker=cfg_scale_speaker,
                 seed=seed,
+                sampling=sampling,
                 timeout_sec=timeout_sec,
             )
 

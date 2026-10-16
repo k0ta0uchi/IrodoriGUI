@@ -38,6 +38,12 @@ import { exportSettingsToJson, importSettingsFromJson } from '../utils/settingsB
 import { getApiUrl, getFileUrl, BACKEND_PORT } from '../utils/backendUrl';
 import { saveTextFile } from '../utils/fileIo';
 import {
+  SPEECH_CPP_MODEL_CHOICES,
+  SpeechCppModelChoice,
+  speechCppModelChoice,
+  speechCppSamplingSummary,
+} from '../utils/speechCppModels';
+import {
   DEFAULT_GENERATION_PARAMS,
   isParamModified,
   getModifiedParamKeys,
@@ -985,16 +991,40 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
               <div>
                 <label className="input-label" style={{ fontSize: '11px' }}>
-                  モデル種別 / GGUF パス
+                  モデル
                 </label>
-                <input
-                  type="text"
+                <select
                   className="styled-input"
-                  value={params.speech_cpp_model || 'irodori-tts-mf'}
-                  onChange={(e) => handleChange('speech_cpp_model', e.target.value)}
-                  placeholder="例: irodori-tts-mf またはモデルファイル名"
+                  value={speechCppModelChoice(params.speech_cpp_model)}
+                  onChange={(e) => {
+                    const choice = e.target.value as SpeechCppModelChoice;
+                    if (choice !== 'custom') {
+                      handleChange('speech_cpp_model', choice);
+                    } else if (speechCppModelChoice(params.speech_cpp_model) !== 'custom') {
+                      handleChange('speech_cpp_model', '');
+                    }
+                  }}
                   style={{ width: '100%', fontSize: '11.5px' }}
-                />
+                >
+                  {SPEECH_CPP_MODEL_CHOICES.map((m) => (
+                    <option key={m.value} value={m.value}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+                {speechCppModelChoice(params.speech_cpp_model) === 'custom' && (
+                  <input
+                    type="text"
+                    className="styled-input"
+                    value={params.speech_cpp_model || ''}
+                    onChange={(e) => handleChange('speech_cpp_model', e.target.value)}
+                    placeholder="例: irodori-tts-large または GGUF ファイルのフルパス"
+                    style={{ width: '100%', fontSize: '11.5px', marginTop: '6px' }}
+                  />
+                )}
+                <div style={{ fontSize: '10.5px', color: 'var(--color-ash)', marginTop: '4px', lineHeight: 1.5 }}>
+                  {speechCppSamplingSummary(params.speech_cpp_model)}
+                </div>
               </div>
             </div>
 
