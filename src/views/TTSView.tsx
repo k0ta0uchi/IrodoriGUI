@@ -43,10 +43,12 @@ import {
   Wrench,
   Folder,
   MoreHorizontal,
+  UserPlus,
 } from 'lucide-react';
 import { EmojiPalette } from '../components/EmojiPalette';
 import { DropZone } from '../components/DropZone';
 import { AudioPlayer } from '../components/AudioPlayer';
+import { AddToCharacterModal } from '../components/AddToCharacterModal';
 import { AutoplayControls } from '../components/AutoplayControls';
 import { QuickSettingsBar } from '../components/QuickSettingsBar';
 import { DictionaryModal } from '../components/DictionaryModal';
@@ -150,6 +152,8 @@ interface TTSViewProps {
   onGenerate: (params: Partial<GenerationParams>) => Promise<CandidateAudio[]>;
   isGenerating: boolean;
   characters: Character[];
+  setCharacters?: React.Dispatch<React.SetStateAction<Character[]>>;
+  onNavigateToCharacters?: () => void;
   params: GenerationParams;
   setParams: React.Dispatch<React.SetStateAction<GenerationParams>>;
   onNavigateToSettings?: () => void;
@@ -167,6 +171,8 @@ export const TTSView: React.FC<TTSViewProps> = ({
   onGenerate,
   isGenerating,
   characters,
+  setCharacters,
+  onNavigateToCharacters,
   params,
   setParams,
   onNavigateToSettings,
@@ -180,6 +186,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
   onClearTargetCharacterId,
 }) => {
   const [selectedCharId, setSelectedCharId] = useState<string>('');
+  const [showAddToCharacter, setShowAddToCharacter] = useState(false);
   
   const sortedCharacters = React.useMemo(() => {
     const pinnedIds = getPinnedCharacterIds();
@@ -501,6 +508,14 @@ export const TTSView: React.FC<TTSViewProps> = ({
 
   // Segment Selection & Continuous Playback & Audio Merge
   const [selectedSegmentIds, setSelectedSegmentIds] = useState<Set<string>>(new Set());
+  // Selected rows whose generated voice can become a character's reference (not silence / ungenerated)
+  const selectedVoiceSegments = React.useMemo(
+    () =>
+      segments.filter(
+        (s) => selectedSegmentIds.has(s.id) && !s.isSilence && s.outputPath && !s.outputPath.startsWith('data:')
+      ),
+    [segments, selectedSegmentIds]
+  );
   const [isPlayingAll, setIsPlayingAll] = useState<boolean>(false);
   const [currentPlayingSegmentId, setCurrentPlayingSegmentId] = useState<string | null>(null);
   const [isMerging, setIsMerging] = useState<boolean>(false);
@@ -4130,6 +4145,24 @@ export const TTSView: React.FC<TTSViewProps> = ({
             </div>
           )}
 
+          {selectedSegmentIds.size > 0 && setCharacters && (
+            <button
+              type="button"
+              className="btn-secondary"
+              style={{ fontSize: '12px', padding: '5px 10px', whiteSpace: 'nowrap', flexShrink: 0 }}
+              onClick={() => setShowAddToCharacter(true)}
+              disabled={selectedVoiceSegments.length === 0}
+              title={
+                selectedVoiceSegments.length === 0
+                  ? '選択中の行に生成済みの音声がありません'
+                  : `選択中の行の生成済み音声 ${selectedVoiceSegments.length} 件をキャラクターの参照音声に登録`
+              }
+            >
+              <UserPlus size={13} />
+              <span>キャラクターに追加</span>
+            </button>
+          )}
+
           <label
             style={{
               display: 'inline-flex',
@@ -4256,6 +4289,25 @@ export const TTSView: React.FC<TTSViewProps> = ({
         characters={characters}
         durationScale={params.duration_scale || 1.0}
       />
+
+      {/* 選択行の音声をキャラクターの参照音声に登録 */}
+      {showAddToCharacter && setCharacters && (
+        <AddToCharacterModal
+          characters={characters}
+          setCharacters={setCharacters}
+          wavPaths={selectedVoiceSegments.map((s) => s.outputPath!)}
+          caption={selectedVoiceSegments[0]?.caption || ''}
+          description={
+            <>
+              選択中の行のうち、生成済みの音声 {selectedVoiceSegments.length} 件を話者の参照音声（ボイスクローン元）として登録します。
+              {selectedSegmentIds.size > selectedVoiceSegments.length &&
+                `（未生成・無音の ${selectedSegmentIds.size - selectedVoiceSegments.length} 行は登録しません）`}
+            </>
+          }
+          onClose={() => setShowAddToCharacter(false)}
+          onNavigateToCharacters={onNavigateToCharacters}
+        />
+      )}
 
       {/* 連続通し再生用オーディオ要素 */}
       <audio

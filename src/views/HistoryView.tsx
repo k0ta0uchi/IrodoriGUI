@@ -34,6 +34,7 @@ import { openFileDialog, saveFileDialog } from '../utils/dialog';
 import { WaveformPlayer } from '../components/WaveformPlayer';
 import { ABCompareModal } from '../components/ABCompareModal';
 import { AudioTrimModal } from '../components/AudioTrimModal';
+import { AddToCharacterModal } from '../components/AddToCharacterModal';
 import { filterHistoryRecords } from '../utils/historyFilters';
 import {
   calculateHistoryStats,
@@ -56,6 +57,7 @@ interface HistoryViewProps {
   onAppendMultipleToScript?: (records: GenerationRecord[]) => void;
   characters?: Character[];
   setCharacters?: React.Dispatch<React.SetStateAction<Character[]>>;
+  onNavigateToCharacters?: () => void;
 }
 
 export const HistoryView: React.FC<HistoryViewProps> = ({
@@ -68,6 +70,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   onAppendMultipleToScript,
   characters = [],
   setCharacters,
+  onNavigateToCharacters,
 }) => {
   // Filters & View Modes
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -86,8 +89,6 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   const [silenceMs, setSilenceMs] = useState<number>(200);
   const [isMerging, setIsMerging] = useState<boolean>(false);
   const [showAddCharModal, setShowAddCharModal] = useState<GenerationRecord | null>(null);
-  const [selectedCharId, setSelectedCharId] = useState<string>('');
-  const [newCharName, setNewCharName] = useState<string>('');
   const [processingId, setProcessingId] = useState<string | null>(null);
 
   // Calculate history stats
@@ -351,46 +352,6 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     } finally {
       setProcessingId(null);
     }
-  };
-
-  // Add to Character Reference WAV or create new Character
-  const handleAddToReference = () => {
-    if (!showAddCharModal || !setCharacters) return;
-
-    if (selectedCharId === '__new__') {
-      if (!newCharName.trim()) {
-        alert('新規キャラクターの名前を入力してください。');
-        return;
-      }
-      const newChar: Character = {
-        id: Math.random().toString(36).substring(2, 9),
-        speaker_id: characters.length > 0 ? Math.max(...characters.map((c) => c.speaker_id)) + 1 : 0,
-        speaker_uuid: Math.random().toString(36).substring(2, 12),
-        name: newCharName.trim(),
-        ref_wavs: [showAddCharModal.path],
-        caption: showAddCharModal.caption || '',
-      };
-      setCharacters((prev) => [...prev, newChar]);
-      alert(`新規キャラクター「${newChar.name}」を作成し、参照音声として登録しました！`);
-    } else {
-      const char = characters.find((c) => c.id === selectedCharId);
-      if (!char) {
-        alert('キャラクターを選択してください。');
-        return;
-      }
-      setCharacters((prev) =>
-        prev.map((c) =>
-          c.id === selectedCharId
-            ? { ...c, ref_wavs: [...c.ref_wavs, showAddCharModal.path] }
-            : c
-        )
-      );
-      alert(`キャラクター「${char.name}」の参照音声に追加しました！`);
-    }
-
-    setShowAddCharModal(null);
-    setSelectedCharId('');
-    setNewCharName('');
   };
 
   // Launch A/B Compare for 2 selected records
@@ -992,104 +953,16 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
       )}
 
       {/* Add to Character Reference WAV Modal */}
-      {showAddCharModal && (
-        <div
-          style={{
-            position: 'fixed',
-            top: 0, left: 0, right: 0, bottom: 0,
-            background: 'rgba(8, 9, 10, 0.85)',
-            backdropFilter: 'blur(10px)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 99999,
-            padding: '20px',
-          }}
-        >
-          <div
-            className="glass-panel"
-            style={{
-              width: '100%',
-              maxWidth: '480px',
-              background: 'var(--color-obsidian)',
-              border: '1px solid var(--color-graphite)',
-              borderRadius: 'var(--radius-cards)',
-              boxShadow: '0 24px 60px rgba(0,0,0,0.8)',
-              padding: '24px',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '16px',
-            }}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <h3 style={{ fontSize: '15px', fontWeight: 600, color: 'var(--color-paper)', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <UserPlus size={17} style={{ color: 'var(--accent-purple)' }} />
-                キャラクターの参照音声に登録
-              </h3>
-              <button
-                type="button"
-                className="btn-secondary"
-                onClick={() => setShowAddCharModal(null)}
-                style={{ padding: '4px', borderRadius: '50%' }}
-              >
-                <X size={15} />
-              </button>
-            </div>
-
-            <div style={{ fontSize: '12px', color: 'var(--color-mist)' }}>
-              この音声（「{showAddCharModal.text.substring(0, 20)}...」）を話者の参照音声（ボイスクローン元）として登録します。
-            </div>
-
-            <div>
-              <div className="input-label" style={{ marginBottom: '6px' }}>登録先のキャラクター</div>
-              <select
-                className="styled-select"
-                value={selectedCharId}
-                onChange={(e) => setSelectedCharId(e.target.value)}
-              >
-                <option value="">-- 登録先を選択 --</option>
-                {characters.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name} ({c.ref_wavs.length} 音声登録済み)
-                  </option>
-                ))}
-                <option value="__new__">✨ 新規キャラクターとして作成</option>
-              </select>
-            </div>
-
-            {selectedCharId === '__new__' && (
-              <div>
-                <div className="input-label" style={{ marginBottom: '6px' }}>新しいキャラクターの名前</div>
-                <input
-                  type="text"
-                  className="styled-input"
-                  placeholder="例: マイキャラ1"
-                  value={newCharName}
-                  onChange={(e) => setNewCharName(e.target.value)}
-                  style={{ width: '100%' }}
-                />
-              </div>
-            )}
-
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '8px' }}>
-              <button
-                type="button"
-                className="btn-secondary"
-                onClick={() => setShowAddCharModal(null)}
-              >
-                キャンセル
-              </button>
-              <button
-                type="button"
-                className="btn-primary"
-                onClick={handleAddToReference}
-                disabled={!selectedCharId}
-              >
-                登録する
-              </button>
-            </div>
-          </div>
-        </div>
+      {showAddCharModal && setCharacters && (
+        <AddToCharacterModal
+          characters={characters}
+          setCharacters={setCharacters}
+          wavPaths={[showAddCharModal.path]}
+          caption={showAddCharModal.caption || ''}
+          description={<>この音声（「{showAddCharModal.text.substring(0, 20)}...」）を話者の参照音声（ボイスクローン元）として登録します。</>}
+          onClose={() => setShowAddCharModal(null)}
+          onNavigateToCharacters={onNavigateToCharacters}
+        />
       )}
     </div>
   );
@@ -1316,7 +1189,6 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                 style={{ fontSize: '11px', padding: '3px 8px' }}
                 onClick={() => {
                   setShowAddCharModal(record);
-                  setSelectedCharId(characters.length > 0 ? characters[0].id : '__new__');
                 }}
                 title="この音声をキャラクターの参照音声に追加、または新規キャラクターとして登録します"
               >

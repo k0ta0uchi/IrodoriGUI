@@ -35,6 +35,7 @@ import { GenerationParams, ServerStatus, BackendType } from '../types';
 import { invoke } from '@tauri-apps/api/core';
 import { openFileDialog, saveFileDialog } from '../utils/dialog';
 import { exportSettingsToJson, importSettingsFromJson } from '../utils/settingsBackup';
+import { getNavigateAfterRegister, setNavigateAfterRegister } from '../utils/characterRegistration';
 import { getApiUrl, getFileUrl, BACKEND_PORT } from '../utils/backendUrl';
 import { saveTextFile } from '../utils/fileIo';
 import {
@@ -80,6 +81,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     return localStorage.getItem('irodori_gui_output_dir') || '';
   });
   const [mcpCopied, setMcpCopied] = useState<string | null>(null);
+  const [navigateAfterRegister, setNavigateAfterRegisterState] = useState<boolean>(() => getNavigateAfterRegister());
 
   // Parameter modification tracking and quick resets
   const modifiedParamKeys = getModifiedParamKeys(params);
@@ -1216,6 +1218,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             ※ 指定しない場合はアプリ直下の <code>outputs/</code> に自動保存されます。
           </div>
         </div>
+
+        {/* キャラクター登録後の画面遷移 */}
+        <label
+          style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', padding: '10px', background: 'var(--color-obsidian)', borderRadius: 'var(--radius-buttons)', border: '1px solid var(--color-graphite)', cursor: 'pointer' }}
+        >
+          <div>
+            <div style={{ fontSize: '12.5px', fontWeight: 510, color: 'var(--color-paper)' }}>
+              キャラクターに登録したらキャラクター管理画面を開く
+            </div>
+            <div style={{ fontSize: '11px', color: 'var(--color-fog)' }}>
+              音声合成スタジオや生成履歴から音声をキャラクターの参照音声に登録したあと、キャラクター管理画面へ移動します。
+            </div>
+          </div>
+          <input
+            type="checkbox"
+            checked={navigateAfterRegister}
+            onChange={(e) => {
+              setNavigateAfterRegisterState(e.target.checked);
+              setNavigateAfterRegister(e.target.checked);
+            }}
+            style={{ width: '16px', height: '16px', accentColor: 'var(--color-acid-lime)', cursor: 'pointer', flexShrink: 0 }}
+          />
+        </label>
       </div>
 
       {/* 実行デバイス & 精度 */}

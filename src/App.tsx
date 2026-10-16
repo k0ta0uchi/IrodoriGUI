@@ -585,6 +585,8 @@ export const App: React.FC = () => {
               onGenerate={handleGenerate}
               isGenerating={isGenerating}
               characters={characters}
+              setCharacters={setCharacters}
+              onNavigateToCharacters={() => setActiveTab('characters')}
               params={params}
               setParams={setParams}
               onNavigateToSettings={() => setActiveTab('settings')}
@@ -626,6 +628,7 @@ export const App: React.FC = () => {
               onAppendMultipleToScript={handleAppendMultipleToScript}
               characters={characters}
               setCharacters={setCharacters}
+              onNavigateToCharacters={() => setActiveTab('characters')}
             />
           </div>
 
