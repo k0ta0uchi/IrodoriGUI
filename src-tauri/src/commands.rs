@@ -415,6 +415,47 @@ pub async fn copy_audio_file(source: String, destination: String) -> Result<Stri
     Ok("File saved successfully".to_string())
 }
 
+/// WAV bytes inside a `data:audio/wav;base64,...` URL (the UI's silence segments are kept this way).
+fn decode_wav_data_url(data_url: &str) -> Result<Vec<u8>, String> {
+    use base64::Engine;
+    let (head, payload) = data_url
+        .strip_prefix("data:")
+        .and_then(|rest| rest.split_once(','))
+        .ok_or_else(|| "data URL ではありません".to_string())?;
+    if !head.ends_with(";base64") {
+        return Err("base64 の data URL ではありません".to_string());
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(payload.trim())
+        .map_err(|e| format!("data URL を読めません: {}", e))?;
+    if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return Err("data URL の中身が WAV ではありません".to_string());
+    }
+    Ok(bytes)
+}
+
+/// Write the WAV inside a data URL to `destination`, or to a new temp file when it is omitted (so
+/// merge / export, which take file paths, can use it). Returns the written path.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn write_data_url_audio(data_url: String, destination: Option<String>) -> Result<String, String> {
+    let bytes = decode_wav_data_url(&data_url)?;
+    let dest = match destination.map(|d| d.trim().to_string()).filter(|d| !d.is_empty()) {
+        Some(d) => std::path::PathBuf::from(d),
+        None => {
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            std::env::temp_dir().join("irodori_silence").join(format!("silence_{}.wav", stamp))
+        }
+    };
+    if let Some(parent) = dest.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    fs::write(&dest, bytes).map_err(|e| format!("音声を保存できません: {}", e))?;
+    Ok(dest.to_string_lossy().to_string())
+}
+
 #[tauri::command]
 pub async fn pick_file_dialog(
     app: tauri::AppHandle,
@@ -524,7 +565,8 @@ pub struct BatchExportFile {
     pub file_name: String,
 }
 
-#[tauri::command]
+// snake_case: the UI sends `destination_dir` (Tauri 2 would otherwise expect `destinationDir`).
+#[tauri::command(rename_all = "snake_case")]
 pub async fn batch_copy_files(
     files: Vec<BatchExportFile>,
     destination_dir: String,
@@ -788,6 +830,40 @@ mod tests {
         .await;
         assert!(escaped.is_err());
         assert!(!dir.path().join("x.wav").exists());
+    }
+
+    #[tokio::test]
+    async fn data_url_audio_is_written_as_wav() {
+        use base64::Engine;
+        let wav = b"RIFF\x04\x00\x00\x00WAVEdata";
+        let url = format!("data:audio/wav;base64,{}", base64::engine::general_purpose::STANDARD.encode(wav));
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("sub").join("s.wav");
+        let written = write_data_url_audio(url, Some(target.to_string_lossy().to_string())).await.unwrap();
+        assert_eq!(fs::read(&written).unwrap(), wav);
+
+        for bad in ["C:/a.wav", "data:audio/wav,RIFF", "data:audio/wav;base64,aGVsbG8="] {
+            assert!(decode_wav_data_url(bad).is_err(), "{:?} must be rejected", bad);
+        }
+    }
+
+    #[tokio::test]
+    async fn batch_copy_files_takes_snake_case_args_and_counts_copies() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("a.wav");
+        fs::write(&src, b"RIFF").unwrap();
+        let dest = dir.path().join("out");
+        let count = batch_copy_files(
+            vec![
+                BatchExportFile { source_path: src.to_string_lossy().to_string(), file_name: "001.wav".into() },
+                BatchExportFile { source_path: "C:/missing.wav".into(), file_name: "002.wav".into() },
+            ],
+            dest.to_string_lossy().to_string(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(count, 1);
+        assert!(dest.join("001.wav").exists());
     }
 
     #[tokio::test]
