@@ -266,5 +266,60 @@ export function splitTextIntoSegments(rawText: string): string[] {
     mergedSegments[0] = first + mergedSegments[0];
   }
 
-  return mergedSegments.map((s) => s.trim());
+  // フェーズ 3: 長すぎるセグメント（長いかぎ括弧のセリフなど）を内側の文末で分ける
+  return mergedSegments.flatMap((s) => splitLongSegment(s.trim()));
+}
+
+/** これより長いセグメントは、内側の文末で分ける（括弧の内側でも）。 */
+export const LONG_SEGMENT_CHARS = 80;
+/** これより短い断片は単独のセグメントにせず、隣に結合する（短すぎると音声合成が崩れやすい）。 */
+export const SMALL_SEGMENT_CHARS = 25;
+/** 短い断片を結合したまとまりの上限（speech.cpp 版の 1 リクエストの上限と同じ）。 */
+const MAX_MERGED_SEGMENT_CHARS = 100;
+
+// 文末記号の連なり（閉じ括弧・三点リーダー等を含む）までを1文とする
+const SENTENCE_REGEX = /[^。！？!?]*[。！？!?]+[。！？!?…‥.ー〜~～」』）)】》〉〕”'’]*/gu;
+
+/**
+ * LONG_SEGMENT_CHARS を超えるセグメントを、内側の文末で LONG_SEGMENT_CHARS 以内のまとまりに分けます。
+ * 文字は一切足さないので、分けた結果をつなげると元に戻ります（開き括弧は先頭、閉じ括弧は末尾のまとまりに残る）。
+ * SMALL_SEGMENT_CHARS 未満の断片は、収まる範囲で隣のまとまりに結合します。
+ */
+export function splitLongSegment(segment: string): string[] {
+  if (segment.length <= LONG_SEGMENT_CHARS) return [segment];
+  const sentences: string[] = [...(segment.match(SENTENCE_REGEX) ?? [])];
+  const rest = segment.slice(sentences.join('').length);
+  if (rest) sentences.push(rest);
+  if (sentences.length <= 1) return [segment];
+
+  const chunks: string[] = [];
+  for (const s of sentences) {
+    const last = chunks.length - 1;
+    if (last >= 0 && chunks[last].length + s.length <= LONG_SEGMENT_CHARS) {
+      chunks[last] += s;
+    } else {
+      chunks.push(s);
+    }
+  }
+
+  for (let i = 0; i < chunks.length && chunks.length > 1; ) {
+    if (chunks[i].trim().length >= SMALL_SEGMENT_CHARS) {
+      i++;
+      continue;
+    }
+    const prev = i > 0 ? chunks[i - 1].length : Infinity;
+    const next = i + 1 < chunks.length ? chunks[i + 1].length : Infinity;
+    const fitsPrev = prev + chunks[i].length <= MAX_MERGED_SEGMENT_CHARS;
+    const fitsNext = next + chunks[i].length <= MAX_MERGED_SEGMENT_CHARS;
+    if (fitsPrev && (!fitsNext || prev <= next)) {
+      chunks[i - 1] += chunks[i];
+      chunks.splice(i, 1);
+    } else if (fitsNext) {
+      chunks[i + 1] = chunks[i] + chunks[i + 1];
+      chunks.splice(i, 1);
+    } else {
+      i++;
+    }
+  }
+  return chunks.map((c) => c.trim()).filter((c) => c);
 }
