@@ -1,5 +1,5 @@
 import { TextSegment } from '../types';
-import { splitTextIntoSegments } from './textSplitter';
+import { splitLongSegment, splitTextIntoSegments } from './textSplitter';
 
 /**
  * Parse clipboard string into clean TextSegment array.
@@ -19,7 +19,8 @@ export function parseClipboardTextToSegments(rawText: string): TextSegment[] {
   let candidateTexts: string[] = [];
 
   if (lines.length > 1) {
-    candidateTexts = lines;
+    // One segment per line, but a line too long for one segment is split at its sentence ends
+    candidateTexts = lines.flatMap(splitLongSegment);
   } else if (lines.length === 1) {
     // Single long line: split into sentences using splitTextIntoSegments
     candidateTexts = splitTextIntoSegments(lines[0]);

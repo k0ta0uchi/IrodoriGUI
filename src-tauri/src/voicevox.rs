@@ -552,6 +552,10 @@ async fn generate_handler(
         seed,
         speed: params.get("speed").and_then(|v| v.as_f64()),
         duration_scale: params.get("duration_scale").and_then(|v| v.as_f64()),
+        // Only an explicit speech.cpp `steps`; the GUI's num_steps / CFG sliders are PyTorch's.
+        // The model profile fills in the rest (SynthOptions::with_model_defaults).
+        steps: params.get("steps").and_then(|v| v.as_i64()),
+        ..Default::default()
     };
     let post = PostProcess::padding_from(Some(&params), &settings);
     let cfg = SpeechCppConfig::from_settings(&settings);

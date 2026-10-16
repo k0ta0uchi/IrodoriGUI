@@ -113,6 +113,12 @@ pub struct SynthOptions {
     pub seed: Option<i64>,
     pub speed: Option<f64>,
     pub duration_scale: Option<f64>,
+    /// Sampling steps and guidance: only the full Irodori-TTS takes the CFG scales; MF refuses
+    /// them with 400. Normally filled from the model profile (`with_model_defaults`).
+    pub steps: Option<i64>,
+    pub cfg_scale_text: Option<f64>,
+    pub cfg_scale_speaker: Option<f64>,
+    pub cfg_scale_instructions: Option<f64>,
 }
 
 impl SynthOptions {
@@ -127,6 +133,81 @@ impl SynthOptions {
     }
     fn duration_scale(&self) -> Option<f64> {
         self.duration_scale.filter(|s| *s > 0.0)
+    }
+    fn steps(&self) -> Option<i64> {
+        self.steps.filter(|s| *s > 0)
+    }
+    /// The CFG scales that are set, as (snake_case option name, value).
+    fn cfg(&self) -> Vec<(&'static str, f64)> {
+        [
+            ("cfg_scale_text", self.cfg_scale_text),
+            ("cfg_scale_speaker", self.cfg_scale_speaker),
+            ("cfg_scale_instructions", self.cfg_scale_instructions),
+        ]
+        .into_iter()
+        .filter_map(|(k, v)| v.filter(|v| *v >= 0.0 && v.is_finite()).map(|v| (k, v)))
+        .collect()
+    }
+
+    /// These options with the sampling settings that suit `model` (see `ModelProfile`).
+    /// Steps given explicitly are kept; CFG never reaches a model that refuses it.
+    pub fn with_model_defaults(&self, model: &str) -> Self {
+        let mut o = self.clone();
+        match ModelProfile::of(model) {
+            ModelProfile::Full => {
+                o.steps = o.steps().or(Some(FULL_MODEL_STEPS));
+                o.cfg_scale_text = o.cfg_scale_text.or(Some(FULL_MODEL_CFG_TEXT));
+                o.cfg_scale_speaker = o.cfg_scale_speaker.or(Some(FULL_MODEL_CFG_SPEAKER));
+                o.cfg_scale_instructions = o.cfg_scale_instructions.or(Some(FULL_MODEL_CFG_INSTRUCTIONS));
+            }
+            ModelProfile::MeanFlow | ModelProfile::Unknown => {
+                o.cfg_scale_text = None;
+                o.cfg_scale_speaker = None;
+                o.cfg_scale_instructions = None;
+            }
+        }
+        o
+    }
+}
+
+/// Steps for the full Irodori-TTS (its own default is 40). 16 read the short test texts as
+/// cleanly as 40 by ASR, in 2.1 s instead of 4.8 s for a sentence (RTX, Vulkan, 2026-10-16).
+pub const FULL_MODEL_STEPS: i64 = 16;
+/// The full model's own CFG defaults (`speech info irodori-tts`), the same as the PyTorch settings.
+pub const FULL_MODEL_CFG_TEXT: f64 = 3.0;
+pub const FULL_MODEL_CFG_SPEAKER: f64 = 5.0;
+pub const FULL_MODEL_CFG_INSTRUCTIONS: f64 = 3.0;
+
+/// Which sampling settings a speech.cpp model takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelProfile {
+    /// Irodori-TTS-MF: 4 MeanFlow steps, guidance folded into training; refuses CFG options.
+    MeanFlow,
+    /// Irodori-TTS v4.1-Small / v4-Large: Euler steps with CFG.
+    Full,
+    /// Anything else: send no sampling settings, so a wrong guess never fails every request.
+    Unknown,
+}
+
+impl ModelProfile {
+    /// From a catalog name (`irodori-tts-mf`, `irodori-tts`, `irodori-tts-large[:type]`) or a GGUF path.
+    pub fn of(model: &str) -> Self {
+        let name = Path::new(model.trim())
+            .file_name()
+            .map(|n| n.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        let name = name.split(':').next().unwrap_or_default();
+        if !name.contains("irodori") {
+            return Self::Unknown;
+        }
+        let is_mf = name
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|token| token == "mf");
+        if is_mf {
+            Self::MeanFlow
+        } else {
+            Self::Full
+        }
     }
 }
 
@@ -150,6 +231,12 @@ pub fn build_speech_payload(text: &str, voice: Option<&str>, opts: &SynthOptions
     if let Some(v) = opts.duration_scale() {
         body["duration_scale"] = json!(v);
     }
+    if let Some(v) = opts.steps() {
+        body["steps"] = json!(v);
+    }
+    for (k, v) in opts.cfg() {
+        body[k] = json!(v);
+    }
     body
 }
 
@@ -169,6 +256,11 @@ pub fn build_speech_payload(text: &str, voice: Option<&str>, opts: &SynthOptions
 const CHUNK_CHARS: f64 = 80.0;
 /// A chunk is never made shorter than this, however slow the speech.
 const MIN_CHUNK_CHARS: usize = 20;
+/// A chunk shorter than this is spoken badly by Irodori-TTS-MF with a reference voice: the
+/// model predicts about twice its length and fills the rest with made-up words. Such a chunk is
+/// merged into a neighbour, up to MAX_CHUNK_CHARS (~24 s at a reference voice's ~0.24 s/char).
+const SMALL_CHUNK_CHARS: usize = 25;
+const MAX_CHUNK_CHARS: f64 = 100.0;
 /// What a 。 inside a chunk becomes: ︒ (U+FE12) is not a sentence end to speech.cpp's splitter,
 /// and the model's text normalizer turns it back into 。 by NFKC, so the model reads a real 。.
 const HIDDEN_SENTENCE_STOP: char = '︒';
@@ -270,30 +362,62 @@ pub fn prepare_text(text: &str, speed: Option<f64>, duration_scale: Option<f64>)
     // Slower speech (speed < 1, duration_scale > 1) fits fewer characters in a request
     let stretch = duration_scale.filter(|d| *d > 1.0).unwrap_or(1.0) / speed.filter(|s| *s > 0.0 && *s < 1.0).unwrap_or(1.0);
     let budget = ((CHUNK_CHARS / stretch) as usize).max(MIN_CHUNK_CHARS);
+    let cap = ((MAX_CHUNK_CHARS / stretch) as usize).max(budget);
 
-    let mut chunks: Vec<Vec<&str>> = Vec::new();
-    let mut len = 0;
+    // (sentences, characters)
+    let mut chunks: Vec<(Vec<&str>, usize)> = Vec::new();
     for s in &sentences {
         let n = s.chars().count();
         match chunks.last_mut() {
-            Some(chunk) if len + n <= budget => {
+            Some((chunk, len)) if *len + n <= budget => {
                 chunk.push(s);
-                len += n;
+                *len += n;
             }
-            _ => {
-                chunks.push(vec![s]);
-                len = n;
-            }
+            _ => chunks.push((vec![s], n)),
         }
     }
+    merge_small_chunks(&mut chunks, cap);
     chunks
         .iter()
-        .map(|chunk| {
+        .map(|(chunk, _)| {
             let (last, rest) = chunk.split_last().expect("chunks are never empty");
             rest.iter().map(|s| hide_sentence_end(s)).chain(std::iter::once(last.to_string())).collect::<String>()
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// Merges each chunk under SMALL_CHUNK_CHARS into its shorter neighbour that it fits with.
+fn merge_small_chunks(chunks: &mut Vec<(Vec<&str>, usize)>, cap: usize) {
+    let mut i = 0;
+    while i < chunks.len() {
+        let len = chunks[i].1;
+        if len >= SMALL_CHUNK_CHARS || chunks.len() == 1 {
+            i += 1;
+            continue;
+        }
+        let prev = (i > 0).then(|| chunks[i - 1].1).filter(|n| n + len <= cap);
+        let next = chunks.get(i + 1).map(|c| c.1).filter(|n| n + len <= cap);
+        let into_prev = match (prev, next) {
+            (Some(p), Some(n)) => p <= n,
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+            (None, None) => {
+                i += 1;
+                continue;
+            }
+        };
+        let (small, n) = chunks.remove(i);
+        if into_prev {
+            chunks[i - 1].0.extend(small);
+            chunks[i - 1].1 += n;
+            i -= 1;
+        } else {
+            let next = &mut chunks[i];
+            next.0.splice(0..0, small);
+            next.1 += n;
+        }
+    }
 }
 
 /// Arguments for `speech voice MODEL REFERENCE... VOICE.gguf --device D` (positional, no -r/-o flags).
@@ -336,6 +460,12 @@ pub fn build_tts_args(
     }
     if let Some(v) = opts.seed() {
         args.extend(["--seed".to_string(), v.to_string()]);
+    }
+    if let Some(v) = opts.steps() {
+        args.extend(["--steps".to_string(), v.to_string()]);
+    }
+    for (k, v) in opts.cfg() {
+        args.extend([format!("--{}", k.replace('_', "-")), v.to_string()]);
     }
     if device == "cpu" {
         args.extend(["--device".to_string(), "cpu".to_string()]);
@@ -1027,6 +1157,7 @@ impl SpeechCppSupervisor {
     ) -> Result<SynthResult, SpeechError> {
         let prepared = prepare_text(text, opts.speed(), opts.duration_scale());
         let text = prepared.as_str();
+        let opts = &opts.with_model_defaults(&cfg.model);
         let voice_path = resolve_requested_voice(&cfg.model, &refs).map_err(SpeechError::BadRequest)?;
         let desired_has_voice = match &voice_path {
             None => true,
@@ -1119,6 +1250,7 @@ mod tests {
             seed: Some(42),
             speed: Some(1.5),
             duration_scale: Some(1.2),
+            ..Default::default()
         }
     }
 
@@ -1128,7 +1260,8 @@ mod tests {
         let keys: Vec<&String> = body.as_object().unwrap().keys().collect();
         for k in &keys {
             assert!(
-                ["input", "response_format", "voice", "instructions", "seed", "speed", "duration_scale"].contains(&k.as_str()),
+                ["input", "response_format", "voice", "instructions", "seed", "speed", "duration_scale", "steps", "cfg_scale_text", "cfg_scale_speaker", "cfg_scale_instructions"]
+                    .contains(&k.as_str()),
                 "unexpected key {}",
                 k
             );
@@ -1143,12 +1276,53 @@ mod tests {
 
     #[test]
     fn payload_omits_unset_or_invalid_options() {
-        let o = SynthOptions { instructions: Some("  ".into()), seed: Some(-1), speed: Some(0.0), duration_scale: None };
+        let o = SynthOptions { instructions: Some("  ".into()), seed: Some(-1), speed: Some(0.0), ..Default::default() };
         let body = build_speech_payload("テスト", None, &o);
         assert_eq!(body["voice"], "none");
         for k in ["instructions", "seed", "speed", "duration_scale"] {
             assert!(body.get(k).is_none(), "{} should be omitted", k);
         }
+    }
+
+    #[test]
+    fn model_profile_tells_mf_from_the_full_model() {
+        for m in ["irodori-tts-mf", "irodori-tts-mf:q8_0", r"C:\models\Irodori-TTS-866M-MF-v4.1-F16.gguf"] {
+            assert_eq!(ModelProfile::of(m), ModelProfile::MeanFlow, "{}", m);
+        }
+        for m in ["irodori-tts", "irodori-tts-large", r"C:\models\Irodori-TTS-859M-v4.1-F16.gguf"] {
+            assert_eq!(ModelProfile::of(m), ModelProfile::Full, "{}", m);
+        }
+        assert_eq!(ModelProfile::of("qwen3-tts-0.6b"), ModelProfile::Unknown);
+    }
+
+    #[test]
+    fn full_model_gets_steps_and_cfg_but_mf_never_gets_cfg() {
+        let full = build_speech_payload("t", None, &SynthOptions::default().with_model_defaults("irodori-tts"));
+        assert_eq!(full["steps"], FULL_MODEL_STEPS);
+        assert_eq!(full["cfg_scale_text"], 3.0);
+        assert_eq!(full["cfg_scale_speaker"], 5.0);
+        assert_eq!(full["cfg_scale_instructions"], 3.0);
+
+        let asked = SynthOptions { steps: Some(30), cfg_scale_speaker: Some(4.0), ..Default::default() };
+        let full = build_speech_payload("t", None, &asked.with_model_defaults("irodori-tts"));
+        assert_eq!(full["steps"], 30);
+        assert_eq!(full["cfg_scale_speaker"], 4.0);
+
+        for model in ["irodori-tts-mf", "my-model.gguf"] {
+            let body = build_speech_payload("t", None, &asked.with_model_defaults(model));
+            for k in ["cfg_scale_text", "cfg_scale_speaker", "cfg_scale_instructions"] {
+                assert!(body.get(k).is_none(), "{} sent to {}", k, model);
+            }
+            // Steps asked for explicitly are kept (MF takes steps)
+            assert_eq!(body["steps"], 30);
+        }
+        assert!(build_speech_payload("t", None, &SynthOptions::default().with_model_defaults("irodori-tts-mf")).get("steps").is_none());
+
+        let args = build_tts_args("irodori-tts", Path::new("o.wav"), "v.gguf", "本文", &SynthOptions::default().with_model_defaults("irodori-tts"), "vulkan");
+        assert!(args.windows(2).any(|w| w == ["--steps", "16"]));
+        assert!(args.windows(2).any(|w| w == ["--cfg-scale-speaker", "5"]));
+        assert!(args.windows(2).any(|w| w == ["--cfg-scale-instructions", "3"]));
+        assert_eq!(args.last().unwrap(), "本文");
     }
 
     #[test]
@@ -1345,6 +1519,25 @@ mod tests {
         let slow = split_sentences(&prepare_text(&text, None, Some(2.0))).len();
         assert!(slow > chunks.len());
         assert_eq!(split_sentences(&prepare_text(&text, Some(0.5), None)).len(), slow);
+    }
+
+    #[test]
+    fn prepare_text_merges_a_short_tail_into_the_previous_chunk() {
+        // 天の川: greedy chunks 66 73 69 27 85 13 — the 13-char tail went to a request of its own
+        let first = "あ".repeat(84) + "。";
+        let out = prepare_text(&format!("{}この模型をごらんなさい。」", first), None, None);
+        assert_eq!(split_sentences(&out).len(), 1, "{}", out);
+
+        // A short head goes into the following chunk
+        let out = prepare_text(&format!("はい。{}{}", "い".repeat(70) + "。", "う".repeat(70) + "。"), None, None);
+        let chunks = split_sentences(&out);
+        assert_eq!(chunks.len(), 2, "{:?}", chunks);
+        assert!(chunks[0].starts_with("はい︒"));
+
+        // Never past the cap: a short piece next to two full chunks stays alone
+        let full = "え".repeat(99) + "。";
+        let out = prepare_text(&format!("{}短い。{}", full, full), None, None);
+        assert_eq!(split_sentences(&out).len(), 3);
     }
 
     #[test]

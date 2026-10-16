@@ -313,6 +313,15 @@ export const TTSView: React.FC<TTSViewProps> = ({
   const [batchProgress, setBatchProgress] = useState<{ current: number; total: number; activeText: string } | null>(null);
   const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
+  // 行のドラッグはハンドルを押したときだけ有効にする（行全体を draggable にすると、
+  // 余白からの文字選択が行ドラッグとして扱われ、禁止カーソルになって選択できない）
+  const [dragArmedId, setDragArmedId] = useState<string | null>(null);
+  useEffect(() => {
+    if (dragArmedId === null) return;
+    const disarm = () => setDragArmedId(null);
+    window.addEventListener('mouseup', disarm);
+    return () => window.removeEventListener('mouseup', disarm);
+  }, [dragArmedId]);
   const [autoScrollFollow, setAutoScrollFollow] = useState<boolean>(true);
 
   // Continuous Sequence Playback State
@@ -3162,8 +3171,9 @@ export const TTSView: React.FC<TTSViewProps> = ({
                 key={seg.id}
                 id={`tts-seg-${seg.id}`}
                 onClick={() => setActiveSegmentId(seg.id)}
-                draggable={true}
+                draggable={dragArmedId === seg.id}
                 onDragStart={(e) => {
+                  if (dragArmedId !== seg.id) return;
                   setDraggedIndex(idx);
                   e.dataTransfer.effectAllowed = 'move';
                 }}
@@ -3174,6 +3184,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
                 onDragEnd={() => {
                   setDraggedIndex(null);
                   setDragOverIndex(null);
+                  setDragArmedId(null);
                 }}
                 onDrop={(e) => {
                   e.preventDefault();
@@ -3218,6 +3229,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                     {/* ドラッグハンドル */}
                     <div
+                      onMouseDown={() => setDragArmedId(seg.id)}
                       style={{
                         cursor: 'grab',
                         color: 'var(--color-ash)',

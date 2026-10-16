@@ -44,4 +44,12 @@ describe('clipboardImport utility', () => {
     expect(parseClipboardTextToSegments('')).toEqual([]);
     expect(parseClipboardTextToSegments('   \n  \t  ')).toEqual([]);
   });
+
+  it('splits a line too long for one segment at its sentence ends', () => {
+    const longLine = '「' + 'あいうえおかきくけこさしすせそ。'.repeat(8) + '」';
+    const segs = parseClipboardTextToSegments(`短い行です。\n${longLine}`);
+    expect(segs[0].text).toBe('短い行です。');
+    expect(segs.length).toBeGreaterThan(2);
+    expect(segs.slice(1).map((s) => s.text).join('')).toBe(longLine);
+  });
 });

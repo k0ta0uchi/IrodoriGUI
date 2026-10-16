@@ -468,6 +468,51 @@ class TestInternalWorkerGuard(unittest.TestCase):
         self.assertFalse(rejected)
 
 
+class TestSpeechCppModelProfile(unittest.TestCase):
+    """Same cases as the ModelProfile tests in src-tauri/src/speech_cpp.rs."""
+
+    def test_profile_tells_mf_from_the_full_model(self):
+        from speech_cpp_engine import model_profile
+        for m in ["irodori-tts-mf", "irodori-tts-mf:q8_0", r"C:\models\Irodori-TTS-866M-MF-v4.1-F16.gguf"]:
+            self.assertEqual(model_profile(m), "mf", m)
+        for m in ["irodori-tts", "irodori-tts-large", r"C:\models\Irodori-TTS-859M-v4.1-F16.gguf"]:
+            self.assertEqual(model_profile(m), "full", m)
+        self.assertEqual(model_profile("qwen3-tts-0.6b"), "unknown")
+
+    def test_full_model_gets_steps_and_cfg_but_mf_never_gets_cfg(self):
+        from speech_cpp_engine import FULL_MODEL_STEPS, sampling_options
+        self.assertEqual(
+            sampling_options("irodori-tts"),
+            {"steps": FULL_MODEL_STEPS, "cfg_scale_text": 3.0, "cfg_scale_speaker": 5.0, "cfg_scale_instructions": 3.0},
+        )
+        self.assertEqual(sampling_options("irodori-tts", steps=30, cfg_scale_speaker=4.0)["steps"], 30)
+        self.assertEqual(sampling_options("irodori-tts", cfg_scale_speaker=4.0)["cfg_scale_speaker"], 4.0)
+        self.assertEqual(sampling_options("irodori-tts-mf"), {})
+        self.assertEqual(sampling_options("irodori-tts-mf", steps=8, cfg_scale_speaker=5.0), {"steps": 8})
+        self.assertEqual(sampling_options("my-model.gguf", cfg_scale_speaker=5.0), {})
+
+    def test_cli_passes_sampling_as_kebab_flags(self):
+        from unittest.mock import patch, MagicMock
+        import speech_cpp_engine as sce
+        engine = sce.SpeechCppEngine(binary_path="speech", model_path="irodori-tts")
+        captured = {}
+
+        def fake_run(cmd, **kwargs):
+            captured["cmd"] = cmd
+            Path(cmd[cmd.index("-o") + 1]).write_bytes(b"RIFF")
+            return MagicMock(returncode=0, stdout="", stderr="")
+
+        with patch.object(engine, "resolve_binary", return_value="speech"), patch("subprocess.run", side_effect=fake_run):
+            try:
+                engine.synthesize_via_cli("テスト", sampling=sce.sampling_options("irodori-tts"))
+            except Exception:
+                pass
+        cmd = captured.get("cmd", [])
+        self.assertIn("--steps", cmd)
+        self.assertEqual(cmd[cmd.index("--cfg-scale-instructions") + 1], "3.0")
+        self.assertEqual(cmd[-1], "テスト")
+
+
 class TestSpeechCppTextPreparation(unittest.TestCase):
     """Same cases as the prepare_text tests in src-tauri/src/speech_cpp.rs."""
 
@@ -514,6 +559,19 @@ class TestSpeechCppTextPreparation(unittest.TestCase):
         slow = len(split_sentences(prepare_text(text, duration_scale=2.0)))
         self.assertGreater(slow, len(chunks))
         self.assertEqual(len(split_sentences(prepare_text(text, speed=0.5))), slow)
+
+    def test_short_tail_is_merged_into_the_previous_chunk(self):
+        from speech_cpp_engine import prepare_text, split_sentences
+        first = "あ" * 84 + "。"
+        out = prepare_text(first + "この模型をごらんなさい。」")
+        self.assertEqual(len(split_sentences(out)), 1, out)
+
+        chunks = split_sentences(prepare_text("はい。" + "い" * 70 + "。" + "う" * 70 + "。"))
+        self.assertEqual(len(chunks), 2, chunks)
+        self.assertTrue(chunks[0].startswith("はい︒"))
+
+        full = "え" * 99 + "。"
+        self.assertEqual(len(split_sentences(prepare_text(full + "短い。" + full))), 3)
 
     def test_overlong_sentence_is_left_to_speech_cpp(self):
         from speech_cpp_engine import prepare_text, split_sentences

@@ -33,4 +33,26 @@ describe('textSplitter - splitTextIntoSegments', () => {
       '第二幕に進みます。'
     ]);
   });
+
+  it('splits a long quoted speech at its sentence ends without adding characters', () => {
+    const text =
+      '「ですからもしもこの天の川がほんとうに川だと考えるなら、その一つ一つの小さな星はみんなその川のそこの砂や砂利の粒にもあたるわけです。またこれを巨きな乳の流れと考えるならもっと天の川とよく似ています。つまりその星はみな、乳のなかにまるで細かにうかんでいる脂油の球にもあたるのです。そんなら何がその川の水にあたるかと云いますと、それは真空という光をある速さで伝えるもので、太陽や地球もやっぱりそのなかに浮んでいるのです。つまりは私どもも天の川の水のなかに棲んでいるわけです。そしてその天の川の水のなかから四方を見ると、ちょうど水が深いほど青く見えるように、天の川の底の深く遠いところほど星がたくさん集って見えしたがって白くぼんやり見えるのです。この模型をごらんなさい。」';
+    const result = splitTextIntoSegments(text);
+    expect(result.length).toBeGreaterThan(3);
+    expect(result.join('')).toBe(text);
+    expect(result[0].startsWith('「ですから')).toBe(true);
+    // The short last sentence is not left alone
+    expect(result[result.length - 1]).not.toBe('この模型をごらんなさい。」');
+    expect(result[result.length - 1].endsWith('この模型をごらんなさい。」')).toBe(true);
+    for (const seg of result) {
+      expect(seg.length).toBeGreaterThanOrEqual(25);
+      expect(seg.length).toBeLessThanOrEqual(100);
+    }
+  });
+
+  it('keeps a short quote and a long sentence without sentence ends whole', () => {
+    expect(splitTextIntoSegments('「えっ？本当？それは困ったなあ。」')).toEqual(['「えっ？本当？それは困ったなあ。」']);
+    const longOne = 'あ'.repeat(120) + '。';
+    expect(splitTextIntoSegments(longOne)).toEqual([longOne]);
+  });
 });
