@@ -46,3 +46,23 @@ export async function batchExportAudio(
     return { status: 'error', error: String(e) };
   }
 }
+
+const isDataUrl = (path: string) => path.startsWith('data:');
+
+/** Copy a generated audio file (or a silence segment's data URL) to `destination`. Throws on failure. */
+export async function saveAudioAs(source: string, destination: string): Promise<void> {
+  if (isDataUrl(source)) {
+    await invoke('write_data_url_audio', { data_url: source, destination });
+  } else {
+    await invoke('copy_audio_file', { source, destination });
+  }
+}
+
+/**
+ * A file path for audio that may be a data URL (silence segments), so path-based tools such as
+ * merge and batch export include it instead of skipping it. Throws on failure.
+ */
+export async function ensureAudioFile(path: string): Promise<string> {
+  if (!isDataUrl(path)) return path;
+  return await invoke<string>('write_data_url_audio', { data_url: path, destination: null });
+}

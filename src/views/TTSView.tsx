@@ -80,7 +80,7 @@ import { addPeriodsToSegments, removePeriodsFromSegments } from '../utils/period
 import { swapSpeakerInSegments } from '../utils/speakerSwap';
 import { mergeAdjacentSegments } from '../utils/segmentMerge';
 import { getApiUrl, getFileUrl } from '../utils/backendUrl';
-import { batchExportAudio, saveTextFile } from '../utils/fileIo';
+import { batchExportAudio, ensureAudioFile, saveTextFile } from '../utils/fileIo';
 import { createPreviewQueue, PreviewQueue, PreviewQueueState } from '../utils/previewQueue';
 import { stripQuotesFromSegments, wrapQuotesOnSegments } from '../utils/quoteNormalizer';
 import {
@@ -1215,11 +1215,13 @@ export const TTSView: React.FC<TTSViewProps> = ({
 
     setIsMerging(true);
     try {
+      // Silence segments hold data URLs; write them out so the merge keeps the pauses.
+      const mergePaths = await Promise.all(selectedPaths.map(ensureAudioFile));
       const res = await fetch(getApiUrl('/api/merge_wavs'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          paths: selectedPaths,
+          paths: mergePaths,
           output_path: savePath,
           silence_ms: 150,
         }),
@@ -1622,10 +1624,12 @@ export const TTSView: React.FC<TTSViewProps> = ({
     const scriptSummary = generateScriptTextSummary(validItems);
 
     try {
+      // Silence segments hold data URLs; write them out so the numbering has no gaps.
+      const sourcePaths = await Promise.all(validItems.map((item) => ensureAudioFile(item.sourcePath)));
       const payload = {
         destination_dir: destDir,
-        items: validItems.map((item) => ({
-          source_path: item.sourcePath,
+        items: validItems.map((item, i) => ({
+          source_path: sourcePaths[i],
           target_name: item.targetFileName,
         })),
         script_text: scriptSummary,
@@ -1633,8 +1637,10 @@ export const TTSView: React.FC<TTSViewProps> = ({
 
       const data = await batchExportAudio(payload.destination_dir, payload.items, payload.script_text);
       if (data.status === 'success') {
+        const missing = validItems.length - (data.copied_count ?? 0);
         alert(
-          `全 ${data.copied_count} 件の連番WAVと台本リストを保存しました！\n保存先: ${destDir}`
+          `全 ${data.copied_count} 件の連番WAVと台本リストを保存しました！\n保存先: ${destDir}` +
+            (missing > 0 ? `\n※ 元の音声ファイルが見つからなかった ${missing} 件は書き出せませんでした。` : '')
         );
       } else {
         alert('書き出しエラー: ' + (data.error || '不明なエラー'));

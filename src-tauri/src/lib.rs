@@ -75,6 +75,7 @@ pub fn run() {
             commands::fetch_system_stats,
             commands::fetch_devices,
             commands::copy_audio_file,
+            commands::write_data_url_audio,
             commands::pick_file_dialog,
             commands::save_file_dialog,
             commands::get_irodori_root,

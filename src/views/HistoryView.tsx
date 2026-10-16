@@ -177,7 +177,11 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
         destination_dir: destinationDir,
       });
 
-      alert(`選択した ${copiedCount} 件の音声をフォルダに書き出しました！\n保存先: ${destinationDir}`);
+      const missing = selectedRecords.length - copiedCount;
+      alert(
+        `選択した ${copiedCount} 件の音声をフォルダに書き出しました！\n保存先: ${destinationDir}` +
+          (missing > 0 ? `\n※ 元の音声ファイルが見つからなかった ${missing} 件は書き出せませんでした。` : '')
+      );
       deselectAll();
     } catch (err) {
       alert('一括エクスポートエラー: ' + err);

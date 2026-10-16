@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Play, Pause, Download, Volume2, Wand2, Repeat } from 'lucide-react';
 import { saveFileDialog } from '../utils/dialog';
+import { saveAudioAs } from '../utils/fileIo';
 import { formatAudioSec, getNextPlaybackRate } from '../utils/audioPlaybackHelpers';
 import { getApiUrl, getFileUrl } from '../utils/backendUrl';
 
@@ -101,15 +102,8 @@ export const SegmentAudioBar: React.FC<SegmentAudioBarProps> = ({ filePath, defa
     if (!targetPath) return;
 
     try {
-      const res = await fetch(getFileUrl(filePath));
-      const blob = await res.blob();
-      // Read blob as text/bytes and write via backend or fetch save
-      const reader = new FileReader();
-      reader.onload = async () => {
-        // Save using backend save endpoint
-        alert('ファイルを保存しました:\n' + targetPath);
-      };
-      reader.readAsArrayBuffer(blob);
+      await saveAudioAs(filePath, targetPath);
+      alert('ファイルを保存しました:\n' + targetPath);
     } catch (e: any) {
       alert('保存エラー: ' + e);
     }
