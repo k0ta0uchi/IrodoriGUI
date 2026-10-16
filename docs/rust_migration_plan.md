@@ -197,7 +197,7 @@ UI (React) ──invoke()/convertFileSrc──> Tauri/Rust
 ### ステップ4: speech.cpp 合成を Rust 実装（Python 非経由化）
 - **目的**: speech.cpp 選択時の `/synthesis` と `/api/generate` を Rust だけで完結。
 - **移植対象**（`speech_cpp_engine.py` から）:
-  - `SpeechCppSupervisor`: serve の起動 / 停止 / ヘルスチェック（`/health`, `/v1/models`）/ 空きポート選択 / stdout・stderr の drain（パイプ詰まり防止）/ キャッシュ先ドライブ解決（`resolve_speech_cpp_env`）。
+  - `SpeechCppSupervisor`: serve の起動 / 停止 / ヘルスチェック（`/health`, `/v1/models`）/ 空きポート選択 / stdout・stderr の drain（パイプ詰まり防止）/ モデル保存先の指定（`SPEECH_MODEL_DIR` = `models/speech_cpp`）。
   - **既存挙動の移植（出力を変えない）**:
     - ボイス登録と再起動（ステップ1-a のロジック）、voice gguf のハッシュキャッシュ、参照 WAV の 60 秒スライス（`prepare_reference_audio`）。
     - 出力 WAV の保存（UI 生成: `OUTPUT_DIR/irodori_<ts>_speechcpp_cand1.wav`、VOICEVOX: `OUTPUT_DIR/voicevox_synth_speechcpp_<ts>.wav` + `LAST_API_WAV_PATH` へのコピー）、`/api/generate` の応答 JSON 形式。
