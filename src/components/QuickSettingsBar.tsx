@@ -95,20 +95,14 @@ export const QuickSettingsBar: React.FC<QuickSettingsBarProps> = ({
                 fontSize: '11px',
                 padding: '2px 8px',
                 borderRadius: '12px',
-                background: (params.inference_backend || 'pytorch') === 'speech_cpp'
-                  ? 'rgba(0, 245, 212, 0.15)'
-                  : 'rgba(228, 242, 34, 0.15)',
-                color: (params.inference_backend || 'pytorch') === 'speech_cpp'
-                  ? 'var(--color-signal-teal)'
-                  : 'var(--color-acid-lime)',
+                background: 'rgba(0, 245, 212, 0.15)',
+                color: 'var(--color-signal-teal)',
                 fontWeight: 600,
-                border: (params.inference_backend || 'pytorch') === 'speech_cpp'
-                  ? '1px solid rgba(0, 245, 212, 0.3)'
-                  : '1px solid rgba(228, 242, 34, 0.3)',
+                border: '1px solid rgba(0, 245, 212, 0.3)',
               }}
-              title={(params.inference_backend || 'pytorch') === 'speech_cpp' ? 'speech.cpp C++ 超高速推論' : 'PyTorch 標準推論'}
+              title="speech.cpp C++ 超高速推論"
             >
-              {(params.inference_backend || 'pytorch') === 'speech_cpp' ? '⚡ speech.cpp' : '🔥 PyTorch'}
+              ⚡ speech.cpp
             </span>
             <span
               style={{

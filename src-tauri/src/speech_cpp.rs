@@ -21,8 +21,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
+use crate::backend_log::{add_backend_log, detect_app_root, PUBLIC_PORT};
 use crate::process_guard::tie_to_app_lifetime;
-use crate::python_manager::{add_backend_log, PythonServerState, PUBLIC_PORT, PYTHON_PORT};
 use crate::state_store::Character;
 
 /// How long a request waits for an in-progress (re)start before answering 503.
@@ -102,28 +102,43 @@ impl SpeechCppConfig {
     }
 }
 
-pub fn is_speech_cpp_backend(settings: &Value) -> bool {
-    settings.get("inference_backend").and_then(|v| v.as_str()) == Some("speech_cpp")
-}
-
 /// Per-request synthesis options. Keys follow the snake_case names `speech serve` accepts.
 #[derive(Debug, Clone, Default)]
 pub struct SynthOptions {
     pub instructions: Option<String>,
+    pub voice_caption: Option<String>,
+    pub original_audio: Option<String>,
+    pub original_text: Option<String>,
     pub seed: Option<i64>,
     pub speed: Option<f64>,
     pub duration_scale: Option<f64>,
-    /// Sampling steps and guidance: only the full Irodori-TTS takes the CFG scales; MF refuses
+    pub seconds: Option<f64>,
+    /// Sampling steps and guidance: only the full/v5 Irodori-TTS takes the CFG scales; MF refuses
     /// them with 400. Normally filled from the model profile (`with_model_defaults`).
     pub steps: Option<i64>,
     pub cfg_scale_text: Option<f64>,
     pub cfg_scale_speaker: Option<f64>,
     pub cfg_scale_instructions: Option<f64>,
+    pub cfg_scale_voice_caption: Option<f64>,
+    pub cfg_scale_tag: Option<f64>,
+    pub cfg_guidance_mode: Option<String>,
+    pub cfg_min_t_voice_caption: Option<f64>,
+    pub cfg_min_t_instructions: Option<f64>,
+    pub cfg_min_t_tag: Option<f64>,
 }
 
 impl SynthOptions {
     fn instructions(&self) -> Option<&str> {
         self.instructions.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    }
+    fn voice_caption(&self) -> Option<&str> {
+        self.voice_caption.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    }
+    fn original_audio(&self) -> Option<&str> {
+        self.original_audio.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    }
+    fn original_text(&self) -> Option<&str> {
+        self.original_text.as_deref().map(str::trim).filter(|s| !s.is_empty())
     }
     fn seed(&self) -> Option<i64> {
         self.seed.filter(|s| *s >= 0)
@@ -131,22 +146,56 @@ impl SynthOptions {
     fn speed(&self) -> Option<f64> {
         self.speed.filter(|s| *s > 0.0)
     }
+    fn seconds(&self) -> Option<f64> {
+        self.seconds.filter(|s| *s >= 0.5 && s.is_finite())
+    }
     fn duration_scale(&self) -> Option<f64> {
+        // speech.cpp refuses `seconds` and `duration_scale` together; explicit `seconds` wins.
+        if self.seconds().is_some() {
+            return None;
+        }
         self.duration_scale.filter(|s| *s > 0.0)
     }
     fn steps(&self) -> Option<i64> {
         self.steps.filter(|s| *s > 0)
     }
-    /// The CFG scales that are set, as (snake_case option name, value).
+    fn cfg_guidance_mode(&self) -> Option<&str> {
+        self.cfg_guidance_mode
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| matches!(*m, "independent" | "joint" | "alternating"))
+    }
+    /// The CFG scales and v5 timing options that are set, as (snake_case option name, value).
     fn cfg(&self) -> Vec<(&'static str, f64)> {
         [
             ("cfg_scale_text", self.cfg_scale_text),
             ("cfg_scale_speaker", self.cfg_scale_speaker),
             ("cfg_scale_instructions", self.cfg_scale_instructions),
+            ("cfg_scale_voice_caption", self.cfg_scale_voice_caption),
+            ("cfg_scale_tag", self.cfg_scale_tag),
+            ("cfg_min_t_voice_caption", self.cfg_min_t_voice_caption),
+            ("cfg_min_t_instructions", self.cfg_min_t_instructions),
+            ("cfg_min_t_tag", self.cfg_min_t_tag),
         ]
         .into_iter()
         .filter_map(|(k, v)| v.filter(|v| *v >= 0.0 && v.is_finite()).map(|v| (k, v)))
         .collect()
+    }
+
+    /// Validates cross-option and v5 rules before sending a request.
+    pub fn validate(&self, model: &str, has_reference_voice: bool) -> Result<(), String> {
+        if has_reference_voice && self.voice_caption().is_some() {
+            return Err("参照音声を指定している場合、voice_caption（声質説明）は使用できません。".to_string());
+        }
+        let has_orig_audio = self.original_audio().is_some();
+        let has_orig_text = self.original_text().is_some();
+        if has_orig_audio != has_orig_text {
+            return Err("継続発話（original_audio / original_text）は音声とテキストの両方を指定してください。".to_string());
+        }
+        if has_orig_audio && ModelProfile::of(model) != ModelProfile::V5 {
+            return Err("継続発話（original_audio / original_text）は Irodori-TTS v5 でのみ利用できます。".to_string());
+        }
+        Ok(())
     }
 
     /// These options with the sampling settings that suit `model` (see `ModelProfile`).
@@ -159,11 +208,39 @@ impl SynthOptions {
                 o.cfg_scale_text = o.cfg_scale_text.or(Some(FULL_MODEL_CFG_TEXT));
                 o.cfg_scale_speaker = o.cfg_scale_speaker.or(Some(FULL_MODEL_CFG_SPEAKER));
                 o.cfg_scale_instructions = o.cfg_scale_instructions.or(Some(FULL_MODEL_CFG_INSTRUCTIONS));
+                o.voice_caption = None;
+                o.original_audio = None;
+                o.original_text = None;
+                o.cfg_scale_voice_caption = None;
+                o.cfg_scale_tag = None;
+                o.cfg_min_t_voice_caption = None;
+                o.cfg_min_t_instructions = None;
+                o.cfg_min_t_tag = None;
+                o.seconds = o.seconds.map(|s| s.min(30.0));
+            }
+            ModelProfile::V5 => {
+                o.steps = o.steps().or(Some(V5_MODEL_STEPS));
+                o.cfg_scale_text = o.cfg_scale_text.or(Some(V5_MODEL_CFG_TEXT));
+                o.cfg_scale_speaker = o.cfg_scale_speaker.or(Some(V5_MODEL_CFG_SPEAKER));
+                o.cfg_scale_instructions = o.cfg_scale_instructions.or(Some(V5_MODEL_CFG_INSTRUCTIONS));
+                if o.cfg_guidance_mode.as_deref() == Some("joint") {
+                    o.cfg_guidance_mode = Some("independent".to_string());
+                }
+                o.seconds = o.seconds.map(|s| s.min(60.0));
             }
             ModelProfile::MeanFlow | ModelProfile::Unknown => {
                 o.cfg_scale_text = None;
                 o.cfg_scale_speaker = None;
                 o.cfg_scale_instructions = None;
+                o.cfg_scale_voice_caption = None;
+                o.cfg_scale_tag = None;
+                o.cfg_guidance_mode = None;
+                o.cfg_min_t_voice_caption = None;
+                o.cfg_min_t_instructions = None;
+                o.cfg_min_t_tag = None;
+                o.voice_caption = None;
+                o.original_audio = None;
+                o.original_text = None;
             }
         }
         o
@@ -178,6 +255,12 @@ pub const FULL_MODEL_CFG_TEXT: f64 = 3.0;
 pub const FULL_MODEL_CFG_SPEAKER: f64 = 5.0;
 pub const FULL_MODEL_CFG_INSTRUCTIONS: f64 = 3.0;
 
+/// Steps and CFG defaults for Irodori-TTS v5 (upstream `nyosegawa/speech.cpp: docs/models/irodori-tts.md`).
+pub const V5_MODEL_STEPS: i64 = 40;
+pub const V5_MODEL_CFG_TEXT: f64 = 3.0;
+pub const V5_MODEL_CFG_SPEAKER: f64 = 5.0;
+pub const V5_MODEL_CFG_INSTRUCTIONS: f64 = 5.0;
+
 /// Which sampling settings a speech.cpp model takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModelProfile {
@@ -185,12 +268,14 @@ pub enum ModelProfile {
     MeanFlow,
     /// Irodori-TTS v4.1-Small / v4-Large: Euler steps with CFG.
     Full,
+    /// Irodori-TTS v5: 40 steps with CFG, paragraph-level continuing speech, tags, and voice_caption.
+    V5,
     /// Anything else: send no sampling settings, so a wrong guess never fails every request.
     Unknown,
 }
 
 impl ModelProfile {
-    /// From a catalog name (`irodori-tts-mf`, `irodori-tts`, `irodori-tts-large[:type]`) or a GGUF path.
+    /// From a catalog name (`irodori-tts-mf`, `irodori-tts`, `irodori-tts-large[:type]`, `irodori-tts-v5[:type]`) or a GGUF path.
     pub fn of(model: &str) -> Self {
         let name = Path::new(model.trim())
             .file_name()
@@ -200,27 +285,51 @@ impl ModelProfile {
         if !name.contains("irodori") {
             return Self::Unknown;
         }
-        let is_mf = name
-            .split(|c: char| !c.is_ascii_alphanumeric())
-            .any(|token| token == "mf");
-        if is_mf {
+        let mut tokens = name.split(|c: char| !c.is_ascii_alphanumeric());
+        if tokens.clone().any(|token| token == "mf") {
             Self::MeanFlow
+        } else if tokens.any(|token| token == "v5") {
+            Self::V5
         } else {
             Self::Full
         }
     }
 }
 
+fn encode_original_audio_base64(source: &str) -> String {
+    use base64::Engine;
+    if let Some((_, b64)) = source.split_once(";base64,") {
+        return b64.trim().to_string();
+    }
+    let path = Path::new(source);
+    if path.is_file() {
+        if let Ok(bytes) = fs::read(path) {
+            return base64::engine::general_purpose::STANDARD.encode(bytes);
+        }
+    }
+    source.to_string()
+}
+
 /// JSON body for `POST /v1/audio/speech`. Only options the Irodori model takes are sent:
 /// an unknown option (e.g. `temperature`) makes the server answer 400.
 pub fn build_speech_payload(text: &str, voice: Option<&str>, opts: &SynthOptions) -> Value {
+    let resolved_voice = voice.unwrap_or("none");
     let mut body = json!({
         "input": text,
         "response_format": "wav",
-        "voice": voice.unwrap_or("none"),
+        "voice": resolved_voice,
     });
     if let Some(v) = opts.instructions() {
         body["instructions"] = json!(v);
+    }
+    if resolved_voice == "none" {
+        if let Some(v) = opts.voice_caption() {
+            body["voice_caption"] = json!(v);
+        }
+    }
+    if let (Some(audio), Some(orig_text)) = (opts.original_audio(), opts.original_text()) {
+        body["original_audio"] = json!(encode_original_audio_base64(audio));
+        body["original_text"] = json!(orig_text);
     }
     if let Some(v) = opts.seed() {
         body["seed"] = json!(v);
@@ -228,11 +337,17 @@ pub fn build_speech_payload(text: &str, voice: Option<&str>, opts: &SynthOptions
     if let Some(v) = opts.speed() {
         body["speed"] = json!(v);
     }
+    if let Some(v) = opts.seconds() {
+        body["seconds"] = json!(v);
+    }
     if let Some(v) = opts.duration_scale() {
         body["duration_scale"] = json!(v);
     }
     if let Some(v) = opts.steps() {
         body["steps"] = json!(v);
+    }
+    if let Some(v) = opts.cfg_guidance_mode() {
+        body["cfg_guidance_mode"] = json!(v);
     }
     for (k, v) in opts.cfg() {
         body[k] = json!(v);
@@ -352,6 +467,22 @@ fn hide_sentence_end(sentence: &str) -> String {
     out
 }
 
+/// Rewrites `text` for v4 models so speech.cpp speaks it in as few requests as fit.
+/// Irodori-TTS v5 speaks an entire paragraph in one request with continuing speech and preserves
+/// scoped tags, so it is passed through unchanged.
+pub fn prepare_text_for_model<'a>(
+    model: &str,
+    text: &'a str,
+    speed: Option<f64>,
+    duration_scale: Option<f64>,
+) -> std::borrow::Cow<'a, str> {
+    if ModelProfile::of(model) == ModelProfile::V5 {
+        std::borrow::Cow::Borrowed(text)
+    } else {
+        std::borrow::Cow::Owned(prepare_text(text, speed, duration_scale))
+    }
+}
+
 /// Rewrites `text` so that speech.cpp speaks it in as few requests as fit its length limit,
 /// instead of one request per sentence. A text of one sentence is returned unchanged.
 pub fn prepare_text(text: &str, speed: Option<f64>, duration_scale: Option<f64>) -> String {
@@ -452,6 +583,13 @@ pub fn build_tts_args(
     if let Some(v) = opts.instructions() {
         args.extend(["--instructions".to_string(), v.to_string()]);
     }
+    if let (Some(audio), Some(orig_text)) = (opts.original_audio(), opts.original_text()) {
+        args.extend(["--original-audio".to_string(), audio.to_string()]);
+        args.extend(["--original-text".to_string(), orig_text.to_string()]);
+    }
+    if let Some(v) = opts.seconds() {
+        args.extend(["--seconds".to_string(), v.to_string()]);
+    }
     if let Some(v) = opts.duration_scale() {
         args.extend(["--duration-scale".to_string(), v.to_string()]);
     }
@@ -463,6 +601,9 @@ pub fn build_tts_args(
     }
     if let Some(v) = opts.steps() {
         args.extend(["--steps".to_string(), v.to_string()]);
+    }
+    if let Some(v) = opts.cfg_guidance_mode() {
+        args.extend(["--cfg-guidance-mode".to_string(), v.to_string()]);
     }
     for (k, v) in opts.cfg() {
         args.extend([format!("--{}", k.replace('_', "-")), v.to_string()]);
@@ -721,7 +862,7 @@ pub fn postprocess_wav(wav: &[u8], pp: &PostProcess) -> Result<Vec<u8>, String> 
 /// Where speech.exe keeps its models: `models/speech_cpp` of the app, next to the PyTorch models
 /// (passed as `SPEECH_MODEL_DIR`, which replaces speech.cpp's `%LOCALAPPDATA%\speech.cpp\models`).
 pub fn speech_model_dir() -> PathBuf {
-    let root = PythonServerState::detect_app_root();
+    let root = detect_app_root();
     let root = std::path::absolute(&root).unwrap_or(root);
     root.join("models").join("speech_cpp")
 }
@@ -765,7 +906,7 @@ pub fn resolve_binary(configured: &str) -> Result<PathBuf, String> {
         }
     }
     if matches!(name, "speech" | "speech.exe") {
-        let root = PythonServerState::detect_app_root();
+        let root = detect_app_root();
         for cand in [
             root.join("bin").join("speech_cpp").join("speech.exe"),
             root.join("bin").join("speech_cpp").join("speech"),
@@ -784,7 +925,7 @@ pub fn output_dir() -> PathBuf {
     let dir = if let Ok(env_dir) = std::env::var("IRODORI_OUTPUT_DIR") {
         PathBuf::from(env_dir)
     } else {
-        let root = PythonServerState::detect_app_root();
+        let root = detect_app_root();
         let generated = root.join("generated_outputs");
         if generated.exists() {
             generated
@@ -813,7 +954,7 @@ fn is_port_free(port: u16) -> bool {
 fn pick_port(preferred: u16) -> u16 {
     (0..20u16)
         .filter_map(|i| preferred.checked_add(i))
-        .filter(|p| *p != PUBLIC_PORT && *p != PYTHON_PORT)
+        .filter(|p| *p != PUBLIC_PORT)
         .find(|p| is_port_free(*p))
         .unwrap_or(preferred)
 }
@@ -1087,9 +1228,6 @@ impl SpeechCppSupervisor {
     }
 
     async fn sync_voices_as(self: &Arc<Self>, generation: u64, characters: Vec<Character>, settings: Value) {
-        if !is_speech_cpp_backend(&settings) {
-            return;
-        }
         let cfg = SpeechCppConfig::from_settings(&settings);
 
         let this = self.clone();
@@ -1155,8 +1293,9 @@ impl SpeechCppSupervisor {
         text: &str,
         opts: &SynthOptions,
     ) -> Result<SynthResult, SpeechError> {
-        let prepared = prepare_text(text, opts.speed(), opts.duration_scale());
-        let text = prepared.as_str();
+        opts.validate(&cfg.model, !refs.is_empty()).map_err(SpeechError::BadRequest)?;
+        let prepared = prepare_text_for_model(&cfg.model, text, opts.speed(), opts.duration_scale());
+        let text = prepared.as_ref();
         let opts = &opts.with_model_defaults(&cfg.model);
         let voice_path = resolve_requested_voice(&cfg.model, &refs).map_err(SpeechError::BadRequest)?;
         let desired_has_voice = match &voice_path {
@@ -1292,7 +1431,78 @@ mod tests {
         for m in ["irodori-tts", "irodori-tts-large", r"C:\models\Irodori-TTS-859M-v4.1-F16.gguf"] {
             assert_eq!(ModelProfile::of(m), ModelProfile::Full, "{}", m);
         }
+        for m in [
+            "irodori-tts-v5",
+            "irodori-tts-v5:q8_0",
+            r"C:\models\Irodori-TTS-1.3B-v5-Q8_0.gguf",
+            "Aratako/Irodori-TTS-v5-Small",
+        ] {
+            assert_eq!(ModelProfile::of(m), ModelProfile::V5, "{}", m);
+        }
         assert_eq!(ModelProfile::of("qwen3-tts-0.6b"), ModelProfile::Unknown);
+    }
+
+    #[test]
+    fn v5_model_gets_v5_defaults_and_voice_caption_only_when_unconditioned() {
+        let opts = SynthOptions {
+            voice_caption: Some("落ち着いた低い声の中年男性".to_string()),
+            ..Default::default()
+        }
+        .with_model_defaults("irodori-tts-v5");
+
+        let unconditioned = build_speech_payload("t", None, &opts);
+        assert_eq!(unconditioned["steps"], V5_MODEL_STEPS);
+        assert_eq!(unconditioned["cfg_scale_text"], 3.0);
+        assert_eq!(unconditioned["cfg_scale_speaker"], 5.0);
+        assert_eq!(unconditioned["cfg_scale_instructions"], 5.0);
+        assert_eq!(unconditioned["voice_caption"], "落ち着いた低い声の中年男性");
+
+        let conditioned = build_speech_payload("t", Some("spk_1"), &opts);
+        assert!(conditioned.get("voice_caption").is_none());
+
+        // `Some("none")` behaves identically to `None` for voice_caption
+        let explicit_none = build_speech_payload("t", Some("none"), &opts);
+        assert_eq!(explicit_none["voice_caption"], "落ち着いた低い声の中年男性");
+
+        // Refuses voice_caption when a reference voice is supplied
+        assert!(opts.validate("irodori-tts-v5", true).is_err());
+        assert!(opts.validate("irodori-tts-v5", false).is_ok());
+
+        // Refuses partial continuing-speech arguments
+        let partial_cont = SynthOptions {
+            original_text: Some("前の発話".to_string()),
+            ..Default::default()
+        };
+        assert!(partial_cont.validate("irodori-tts-v5", false).is_err());
+
+        let full_cont = SynthOptions {
+            original_audio: Some("AQID".to_string()),
+            original_text: Some("前の発話".to_string()),
+            seconds: Some(45.0),
+            duration_scale: Some(1.2),
+            cfg_scale_tag: Some(8.0),
+            ..Default::default()
+        }
+        .with_model_defaults("irodori-tts-v5");
+        assert!(full_cont.validate("irodori-tts-v5", false).is_ok());
+        let cont_payload = build_speech_payload("t", None, &full_cont);
+        assert_eq!(cont_payload["original_audio"], "AQID");
+        assert_eq!(cont_payload["original_text"], "前の発話");
+        assert_eq!(cont_payload["seconds"], 45.0);
+        assert!(cont_payload.get("duration_scale").is_none());
+        assert_eq!(cont_payload["cfg_scale_tag"], 8.0);
+
+        // v4 full model drops voice_caption even when voice is none
+        let v4_unconditioned = build_speech_payload(
+            "t",
+            None,
+            &SynthOptions {
+                voice_caption: Some("落ち着いた声".to_string()),
+                ..Default::default()
+            }
+            .with_model_defaults("irodori-tts"),
+        );
+        assert!(v4_unconditioned.get("voice_caption").is_none());
     }
 
     #[test]
@@ -1545,5 +1755,12 @@ mod tests {
         let long = "あ".repeat(150) + "。";
         let out = prepare_text(&format!("短い。{}短い。", long), None, None);
         assert_eq!(split_sentences(&out), ["短い。", long.as_str(), "短い。"]);
+    }
+
+    #[test]
+    fn prepare_text_for_model_passes_v5_through_unchanged() {
+        let text = "<whisper>こんにちは。今日はいい天気ですね。</whisper>\n[pause]次の段落です。";
+        assert_eq!(prepare_text_for_model("irodori-tts-v5", text, None, None).as_ref(), text);
+        assert_ne!(prepare_text_for_model("irodori-tts", text, None, None).as_ref(), text);
     }
 }

@@ -42,6 +42,7 @@ import {
   SPEECH_CPP_MODEL_CHOICES,
   SpeechCppModelChoice,
   speechCppModelChoice,
+  speechCppModelProfile,
   speechCppSamplingSummary,
 } from '../utils/speechCppModels';
 import {
@@ -51,11 +52,6 @@ import {
   resetSingleParam,
   formatDefaultValue,
 } from '../utils/paramsDiff';
-import {
-  BackendFeature,
-  isFeatureSupported,
-  getFeatureDisabledReason,
-} from '../utils/backendCapabilities';
 
 interface SettingsViewProps {
   params: GenerationParams;
@@ -70,12 +66,9 @@ const DEFAULT_SETTINGS_PARAMS = DEFAULT_GENERATION_PARAMS;
 export const SettingsView: React.FC<SettingsViewProps> = ({
   params,
   setParams,
-  status,
   onOpenTutorial,
   onOpenIntegrationGuide,
 }) => {
-  const [irodoriRoot, setIrodoriRoot] = useState<string>('');
-  const [isSavingRoot, setIsSavingRoot] = useState<boolean>(false);
   const [showAdvanced, setShowAdvanced] = useState<boolean>(false);
   const [outputDir, setOutputDir] = useState<string>(() => {
     return localStorage.getItem('irodori_gui_output_dir') || '';
@@ -115,35 +108,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     );
   };
 
-  const renderDisabledFeatureBadge = (feature: BackendFeature) => {
-    const currentBackend: BackendType = params.inference_backend || 'pytorch';
-    if (isFeatureSupported(currentBackend, feature)) return null;
-    const reason = getFeatureDisabledReason(currentBackend, feature);
-    return (
-      <span
-        style={{
-          display: 'inline-flex',
-          alignItems: 'center',
-          gap: '4px',
-          fontSize: '10px',
-          padding: '2px 6px',
-          borderRadius: '4px',
-          background: 'rgba(255, 180, 0, 0.12)',
-          color: '#ffb400',
-          border: '1px solid rgba(255, 180, 0, 0.3)',
-          marginLeft: '6px',
-        }}
-        title={reason || 'speech.cpp バックエンドでは未対応です（設定値は保持されます）'}
-      >
-        <AlertCircle size={10} />
-        <span>speech.cpp 未対応 (値保持)</span>
-      </span>
-    );
-  };
-
-  const handleCopyMcpConfig = (clientType: 'claude' | 'cursor' | 'antigravity') => {
-    // Determine path to mcp_server.py
-    const serverPath = 'C:\\\\Workspace\\\\IrodoriGUI\\\\python_backend\\\\mcp_server.py';
+  const handleCopyMcpConfig = async (clientType: 'claude' | 'cursor' | 'antigravity') => {
+    let mcpPath = 'C:\\Workspace\\IrodoriGUI\\dist_release\\irodori_mcp.exe';
+    try {
+      mcpPath = await invoke<string>('get_mcp_binary_path');
+    } catch {
+      // Fallback to default path
+    }
     let configStr = '';
 
     if (clientType === 'claude') {
@@ -151,11 +122,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         {
           mcpServers: {
             'irodori-tts': {
-              command: 'python',
-              args: [serverPath],
-              env: {
-                PYTHONIOENCODING: 'utf-8',
-              },
+              command: mcpPath,
+              args: [],
             },
           },
         },
@@ -167,8 +135,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         {
           name: 'irodori-tts',
           type: 'stdio',
-          command: 'python',
-          args: [serverPath],
+          command: mcpPath,
+          args: [],
         },
         null,
         2
@@ -178,11 +146,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       configStr = JSON.stringify(
         {
           'irodori-tts': {
-            command: 'python',
-            args: [serverPath],
-            env: {
-              PYTHONIOENCODING: 'utf-8',
-            },
+            command: mcpPath,
+            args: [],
           },
         },
         null,
@@ -196,37 +161,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     });
   };
 
-  useEffect(() => {
-    invoke<string>('get_irodori_root')
-      .then((path) => setIrodoriRoot(path || ''))
-      .catch((e) => console.error('Failed to get irodori_root:', e));
-  }, []);
-
-  const handleSelectRootFolder = async () => {
-    const paths = await openFileDialog({
-      title: 'Irodori-TTS 保存フォルダを選択',
-      directory: true,
-      multiple: false,
-    });
-    if (paths.length > 0) {
-      setIrodoriRoot(paths[0]);
-    }
-  };
-
-  const handleSaveRootFolder = async (pathToSave: string) => {
-    if (!pathToSave.trim()) return;
-    setIsSavingRoot(true);
-    try {
-      await invoke('set_irodori_root', { path: pathToSave.trim() });
-      localStorage.setItem('irodori_gui_root_configured', 'true');
-      alert('Irodori-TTS ディレクトリを更新し、Python エンジンを再起動しました！');
-    } catch (e: any) {
-      alert('設定保存エラー: ' + e);
-    } finally {
-      setIsSavingRoot(false);
-    }
-  };
-
   const handleSelectOutputDir = async () => {
     const paths = await openFileDialog({
       title: '音声ファイルの保存先フォルダを選択',
@@ -236,26 +170,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     if (paths.length > 0) {
       setOutputDir(paths[0]);
       localStorage.setItem('irodori_gui_output_dir', paths[0]);
-    }
-  };
-
-  const [isPurgingVram, setIsPurgingVram] = useState<boolean>(false);
-
-  const handlePurgeVram = async () => {
-    if (isPurgingVram) return;
-    setIsPurgingVram(true);
-    try {
-      const res = await fetch(getApiUrl('/api/purge_vram'), { method: 'POST' });
-      const data = await res.json();
-      if (!res.ok) {
-        alert('メモリ解放エラー: ' + (data.error || `HTTP ${res.status}`));
-        return;
-      }
-      alert('GPUメモリとシステムキャッシュを解放しました。\n' + (data.message || ''));
-    } catch (e: any) {
-      alert('メモリ解放エラー: ' + e);
-    } finally {
-      setIsPurgingVram(false);
     }
   };
 
@@ -315,37 +229,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
-  const devices = status.server_info?.devices || ['cuda', 'cpu'];
-  const serverPrecisions = status.server_info?.default_precisions || [];
-  const availablePrecisions = Array.from(
-    new Set(['int8-convrot', 'bf16', 'fp32', 'int8', ...serverPrecisions])
-  );
-
   const handleChange = (key: keyof GenerationParams, value: any) => {
     setParams((prev) => ({ ...prev, [key]: value }));
-  };
-
-  const handleBrowseCheckpoint = async () => {
-    const paths = await openFileDialog({
-      title: 'Model Checkpoint を選択',
-      filterName: 'Model Checkpoint',
-      extensions: ['safetensors', 'pt'],
-      multiple: false,
-    });
-    if (paths.length > 0) {
-      handleChange('checkpoint', paths[0]);
-    }
-  };
-
-  const handleBrowseLora = async () => {
-    const paths = await openFileDialog({
-      title: 'LoRA ディレクトリを選択',
-      directory: true,
-      multiple: false,
-    });
-    if (paths.length > 0) {
-      handleChange('lora_adapter', paths[0]);
-    }
   };
 
   const handleBrowseSpeechCppBinary = async () => {
@@ -525,8 +410,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     return () => clearTimeout(timer);
   }, []);
 
-  const hasValidRoot = irodoriRoot.trim().length > 0;
-
   return (
     <div className="glass-panel" style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
       {/* 画面ヘッダー & アクションエリア */}
@@ -541,18 +424,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
 
         <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-          <button
-            type="button"
-            className="btn-secondary"
-            style={{ fontSize: '12px', padding: '6px 12px', borderColor: 'rgba(228, 242, 34, 0.3)', color: 'var(--color-acid-lime)' }}
-            onClick={handlePurgeVram}
-            disabled={isPurgingVram}
-            title="PyTorch GPUキャッシュとメモリを即座に全解放します"
-          >
-            <Zap size={13} className={isPurgingVram ? 'animate-spin' : ''} />
-            <span>{isPurgingVram ? '解放中...' : 'GPUメモリ解放'}</span>
-          </button>
-
           <button
             type="button"
             className="btn-secondary"
@@ -658,7 +529,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       {/* 1. 基本設定エリア (Basic Settings — 常に表示) */}
       {/* ========================================================= */}
 
-      {/* 推論バックエンド切替 (PyTorch vs speech.cpp) */}
+      {/* 推論エンジン (speech.cpp 専業) */}
       <div
         style={{
           background: 'var(--color-obsidian)',
@@ -668,120 +539,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           boxShadow: '0 2px 8px rgba(0, 0, 0, 0.2)',
         }}
       >
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <Cpu size={16} style={{ color: 'var(--color-acid-lime)' }} />
+            <Cpu size={16} style={{ color: 'var(--color-signal-teal)' }} />
             <span style={{ color: 'var(--color-paper)', fontSize: '13px', fontWeight: 600 }}>
-              推論バックエンド (Inference Engine)
+              推論エンジン (speech.cpp / C++ ネイティブ)
             </span>
           </div>
-          <span className="badge badge-teal">
-            現在: {(params.inference_backend || 'pytorch') === 'pytorch' ? 'PyTorch (Python)' : 'speech.cpp (C++)'}
-          </span>
+          <span className="badge badge-teal">speech.cpp (Vulkan / CPU)</span>
         </div>
 
-        <div style={{ fontSize: '11.5px', color: 'var(--color-fog)', marginBottom: '12px' }}>
-          音声合成を実行するバックエンドエンジンを選択します。設定は自動保存され、アプリ再起動後も維持されます。
-        </div>
-
-        {/* バックエンド選択ボタンタブ */}
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginBottom: (params.inference_backend || 'pytorch') === 'speech_cpp' ? '14px' : '0' }}>
-          <button
-            type="button"
-            onClick={() => handleChange('inference_backend', 'pytorch')}
-            style={{
-              padding: '12px 14px',
-              borderRadius: 'var(--radius-inputs)',
-              border: (params.inference_backend || 'pytorch') === 'pytorch'
-                ? '1px solid var(--color-acid-lime)'
-                : '1px solid var(--color-graphite)',
-              background: (params.inference_backend || 'pytorch') === 'pytorch'
-                ? 'rgba(228, 242, 34, 0.08)'
-                : 'rgba(255, 255, 255, 0.02)',
-              cursor: 'pointer',
-              textAlign: 'left',
-              transition: 'all 0.2s ease',
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '4px' }}>
-              <span style={{ fontSize: '13px', fontWeight: 600, color: (params.inference_backend || 'pytorch') === 'pytorch' ? 'var(--color-acid-lime)' : 'var(--color-paper)' }}>
-                PyTorch (標準 / フル機能)
-              </span>
-              {(params.inference_backend || 'pytorch') === 'pytorch' && (
-                <CheckCircle2 size={14} style={{ color: 'var(--color-acid-lime)' }} />
-              )}
-            </div>
-            <div style={{ fontSize: '11px', color: 'var(--color-fog)', lineHeight: '1.4' }}>
-              既存の公式推奨構成。LoRA、ConvRot INT8、TeaCache、話者埋め込みなどの高度な全機能に対応。
-            </div>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => handleChange('inference_backend', 'speech_cpp')}
-            style={{
-              padding: '12px 14px',
-              borderRadius: 'var(--radius-inputs)',
-              border: params.inference_backend === 'speech_cpp'
-                ? '1px solid var(--color-signal-teal)'
-                : '1px solid var(--color-graphite)',
-              background: params.inference_backend === 'speech_cpp'
-                ? 'rgba(0, 245, 212, 0.08)'
-                : 'rgba(255, 255, 255, 0.02)',
-              cursor: 'pointer',
-              textAlign: 'left',
-              transition: 'all 0.2s ease',
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '4px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                <span style={{ fontSize: '13px', fontWeight: 600, color: params.inference_backend === 'speech_cpp' ? 'var(--color-signal-teal)' : 'var(--color-paper)' }}>
-                  speech.cpp (C++ / Vulkan)
-                </span>
-                {speechUpdate.has_update && (
-                  <span
-                    style={{
-                      fontSize: '9.5px',
-                      padding: '1px 6px',
-                      borderRadius: '8px',
-                      background: 'rgba(0, 245, 212, 0.2)',
-                      color: 'var(--color-signal-teal)',
-                      border: '1px solid rgba(0, 245, 212, 0.4)',
-                      fontWeight: 700,
-                      letterSpacing: '0.02em',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '3px',
-                    }}
-                    title={`最新版 (${speechUpdate.latest_version}) が利用可能です`}
-                  >
-                    <Bell size={10} />
-                    <span>アプデあり</span>
-                  </span>
-                )}
-              </div>
-              {params.inference_backend === 'speech_cpp' && (
-                <CheckCircle2 size={14} style={{ color: 'var(--color-signal-teal)' }} />
-              )}
-            </div>
-            <div style={{ fontSize: '11px', color: 'var(--color-fog)', lineHeight: '1.4' }}>
-              C++ ネイティブ推論による超高速動作。低遅延・省メモリ（Vulkan GPU / CPU 対応）。
-            </div>
-          </button>
-        </div>
-
-        {/* speech.cpp 固有設定パネル */}
-        {params.inference_backend === 'speech_cpp' && (
-          <div
-            style={{
-              background: 'rgba(0, 245, 212, 0.04)',
-              border: '1px solid rgba(0, 245, 212, 0.2)',
-              borderRadius: 'var(--radius-inputs)',
-              padding: '12px 14px',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '12px',
-            }}
+        <div
+          style={{
+            background: 'rgba(0, 245, 212, 0.04)',
+            border: '1px solid rgba(0, 245, 212, 0.2)',
+            borderRadius: 'var(--radius-inputs)',
+            padding: '12px 14px',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '12px',
+          }}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--color-signal-teal)', display: 'flex', alignItems: 'center', gap: '6px' }}>
@@ -1020,7 +797,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     className="styled-input"
                     value={params.speech_cpp_model || ''}
                     onChange={(e) => handleChange('speech_cpp_model', e.target.value)}
-                    placeholder="例: irodori-tts-large または GGUF ファイルのフルパス"
+                    placeholder="例: irodori-tts-v5:q8_0, irodori-tts-large または GGUF ファイルのフルパス"
                     style={{ width: '100%', fontSize: '11.5px', marginTop: '6px' }}
                   />
                 )}
@@ -1060,137 +837,124 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             </div>
 
-            <div style={{ fontSize: '10.5px', color: '#ffb400', display: 'flex', alignItems: 'center', gap: '5px' }}>
-              <AlertCircle size={12} />
-              <span>
-                speech.cpp 選択中は LoRA や ConvRot INT8、TeaCache 等の未対応機能の UI が無効化されますが、設定値はそのまま保持されます。
-              </span>
-            </div>
+            {speechCppModelProfile(params.speech_cpp_model) === 'v5' && (
+              <div style={{ background: 'rgba(0, 245, 212, 0.04)', border: '1px solid rgba(0, 245, 212, 0.25)', borderRadius: 'var(--radius-inputs)', padding: '12px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                <div style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--color-signal-teal)' }}>
+                  Irodori-TTS v5 詳細設定（タグ強度・継続時間・CFGタイミング）
+                </div>
+                <div className="grid-2">
+                  <div>
+                    <label className="input-label" style={{ fontSize: '11px', display: 'flex', justifyContent: 'space-between' }}>
+                      <span>タグ CFG (cfg_scale_tag)</span>
+                      <span style={{ color: 'var(--color-signal-teal)' }}>{params.cfg_scale_tag ?? 5.0}</span>
+                    </label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min="0"
+                      max="15"
+                      className="styled-input"
+                      value={params.cfg_scale_tag ?? 5.0}
+                      onChange={(e) => handleChange('cfg_scale_tag', parseFloat(e.target.value) || 0)}
+                      style={{ width: '100%', fontSize: '11.5px' }}
+                    />
+                  </div>
+                  <div>
+                    <label className="input-label" style={{ fontSize: '11px', display: 'flex', justifyContent: 'space-between' }}>
+                      <span>声質説明 CFG (cfg_scale_voice_caption)</span>
+                      <span style={{ color: 'var(--color-signal-teal)' }}>{params.cfg_scale_voice_caption ?? 3.0}</span>
+                    </label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min="0"
+                      max="15"
+                      className="styled-input"
+                      value={params.cfg_scale_voice_caption ?? 3.0}
+                      onChange={(e) => handleChange('cfg_scale_voice_caption', parseFloat(e.target.value) || 0)}
+                      style={{ width: '100%', fontSize: '11.5px' }}
+                    />
+                  </div>
+                </div>
+                <div className="grid-3">
+                  <div>
+                    <label className="input-label" style={{ fontSize: '10.5px' }}>cfg_min_t_tag</label>
+                    <input
+                      type="number"
+                      step="0.05"
+                      min="0"
+                      max="1"
+                      className="styled-input"
+                      value={params.cfg_min_t_tag ?? 0.7}
+                      onChange={(e) => handleChange('cfg_min_t_tag', parseFloat(e.target.value) || 0)}
+                      style={{ width: '100%', fontSize: '11.5px' }}
+                    />
+                  </div>
+                  <div>
+                    <label className="input-label" style={{ fontSize: '10.5px' }}>cfg_min_t_instructions</label>
+                    <input
+                      type="number"
+                      step="0.05"
+                      min="0"
+                      max="1"
+                      className="styled-input"
+                      value={params.cfg_min_t_instructions ?? 0.7}
+                      onChange={(e) => handleChange('cfg_min_t_instructions', parseFloat(e.target.value) || 0)}
+                      style={{ width: '100%', fontSize: '11.5px' }}
+                    />
+                  </div>
+                  <div>
+                    <label className="input-label" style={{ fontSize: '10.5px' }}>cfg_min_t_voice_caption</label>
+                    <input
+                      type="number"
+                      step="0.05"
+                      min="0"
+                      max="1"
+                      className="styled-input"
+                      value={params.cfg_min_t_voice_caption ?? 0.7}
+                      onChange={(e) => handleChange('cfg_min_t_voice_caption', parseFloat(e.target.value) || 0)}
+                      style={{ width: '100%', fontSize: '11.5px' }}
+                    />
+                  </div>
+                </div>
+                <div className="grid-2">
+                  <div>
+                    <label className="input-label" style={{ fontSize: '11px' }}>CFG モード (cfg_guidance_mode)</label>
+                    <select
+                      className="styled-input"
+                      value={params.cfg_guidance_mode === 'alternating' ? 'alternating' : 'independent'}
+                      onChange={(e) => handleChange('cfg_guidance_mode', e.target.value as 'independent' | 'alternating')}
+                      style={{ width: '100%', fontSize: '11.5px' }}
+                    >
+                      <option value="independent">independent (標準)</option>
+                      <option value="alternating">alternating (交互)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="input-label" style={{ fontSize: '11px' }}>固定秒数 (seconds: 0=自動, 最大60s)</label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min="0"
+                      max="60"
+                      className="styled-input"
+                      value={params.seconds ?? 0}
+                      onChange={(e) => {
+                        const v = parseFloat(e.target.value);
+                        handleChange('seconds', isNaN(v) || v <= 0 ? 0 : Math.min(v, 60));
+                      }}
+                      style={{ width: '100%', fontSize: '11.5px' }}
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+
           </div>
-        )}
       </div>
 
-      {/* Irodori-TTS 環境フォルダ設定 */}
-      <div style={{ background: 'var(--color-obsidian)', padding: '14px', borderRadius: 'var(--radius-inputs)', border: '1px solid var(--color-graphite)' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
-          <div className="input-label" style={{ color: 'var(--color-paper)', fontSize: '12px', margin: 0 }}>
-            Irodori-TTS 環境フォルダ
-          </div>
-          {hasValidRoot ? (
-            <span style={{ fontSize: '11px', color: 'var(--color-acid-lime)', display: 'flex', alignItems: 'center', gap: '4px' }}>
-              <CheckCircle2 size={12} />
-              <span>正常に検出済み</span>
-            </span>
-          ) : (
-            <span style={{ fontSize: '11px', color: 'var(--color-coral-red)', display: 'flex', alignItems: 'center', gap: '4px' }}>
-              <AlertCircle size={12} />
-              <span>フォルダを指定してください</span>
-            </span>
-          )}
-        </div>
-        <div style={{ fontSize: '11px', color: 'var(--color-fog)', marginBottom: '8px' }}>
-          Python 推論モデル・コードが保存されているフォルダです（自動検出または手動指定）。
-        </div>
-
-        <div style={{ display: 'flex', gap: '6px' }}>
-          <input
-            type="text"
-            className="styled-input"
-            value={irodoriRoot}
-            onChange={(e) => setIrodoriRoot(e.target.value)}
-            placeholder="例: C:\Tools\Irodori-TTS または空欄（自動検出）"
-            style={{ flex: 1 }}
-          />
-          <button type="button" className="btn-secondary" onClick={handleSelectRootFolder}>
-            <Folder size={14} />
-            <span>参照...</span>
-          </button>
-          <button
-            type="button"
-            className="btn-primary"
-            disabled={isSavingRoot || !irodoriRoot.trim()}
-            onClick={() => handleSaveRootFolder(irodoriRoot)}
-            style={{ minWidth: '130px' }}
-          >
-            <span>{isSavingRoot ? '適用中...' : '適用 & 再起動'}</span>
-          </button>
-        </div>
-      </div>
-
-      {/* モデル Checkpoint & クイック切替 */}
+      {/* 音声出力先フォルダ & キャラクター登録後の画面遷移 */}
       <div className="grid-2">
-        <div>
-          <div className="input-label" style={{ fontSize: '11px' }}>
-            <span>使用モデル (Model Checkpoint)</span>
-            <span style={{ fontSize: '10px', color: 'var(--color-ash)' }}>v4.1-Small / v4.1-Anime 最適化済み</span>
-          </div>
-          <div style={{ display: 'flex', gap: '6px', marginBottom: '8px' }}>
-            <input
-              type="text"
-              className="styled-input"
-              value={params.checkpoint}
-              onChange={(e) => handleChange('checkpoint', e.target.value)}
-              placeholder="ローカルファイル名 または HuggingFace リポジトリ名"
-            />
-            <button type="button" className="btn-secondary" onClick={handleBrowseCheckpoint}>
-              参照...
-            </button>
-          </div>
-          {/* Quick Model Selector Buttons */}
-          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-            <button
-              type="button"
-              className="btn-secondary"
-              style={{
-                fontSize: '11px',
-                padding: '3px 9px',
-                borderColor: params.checkpoint.includes('v4.1-Small') ? 'var(--color-acid-lime)' : 'var(--color-graphite)',
-                color: params.checkpoint.includes('v4.1-Small') ? 'var(--color-acid-lime)' : 'var(--color-mist)',
-              }}
-              onClick={() => {
-                handleChange('checkpoint', 'Irodori-TTS-v4.1-Small-int8-convrot.safetensors');
-                handleChange('model_precision', 'int8-convrot');
-              }}
-              title="公式最新モデル: Irodori-TTS-v4.1-Small (ConvRot W8A8 INT8 - 標準高品質)"
-            >
-              ⚡ v4.1-Small (標準高速)
-            </button>
-            <button
-              type="button"
-              className="btn-secondary"
-              style={{
-                fontSize: '11px',
-                padding: '3px 9px',
-                borderColor: params.checkpoint.includes('Anime') ? 'var(--color-signal-teal)' : 'var(--color-graphite)',
-                color: params.checkpoint.includes('Anime') ? 'var(--color-signal-teal)' : 'var(--color-mist)',
-              }}
-              onClick={() => {
-                handleChange('checkpoint', 'Irodori-TTS-v4.1-Anime-int8-convrot.safetensors');
-                handleChange('model_precision', 'int8-convrot');
-              }}
-              title="アニメ声特化モデル: Irodori-TTS-v4.1-Anime (ConvRot W8A8 INT8)"
-            >
-              ✨ v4.1-Anime (アニメ声)
-            </button>
-            <button
-              type="button"
-              className="btn-secondary"
-              style={{
-                fontSize: '11px',
-                padding: '3px 9px',
-                borderColor: (params.checkpoint.includes('v4-Small') && !params.checkpoint.includes('4.1')) ? 'var(--color-lavender)' : 'var(--color-graphite)',
-                color: (params.checkpoint.includes('v4-Small') && !params.checkpoint.includes('4.1')) ? 'var(--color-lavender)' : 'var(--color-mist)',
-              }}
-              onClick={() => {
-                handleChange('checkpoint', 'Irodori-TTS-v4-Small-int8-convrot.safetensors');
-                handleChange('model_precision', 'int8-convrot');
-              }}
-              title="旧バージョン: Irodori-TTS-v4-Small (ConvRot W8A8 INT8)"
-            >
-              v4-Small (旧)
-            </button>
-          </div>
-        </div>
 
         {/* 音声出力先フォルダ */}
         <div>
@@ -1241,52 +1005,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             style={{ width: '16px', height: '16px', accentColor: 'var(--color-acid-lime)', cursor: 'pointer', flexShrink: 0 }}
           />
         </label>
-      </div>
-
-      {/* 実行デバイス & 精度 */}
-      <div className="grid-2">
-        <div>
-          <div className="input-label" style={{ fontSize: '11px' }}>実行デバイス (GPU / CPU)</div>
-          <select
-            className="styled-select"
-            value={params.model_device}
-            onChange={(e) => handleChange('model_device', e.target.value)}
-          >
-            {devices.map((d) => (
-              <option key={d} value={d}>
-                {d === 'cuda' ? 'NVIDIA GPU (CUDA - 高速推奨)' : d.toUpperCase()}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div>
-          <div className="input-label" style={{ fontSize: '11px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <span>モデル精度 (Precision)</span>
-            {renderDisabledFeatureBadge('precision_selection')}
-          </div>
-          <select
-            className="styled-select"
-            value={params.model_precision}
-            disabled={!isFeatureSupported(params.inference_backend || 'pytorch', 'precision_selection')}
-            style={!isFeatureSupported(params.inference_backend || 'pytorch', 'precision_selection') ? { opacity: 0.6, cursor: 'not-allowed' } : {}}
-            onChange={(e) => handleChange('model_precision', e.target.value)}
-          >
-            {availablePrecisions.map((p) => (
-              <option key={p} value={p}>
-                {p === 'int8-convrot'
-                  ? '⚡ ConvRot INT8 (Tensor Core / 高速・低メモリ推奨)'
-                  : p === 'bf16'
-                  ? '🚀 BF16 (標準高品質)'
-                  : p === 'fp32'
-                  ? 'FP32 (最高精度)'
-                  : p === 'int8'
-                  ? 'INT8 (Weight-Only)'
-                  : p}
-              </option>
-            ))}
-          </select>
-        </div>
       </div>
 
       {/* ========================================================= */}
@@ -2144,145 +1862,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             </div>
 
-            {/* F. TeaCache 高速化設定 */}
-            <div
-              style={{
-                background: 'var(--color-obsidian)',
-                padding: '12px',
-                borderRadius: 'var(--radius-inputs)',
-                border: '1px solid var(--color-graphite)',
-                opacity: !isFeatureSupported(params.inference_backend || 'pytorch', 'tea_cache') ? 0.6 : 1.0,
-              }}
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <div className="input-label" style={{ margin: 0, fontSize: '12px', color: 'var(--color-paper)', display: 'flex', alignItems: 'center' }}>
-                  <span>TeaCache スキップ強度: </span>
-                  <span style={{ color: 'var(--color-acid-lime)', fontWeight: 590, marginLeft: '4px' }}>
-                    {params.tea_cache_strength ?? 0}
-                  </span>
-                  {renderParamResetBadge('tea_cache_strength')}
-                  {renderDisabledFeatureBadge('tea_cache')}
-                </div>
-                <span style={{ fontSize: '11px', color: (params.tea_cache_strength ?? 0) > 0 ? 'var(--color-acid-lime)' : 'var(--color-fog)' }}>
-                  {(params.tea_cache_strength ?? 0) > 0 ? '⚡ 約 1.3〜1.6倍 高速化中' : 'OFF'}
-                </span>
-              </div>
-              <div style={{ fontSize: '11px', color: 'var(--color-fog)', marginTop: '2px', marginBottom: '6px' }}>
-                類似した層の計算をスキップして高速化します（推奨値: 0.7。音質を保ちながら高速化）。
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={1.2}
-                step={0.05}
-                disabled={!isFeatureSupported(params.inference_backend || 'pytorch', 'tea_cache')}
-                value={params.tea_cache_strength ?? 0}
-                onChange={(e) => handleChange('tea_cache_strength', parseFloat(e.target.value))}
-                style={{ width: '100%', cursor: !isFeatureSupported(params.inference_backend || 'pytorch', 'tea_cache') ? 'not-allowed' : 'pointer' }}
-              />
-
-              <div className="grid-2" style={{ marginTop: '8px' }}>
-                <div>
-                  <div className="input-label" style={{ fontSize: '11px' }}>Warmup Steps (ウォームアップ)</div>
-                  <input
-                    type="number"
-                    className="styled-input"
-                    step={1}
-                    min={0}
-                    max={5}
-                    disabled={!isFeatureSupported(params.inference_backend || 'pytorch', 'tea_cache')}
-                    value={params.tea_cache_warmup_steps ?? 2}
-                    onChange={(e) => handleChange('tea_cache_warmup_steps', parseInt(e.target.value))}
-                  />
-                </div>
-                <div>
-                  <div className="input-label" style={{ fontSize: '11px' }}>最大スキップ比率</div>
-                  <input
-                    type="number"
-                    className="styled-input"
-                    step={0.05}
-                    min={0.1}
-                    max={1.0}
-                    disabled={!isFeatureSupported(params.inference_backend || 'pytorch', 'tea_cache')}
-                    value={params.tea_cache_max_skip_ratio ?? 0.5}
-                    onChange={(e) => handleChange('tea_cache_max_skip_ratio', parseFloat(e.target.value))}
-                  />
-                </div>
-              </div>
-            </div>
-
-            {/* G. システムトグル: Context KV Cache, Preload, Compile, Debug */}
+            {/* F. システムトグル: Debug Logs */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-              {/* Context KV Cache */}
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px', background: 'var(--color-obsidian)', borderRadius: 'var(--radius-buttons)', border: '1px solid var(--color-graphite)' }}>
-                <div>
-                  <div style={{ fontSize: '12.5px', fontWeight: 510, color: 'var(--color-paper)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <Activity size={14} style={{ color: 'var(--color-signal-teal)' }} />
-                    コンテキスト K/V キャッシュ (context_kv_cache)
-                  </div>
-                  <div style={{ fontSize: '11px', color: 'var(--color-fog)' }}>
-                    Text / Caption / Speaker の射影を事前計算してサンプリングループを大幅に高速化します（推奨: ON）。
-                  </div>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={params.context_kv_cache !== false}
-                  onChange={(e) => handleChange('context_kv_cache', e.target.checked)}
-                  style={{ width: '16px', height: '16px', accentColor: 'var(--color-acid-lime)', cursor: 'pointer' }}
-                />
-              </div>
-
-              {/* Preload */}
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px', background: 'var(--color-obsidian)', borderRadius: 'var(--radius-buttons)', border: '1px solid var(--color-graphite)' }}>
-                <div>
-                  <div style={{ fontSize: '12.5px', fontWeight: 510, color: 'var(--color-paper)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <Cpu size={14} style={{ color: 'var(--color-acid-lime)' }} />
-                    起動時にモデルを事前読み込み (Preload)
-                  </div>
-                  <div style={{ fontSize: '11px', color: 'var(--color-fog)' }}>
-                    起動直後にバックグラウンドでモデルを展開し、初回の待ち時間をゼロにします。
-                  </div>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={params.preload_model_on_startup !== false}
-                  onChange={(e) => handleChange('preload_model_on_startup', e.target.checked)}
-                  style={{ width: '16px', height: '16px', accentColor: 'var(--color-acid-lime)', cursor: 'pointer' }}
-                />
-              </div>
-
-              {/* Torch Compile */}
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  padding: '10px',
-                  background: 'var(--color-obsidian)',
-                  borderRadius: 'var(--radius-buttons)',
-                  border: '1px solid var(--color-graphite)',
-                  opacity: !isFeatureSupported(params.inference_backend || 'pytorch', 'torch_compile') ? 0.6 : 1.0,
-                }}
-              >
-                <div>
-                  <div style={{ fontSize: '12.5px', fontWeight: 510, color: 'var(--color-paper)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <Zap size={14} style={{ color: 'var(--color-signal-teal)' }} />
-                    <span>torch.compile を有効化 (実験的)</span>
-                    {renderDisabledFeatureBadge('torch_compile')}
-                  </div>
-                  <div style={{ fontSize: '11px', color: 'var(--color-fog)' }}>
-                    PyTorch Inductor でモデルをコンパイルします（初回に数分コンパイル時間を要します）。
-                  </div>
-                </div>
-                <input
-                  type="checkbox"
-                  disabled={!isFeatureSupported(params.inference_backend || 'pytorch', 'torch_compile')}
-                  checked={!!params.compile_model}
-                  onChange={(e) => handleChange('compile_model', e.target.checked)}
-                  style={{ width: '16px', height: '16px', accentColor: 'var(--color-acid-lime)', cursor: !isFeatureSupported(params.inference_backend || 'pytorch', 'torch_compile') ? 'not-allowed' : 'pointer' }}
-                />
-              </div>
-
               {/* Debug Logs */}
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px', background: 'var(--color-obsidian)', borderRadius: 'var(--radius-buttons)', border: '1px solid var(--color-graphite)' }}>
                 <div>

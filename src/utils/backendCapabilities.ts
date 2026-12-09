@@ -27,68 +27,6 @@ export interface FeatureCapability {
 }
 
 export const BACKEND_CAPABILITIES: Record<BackendType, Record<BackendFeature, FeatureCapability>> = {
-  pytorch: {
-    voice_synthesis: {
-      name: '基本音声合成',
-      description: 'PyTorch Flow Matching による高品質音声合成',
-      supported: true,
-    },
-    ref_wav_clone: {
-      name: '参照音声クローン',
-      description: '参照音声 WAV からの声質クローニング',
-      supported: true,
-    },
-    prompt_caption: {
-      name: '指示プロンプト / キャプション',
-      description: 'テキスト指示による感情・声質コントロール',
-      supported: true,
-    },
-    speaker_embed: {
-      name: '話者埋め込みベクトル',
-      description: '事前抽出された話者埋め込みファイル (.safetensors / .pt)',
-      supported: true,
-    },
-    lora_adapter: {
-      name: 'LoRA アダプター',
-      description: 'ファインチューニングされた LoRA 重みの動的適用',
-      supported: true,
-    },
-    convrot_int8: {
-      name: 'ConvRot INT8 量子化',
-      description: '高速かつ低VRAMな INT8 重み量子化推論',
-      supported: true,
-    },
-    tea_cache: {
-      name: 'TeaCache 高速化',
-      description: 'DiT ステップ間の冗長計算をスキップする適応キャッシュ',
-      supported: true,
-    },
-    torch_compile: {
-      name: 'Torch Compile',
-      description: 'PyTorch 2.0+ の JIT コンパイルによる最適化',
-      supported: true,
-    },
-    advanced_cfg: {
-      name: '詳細 CFG スケジュール',
-      description: 'Independent / Joint CFG ガイダンスモードと sway_coeff 等の精密調整',
-      supported: true,
-    },
-    speaker_kv_cache: {
-      name: '話者 KV キャッシュ',
-      description: '話者コンテキストの KV キャッシュ制御とスケーリング',
-      supported: true,
-    },
-    precision_selection: {
-      name: '精度選択 (FP32/BF16/FP16/INT8)',
-      description: 'モデルおよびコーデックの演算精度選択',
-      supported: true,
-    },
-    pad_silence: {
-      name: '無音パディング',
-      description: '生成音声の文頭・文末の無音ミリ秒調整',
-      supported: true,
-    },
-  },
   speech_cpp: {
     voice_synthesis: {
       name: '基本音声合成',
@@ -189,7 +127,7 @@ export const PARAM_FEATURE_MAP: Partial<Record<keyof GenerationParams, BackendFe
 /**
  * Check if a feature is supported by the active backend
  */
-export function isFeatureSupported(backend: BackendType = 'pytorch', feature: BackendFeature): boolean {
+export function isFeatureSupported(backend: BackendType = 'speech_cpp', feature: BackendFeature): boolean {
   const cap = BACKEND_CAPABILITIES[backend]?.[feature];
   return cap ? cap.supported : true;
 }
@@ -198,7 +136,7 @@ export function isFeatureSupported(backend: BackendType = 'pytorch', feature: Ba
  * Get the reason why a feature is disabled (if any)
  */
 export function getFeatureDisabledReason(
-  backend: BackendType = 'pytorch',
+  backend: BackendType = 'speech_cpp',
   feature: BackendFeature
 ): string | null {
   const cap = BACKEND_CAPABILITIES[backend]?.[feature];
@@ -209,7 +147,7 @@ export function getFeatureDisabledReason(
 /**
  * Check if a specific GenerationParams key is supported by the active backend
  */
-export function isParamSupported(backend: BackendType = 'pytorch', paramKey: keyof GenerationParams): boolean {
+export function isParamSupported(backend: BackendType = 'speech_cpp', paramKey: keyof GenerationParams): boolean {
   const feature = PARAM_FEATURE_MAP[paramKey];
   if (!feature) return true;
   return isFeatureSupported(backend, feature);
@@ -219,7 +157,7 @@ export function isParamSupported(backend: BackendType = 'pytorch', paramKey: key
  * Get the disabled reason for a specific parameter key
  */
 export function getParamDisabledReason(
-  backend: BackendType = 'pytorch',
+  backend: BackendType = 'speech_cpp',
   paramKey: keyof GenerationParams
 ): string | null {
   const feature = PARAM_FEATURE_MAP[paramKey];
@@ -232,12 +170,8 @@ export function getParamDisabledReason(
  */
 export function filterParamsForBackend(
   params: GenerationParams,
-  backend: BackendType = 'pytorch'
+  _backend: BackendType = 'speech_cpp'
 ): GenerationParams {
-  if (backend === 'pytorch') {
-    return { ...params };
-  }
-
   // Clone params
   const cleanParams: GenerationParams = { ...params };
 

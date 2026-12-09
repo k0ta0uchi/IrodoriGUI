@@ -4,8 +4,8 @@ use std::fs;
 use std::path::Path;
 use tauri::State;
 use tauri_plugin_dialog::DialogExt;
+use crate::backend_log::{get_buffered_logs, BackendLogEntry, PUBLIC_PORT};
 use crate::history_db::{GenerationRecord, HistoryDb};
-use crate::python_manager::PythonServerState;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct StatusResponse {
@@ -16,87 +16,20 @@ pub struct StatusResponse {
 
 
 
-/// (Re)start the Python worker, if PyTorch is the selected backend. Returns whether it was started.
-fn restart_worker_if_pytorch(state: &PythonServerState, store: &std::sync::Arc<crate::state_store::StateStore>) -> Result<bool, String> {
-    let cfg = state.config.lock().map_err(|e| e.to_string())?.clone();
-    if crate::python_manager::selected_backend(store, &cfg) == "speech_cpp" {
-        return Ok(false);
-    }
-    state.start_server()?;
-    crate::python_manager::push_state_when_ready(state.port, store.clone());
-    Ok(true)
-}
-
+/// Engine status for the UI (Rust Axum server on PUBLIC_PORT).
 #[tauri::command]
-pub async fn restart_python_server(
-    state: State<'_, PythonServerState>,
-    store: State<'_, std::sync::Arc<crate::state_store::StateStore>>,
-) -> Result<bool, String> {
-    restart_worker_if_pytorch(&state, store.inner())
-}
-
-#[tauri::command]
-pub async fn get_irodori_root(
-    state: State<'_, PythonServerState>,
-) -> Result<String, String> {
-    let cfg = state.config.lock().map_err(|e| e.to_string())?;
-    Ok(cfg.irodori_tts_root.clone())
-}
-
-#[tauri::command]
-pub async fn set_irodori_root(
-    state: State<'_, PythonServerState>,
-    store: State<'_, std::sync::Arc<crate::state_store::StateStore>>,
-    path: String,
-) -> Result<bool, String> {
-    let current_backend = {
-        let cfg = state.config.lock().map_err(|e| e.to_string())?;
-        cfg.inference_backend.clone()
-    };
-    let new_cfg = crate::python_manager::AppConfig {
-        irodori_tts_root: path,
-        inference_backend: current_backend,
-    };
-    state.save_config(new_cfg)?;
-    let _ = restart_worker_if_pytorch(&state, store.inner());
-    Ok(true)
-}
-
-#[tauri::command]
-pub async fn set_inference_backend(
-    state: State<'_, PythonServerState>,
-    backend: String,
-) -> Result<bool, String> {
-    let current_root = {
-        let cfg = state.config.lock().map_err(|e| e.to_string())?;
-        cfg.irodori_tts_root.clone()
-    };
-    let new_cfg = crate::python_manager::AppConfig {
-        irodori_tts_root: current_root,
-        inference_backend: backend,
-    };
-    state.save_config(new_cfg)?;
-    Ok(true)
-}
-
-/// Engine status for the UI. The engine is the Rust server on the public port (always up while the
-/// app runs); `server_info` is its `/api/status`, which includes the Python worker's details when
-/// the worker runs.
-#[tauri::command]
-pub async fn check_python_status(
-    state: State<'_, PythonServerState>,
-) -> Result<StatusResponse, String> {
-    let url = format!("http://127.0.0.1:{}/api/status", state.public_port);
+pub async fn check_server_status() -> Result<StatusResponse, String> {
+    let url = format!("http://127.0.0.1:{}/api/status", PUBLIC_PORT);
     let client = reqwest::Client::builder().no_proxy().build().unwrap_or_default();
     match client.get(&url).timeout(std::time::Duration::from_secs(3)).send().await {
         Ok(res) => Ok(StatusResponse {
             is_running: true,
-            port: state.public_port,
+            port: PUBLIC_PORT,
             server_info: res.json::<Value>().await.ok(),
         }),
         Err(_) => Ok(StatusResponse {
             is_running: false,
-            port: state.public_port,
+            port: PUBLIC_PORT,
             server_info: None,
         }),
     }
@@ -288,62 +221,14 @@ pub async fn fetch_system_stats() -> Result<Value, String> {
 }
 
 #[tauri::command]
-pub async fn fetch_devices(
-    state: State<'_, PythonServerState>,
-) -> Result<Value, String> {
-    let port = state.port;
-    let client = reqwest::Client::new();
-    let url = format!("http://127.0.0.1:{}/api/devices", port);
-
-    let res = client
-        .get(&url)
-        .send()
-        .await
-        .map_err(|e| format!("Failed to connect to Python server: {}", e))?;
-
-    let data = res
-        .json::<Value>()
-        .await
-        .map_err(|e| format!("Failed to parse response JSON: {}", e))?;
-
-    Ok(data)
-}
-
-#[tauri::command]
-pub async fn preload_model(
-    state: State<'_, PythonServerState>,
-    params: Value,
-) -> Result<Value, String> {
-    let port = state.port;
-    let client = reqwest::Client::new();
-    let url = format!("http://127.0.0.1:{}/api/preload_model", port);
-    let res = client
-        .post(&url)
-        .json(&params)
-        .send()
-        .await
-        .map_err(|e| format!("Preload request failed: {}", e))?;
-    let data = res
-        .json::<Value>()
-        .await
-        .map_err(|e| format!("Failed to parse response JSON: {}", e))?;
-    Ok(data)
-}
-
-#[tauri::command]
-pub async fn generate_speech(
-    state: State<'_, PythonServerState>,
-    params: Value,
-) -> Result<Value, String> {
-    // Through the public Axum port, so speech.cpp requests are served by Rust and PyTorch ones forwarded
-    let port = state.public_port;
+pub async fn generate_speech(params: Value) -> Result<Value, String> {
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(std::time::Duration::from_secs(600))
         .build()
         .map_err(|e| e.to_string())?;
 
-    let url = format!("http://127.0.0.1:{}/api/generate", port);
+    let url = format!("http://127.0.0.1:{}/api/generate", PUBLIC_PORT);
 
     let res = client
         .post(&url)
@@ -589,8 +474,19 @@ pub async fn batch_copy_files(
 }
 
 #[tauri::command]
-pub async fn get_backend_logs() -> Result<Vec<crate::python_manager::BackendLogEntry>, String> {
-    Ok(crate::python_manager::get_buffered_logs())
+pub async fn get_backend_logs() -> Result<Vec<BackendLogEntry>, String> {
+    Ok(get_buffered_logs())
+}
+
+#[tauri::command]
+pub async fn get_mcp_binary_path() -> Result<String, String> {
+    let exe_name = if cfg!(windows) { "irodori_mcp.exe" } else { "irodori_mcp" };
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let sibling = exe
+        .parent()
+        .map(|p| p.join(exe_name))
+        .unwrap_or_else(|| std::path::PathBuf::from(exe_name));
+    Ok(sibling.to_string_lossy().to_string())
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -620,7 +516,13 @@ pub async fn check_speech_cpp_binary(binary_path: Option<String>) -> Result<Loca
     // Check where.exe on Windows
     #[cfg(target_os = "windows")]
     {
-        if let Ok(output) = std::process::Command::new("where").arg("speech").output() {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        if let Ok(output) = std::process::Command::new("where")
+            .arg("speech")
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        {
             if output.status.success() {
                 let stdout = String::from_utf8_lossy(&output.stdout);
                 for line in stdout.lines() {
@@ -685,12 +587,10 @@ pub async fn get_characters(
 #[tauri::command]
 pub async fn save_characters(
     store: State<'_, std::sync::Arc<crate::state_store::StateStore>>,
-    python_state: State<'_, PythonServerState>,
     speech_cpp: State<'_, std::sync::Arc<crate::speech_cpp::SpeechCppSupervisor>>,
     characters: Vec<crate::state_store::Character>,
 ) -> Result<bool, String> {
-    let python_port = python_state.port;
-    store.save_characters(characters.clone(), Some(python_port))?;
+    store.save_characters(characters.clone(), None)?;
     speech_cpp.schedule_voice_sync(characters, store.get_settings());
     Ok(true)
 }
@@ -705,16 +605,12 @@ pub async fn get_generation_settings(
 #[tauri::command]
 pub async fn save_generation_settings(
     store: State<'_, std::sync::Arc<crate::state_store::StateStore>>,
-    python_state: State<'_, PythonServerState>,
     speech_cpp: State<'_, std::sync::Arc<crate::speech_cpp::SpeechCppSupervisor>>,
     settings: Value,
 ) -> Result<bool, String> {
-    let python_port = python_state.port;
     let previous = store.get_settings();
-    store.save_settings(settings.clone(), Some(python_port))?;
+    store.save_settings(settings.clone(), None)?;
     crate::voicevox::apply_speech_cpp_settings_change(&speech_cpp, &store, &previous, &settings);
-    let backend = settings.get("inference_backend").and_then(|v| v.as_str()).unwrap_or("pytorch").to_string();
-    tauri::async_runtime::spawn_blocking(move || crate::python_manager::on_backend_selected(&backend));
     Ok(true)
 }
 

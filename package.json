@@ -1,13 +1,13 @@
 {
   "name": "irodori-gui",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
     "test": "vitest run",
-    "test:all": "python run_tests.py",
+    "test:all": "vitest run && cargo test --manifest-path src-tauri/Cargo.toml",
     "lint": "eslint .",
     "preview": "vite preview",
     "tauri": "tauri"

@@ -6,6 +6,9 @@ export interface GenerationParams {
   codec_precision: string;
   text: string;
   caption?: string;
+  voice_caption?: string;
+  original_audio?: string;
+  original_text?: string;
   ref_wavs?: string[];
   ref_wav?: string;
   speaker_embed?: string;
@@ -16,9 +19,14 @@ export interface GenerationParams {
   cfg_scale_text: number;
   cfg_scale_caption: number;
   cfg_scale_speaker?: number;
+  cfg_scale_voice_caption?: number;
+  cfg_scale_tag?: number;
   cfg_guidance_mode?: 'independent' | 'joint' | 'alternating';
   cfg_min_t?: number;
   cfg_max_t?: number;
+  cfg_min_t_voice_caption?: number;
+  cfg_min_t_instructions?: number;
+  cfg_min_t_tag?: number;
   t_schedule_mode: string;
   sway_coeff: number;
   duration_scale?: number;
@@ -60,7 +68,7 @@ export interface GenerationParams {
   speech_cpp_port?: number;
 }
 
-export type BackendType = 'pytorch' | 'speech_cpp';
+export type BackendType = 'speech_cpp';
 
 export interface SystemStats {
   ram: {
@@ -120,11 +128,10 @@ export interface ServerStatus {
   port: number;
   server_info?: {
     status: string;
-    irodori_root: string;
-    devices: string[];
-    default_device: string;
-    default_precisions: string[];
     inference_backend?: string;
+    speech_cpp_running?: boolean;
+    speech_cpp_model?: string;
+    characters_count?: number;
   };
 }
 

@@ -84,6 +84,7 @@ import { mergeAdjacentSegments } from '../utils/segmentMerge';
 import { getApiUrl, getFileUrl } from '../utils/backendUrl';
 import { batchExportAudio, ensureAudioFile, saveTextFile } from '../utils/fileIo';
 import { createPreviewQueue, PreviewQueue, PreviewQueueState } from '../utils/previewQueue';
+import { speechCppModelProfile } from '../utils/speechCppModels';
 import { stripQuotesFromSegments, wrapQuotesOnSegments } from '../utils/quoteNormalizer';
 import {
   isSegmentOverlength,
@@ -352,7 +353,10 @@ export const TTSView: React.FC<TTSViewProps> = ({
 
   // Acting & Voice Design Caption Prompt State
   const [caption, setCaption] = useState<string>('');
+  const [voiceCaption, setVoiceCaption] = useState<string>('');
+  const [continueFromPrevious, setContinueFromPrevious] = useState<boolean>(false);
   const [showCaptionSection, setShowCaptionSection] = useState<boolean>(false);
+  const isSpeechCppV5 = params.inference_backend === 'speech_cpp' && speechCppModelProfile(params.speech_cpp_model) === 'v5';
 
   // Prompt history state
   const [promptHistory, setPromptHistory] = useState<PromptHistoryEntry[]>(() => {
@@ -1551,14 +1555,31 @@ export const TTSView: React.FC<TTSViewProps> = ({
     }
     const finalDurationScale = (typeof seg.durationScale === 'number' && seg.durationScale > 0) ? seg.durationScale : params.duration_scale;
 
+    const hasReferenceVoice = targetRefWavs.length > 0 || Boolean(targetSpeakerEmbed);
+    let origAudio: string | undefined;
+    let origText: string | undefined;
+    if (isSpeechCppV5 && continueFromPrevious) {
+      const idx = segments.findIndex((s) => s.id === segId);
+      const prevDone = idx > 0
+        ? [...segments.slice(0, idx)].reverse().find((s) => s.status === 'done' && s.outputPath && s.text.trim())
+        : undefined;
+      if (prevDone?.outputPath) {
+        origAudio = prevDone.outputPath;
+        origText = applyDictionary(prevDone.text, dictionary);
+      }
+    }
+
     const candidates = await onGenerate({
       text: textToSynthesize,
       caption: finalCaption,
+      voice_caption: isSpeechCppV5 && !hasReferenceVoice && voiceCaption.trim() ? voiceCaption.trim() : undefined,
+      original_audio: origAudio,
+      original_text: origText,
       duration_scale: finalDurationScale,
       ref_wavs: targetRefWavs.length > 0 ? targetRefWavs : undefined,
       speaker_embed: targetSpeakerEmbed ? targetSpeakerEmbed : undefined,
       lora_adapter: targetLoraAdapter ? targetLoraAdapter : undefined,
-      no_ref: targetRefWavs.length === 0 && !targetSpeakerEmbed,
+      no_ref: !hasReferenceVoice,
       character_id: activeChar?.id,
       speaker_id: activeChar?.speaker_id,
     } as any);
@@ -2109,6 +2130,45 @@ export const TTSView: React.FC<TTSViewProps> = ({
               }}
               placeholder="例: 低く落ち着いた大人の男性の声。深みのあるトーンで、穏やかに語りかける。（空欄の場合は通常のTTS読み上げになります）"
             />
+
+            {isSpeechCppV5 && (
+              <div style={{ marginTop: '4px', padding: '10px', borderRadius: 'var(--radius-inputs)', background: 'rgba(0, 245, 212, 0.04)', border: '1px solid rgba(0, 245, 212, 0.2)', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '6px' }}>
+                  <span style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--color-signal-teal)' }}>
+                    Irodori-TTS v5 機能（声質説明・継続発話・タグ記法）
+                  </span>
+                  <span style={{ fontSize: '10.5px', color: 'var(--color-ash)' }}>
+                    タグ例: [calm] / [pause] / &lt;whisper&gt;...&lt;/whisper&gt; / &lt;emphasis&gt;...&lt;/emphasis&gt;
+                  </span>
+                </div>
+                <div>
+                  <label className="input-label" style={{ fontSize: '11px' }}>
+                    声質説明 (voice_caption ※参照音声なし時のみ有効)
+                  </label>
+                  <input
+                    type="text"
+                    className="styled-input"
+                    disabled={Boolean(selectedCharId || refWavs.length > 0 || speakerEmbed)}
+                    value={voiceCaption}
+                    onChange={(e) => setVoiceCaption(e.target.value)}
+                    placeholder={
+                      selectedCharId || refWavs.length > 0 || speakerEmbed
+                        ? '参照音声・キャラクター選択中は無効（話し方は上の指示欄に入力）'
+                        : '例: 落ち着いた低い声の中年男性（上の欄には話し方を入力）'
+                    }
+                    style={{ width: '100%', fontSize: '11.5px', opacity: selectedCharId || refWavs.length > 0 || speakerEmbed ? 0.55 : 1 }}
+                  />
+                </div>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '11.5px', color: 'var(--color-mist)', cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={continueFromPrevious}
+                    onChange={(e) => setContinueFromPrevious(e.target.checked)}
+                  />
+                  <span>直前の完了済み行の音声に続けて発話する（Continuing speech）</span>
+                </label>
+              </div>
+            )}
           </div>
         )}
       </div>

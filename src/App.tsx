@@ -13,7 +13,6 @@ import { TutorialModal } from './components/TutorialModal';
 import { IntegrationGuideModal } from './components/IntegrationGuideModal';
 import { ShortcutsModal } from './components/ShortcutsModal';
 import { CandidateAudio, Character, GenerationParams, GenerationRecord, LogMessage, ServerStatus } from './types';
-import { openFileDialog } from './utils/dialog';
 import { ToastContainer } from './components/Toast';
 import { showToast } from './utils/toast';
 import { getApiUrl, BACKEND_PORT } from './utils/backendUrl';
@@ -34,9 +33,14 @@ const DEFAULT_PARAMS: GenerationParams = {
   cfg_scale_text: 3.0,
   cfg_scale_caption: 3.5,
   cfg_scale_speaker: 5.0,
+  cfg_scale_voice_caption: 3.0,
+  cfg_scale_tag: 5.0,
   cfg_guidance_mode: 'independent',
   cfg_min_t: 0.5,
   cfg_max_t: 1.0,
+  cfg_min_t_voice_caption: 0.7,
+  cfg_min_t_instructions: 0.7,
+  cfg_min_t_tag: 0.7,
   t_schedule_mode: 'linear',
   sway_coeff: -1.0,
   duration_scale: 1.0,
@@ -62,7 +66,7 @@ const DEFAULT_PARAMS: GenerationParams = {
   tea_cache_max_skip_ratio: 0.5,
   pad_start_ms: 50,
   pad_end_ms: 150,
-  inference_backend: 'pytorch',
+  inference_backend: 'speech_cpp',
   speech_cpp_binary: 'speech',
   speech_cpp_model: 'irodori-tts-mf',
   speech_cpp_device: 'vulkan',
@@ -83,9 +87,6 @@ export const App: React.FC = () => {
   };
 
   // Modal states
-  const [showInitModal, setShowInitModal] = useState<boolean>(false);
-  const [initRootPath, setInitRootPath] = useState<string>('J:\\Irodori-TTS');
-  const [isSettingRoot, setIsSettingRoot] = useState<boolean>(false);
   const [showTutorialModal, setShowTutorialModal] = useState<boolean>(false);
   const [showIntegrationGuideModal, setShowIntegrationGuideModal] = useState<boolean>(false);
   const [showShortcutsModal, setShowShortcutsModal] = useState<boolean>(false);
@@ -124,43 +125,11 @@ export const App: React.FC = () => {
       showToast(str, isError ? 'error' : isSuccess ? 'success' : 'info');
     };
 
-    const configured = localStorage.getItem('irodori_gui_root_configured');
     const tutorialCompleted = localStorage.getItem('irodori_tutorial_completed');
-    invoke<string>('get_irodori_root')
-      .then((currentPath) => {
-        if (currentPath) {
-          setInitRootPath(currentPath);
-        }
-        if (!configured) {
-          setShowInitModal(true);
-        } else if (tutorialCompleted !== 'true') {
-          setShowTutorialModal(true);
-        }
-      })
-      .catch((e) => {
-        console.error('Failed to get irodori_root:', e);
-        setShowInitModal(true);
-      });
-  }, []);
-
-  const handleConfirmInitRoot = async (pathToSet: string) => {
-    if (!pathToSet.trim()) return;
-    setIsSettingRoot(true);
-    try {
-      await invoke('set_irodori_root', { path: pathToSet.trim() });
-      localStorage.setItem('irodori_gui_root_configured', 'true');
-      setShowInitModal(false);
-      addLog(`Irodori-TTS 保存ディレクトリを初期設定しました: ${pathToSet}`, 'success');
-      const tutorialCompleted = localStorage.getItem('irodori_tutorial_completed');
-      if (tutorialCompleted !== 'true') {
-        setShowTutorialModal(true);
-      }
-    } catch (err: any) {
-      alert('初期設定の保存に失敗しました: ' + err);
-    } finally {
-      setIsSettingRoot(false);
+    if (tutorialCompleted !== 'true') {
+      setShowTutorialModal(true);
     }
-  };
+  }, []);
 
   // Load characters from localStorage
   const [characters, setCharacters] = useState<Character[]>(() => {
@@ -283,45 +252,6 @@ export const App: React.FC = () => {
     port: BACKEND_PORT,
   });
 
-  // Persist inference backend to Rust config for clean next startup (skips PyTorch preload if speech.cpp)
-  useEffect(() => {
-    if (params.inference_backend) {
-      invoke('set_inference_backend', { backend: params.inference_backend }).catch((e) =>
-        console.warn('Failed to persist inference_backend to Rust config:', e)
-      );
-    }
-  }, [params.inference_backend]);
-
-  // Re-preload model in the Python server only when PyTorch backend is active and settings change
-  useEffect(() => {
-    if (!serverStatus.is_running || params.preload_model_on_startup === false || params.inference_backend !== 'pytorch') return;
-    const timer = setTimeout(() => {
-      invoke('preload_model', {
-        params: {
-          checkpoint: params.checkpoint,
-          model_device: params.model_device,
-          model_precision: params.model_precision,
-          codec_device: params.codec_device,
-          codec_precision: params.codec_precision,
-          compile_model: params.compile_model,
-          compile_dynamic: params.compile_dynamic,
-        },
-      }).catch((e) => console.warn('Preload sync failed:', e));
-    }, 800);
-    return () => clearTimeout(timer);
-  }, [
-    serverStatus.is_running,
-    params.inference_backend,
-    params.preload_model_on_startup,
-    params.checkpoint,
-    params.model_device,
-    params.model_precision,
-    params.codec_device,
-    params.codec_precision,
-    params.compile_model,
-    params.compile_dynamic,
-  ]);
-
   const addLog = (message: string, level: LogMessage['level'] = 'info') => {
     const newLog: LogMessage = {
       id: Math.random().toString(36).substring(2, 9),
@@ -373,29 +303,15 @@ export const App: React.FC = () => {
     let wasRunning: boolean | null = null;
     const checkStatus = async () => {
       try {
-        const status = await invoke<ServerStatus>('check_python_status');
+        const status = await invoke<ServerStatus>('check_server_status');
         setServerStatus(status);
         if (status.is_running !== wasRunning) {
           if (status.is_running) {
-            const backend = status.server_info?.inference_backend === 'speech_cpp' ? 'speech.cpp' : 'PyTorch';
-            addLog(`バックエンドに接続しました（推論エンジン: ${backend}）`, 'success');
+            addLog('バックエンドに接続しました（推論エンジン: speech.cpp）', 'success');
           } else if (wasRunning) {
             addLog('バックエンドとの接続が切れました。再接続を待っています...', 'warn');
           }
           wasRunning = status.is_running;
-        }
-        if (status.server_info?.default_device) {
-          setParams((prev) => {
-            // Only update device if not explicitly set/saved differently
-            if (!localStorage.getItem(SETTINGS_STORAGE_KEY)) {
-              return {
-                ...prev,
-                model_device: status.server_info!.default_device,
-                codec_device: status.server_info!.default_device,
-              };
-            }
-            return prev;
-          });
         }
       } catch (err) {
         console.error('Status check error:', err);
@@ -648,90 +564,6 @@ export const App: React.FC = () => {
         {/* 画面下部ドッキング型システムログトレイ (常駐・ドラッグリサイズ・検索・色分け・自動追従) */}
         <DockedLogTray logs={logs} onClearLogs={() => setLogs([])} />
       </div>
-
-      {/* 初回起動時 Irodori-TTS ディレクトリ設定モーダル */}
-      {showInitModal && (
-        <div
-          style={{
-            position: 'fixed',
-            top: 0, left: 0, right: 0, bottom: 0,
-            background: 'rgba(8, 9, 10, 0.85)',
-            backdropFilter: 'blur(10px)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 99998,
-            padding: '20px',
-          }}
-        >
-          <div
-            className="glass-panel"
-            style={{
-              width: '100%',
-              maxWidth: '540px',
-              padding: '28px',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '18px',
-              background: 'var(--color-obsidian)',
-              border: '1px solid var(--color-graphite)',
-              borderRadius: 'var(--radius-cards)',
-              boxShadow: '0 24px 60px rgba(0,0,0,0.7)',
-            }}
-          >
-            <div style={{ fontSize: '18px', fontWeight: 600, color: 'var(--color-paper)' }}>
-              🌸 初回セットアップ: Irodori-TTS フォルダの確認
-            </div>
-
-            <div style={{ fontSize: '13px', color: 'var(--color-mist)', lineHeight: 1.6 }}>
-              Irodori-TTS のモデルや Python 仮想環境が保存されているフォルダを指定してください。
-              （環境設定タブからいつでも変更・再設定可能です）
-            </div>
-
-            <div>
-              <div className="input-label" style={{ marginBottom: '6px' }}>Irodori-TTS フォルダ パス</div>
-              <div style={{ display: 'flex', gap: '8px' }}>
-                <input
-                  type="text"
-                  className="styled-input"
-                  value={initRootPath}
-                  onChange={(e) => setInitRootPath(e.target.value)}
-                  placeholder="例: J:\Irodori-TTS"
-                  style={{ flex: 1 }}
-                />
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  onClick={async () => {
-                    const paths = await openFileDialog({
-                      title: 'Irodori-TTS 保存フォルダを選択',
-                      directory: true,
-                      multiple: false,
-                    });
-                    if (paths.length > 0) {
-                      setInitRootPath(paths[0]);
-                    }
-                  }}
-                >
-                  参照...
-                </button>
-              </div>
-            </div>
-
-            <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '10px' }}>
-              <button
-                type="button"
-                className="btn-primary"
-                style={{ width: '100%', padding: '12px' }}
-                disabled={isSettingRoot || !initRootPath.trim()}
-                onClick={() => handleConfirmInitRoot(initRootPath)}
-              >
-                <span>{isSettingRoot ? '設定中・エンジン起動中...' : 'このフォルダで開始する'}</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* 初回チュートリアルモーダル */}
       <TutorialModal

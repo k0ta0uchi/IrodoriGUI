@@ -1,7 +1,6 @@
-//! App-level status and support routes answered by Rust, so they keep working when the Python
-//! worker is not running (speech.cpp selected): `/api/status`, `/api/backend_status`,
-//! `/api/system_stats`, `/api/set_debug_logs`. PyTorch-only operations (`/api/purge_vram`,
-//! `/api/preload_model`) are forwarded to Python when PyTorch is selected and refused otherwise.
+//! App-level status and support routes answered directly by Rust (`speech.cpp` dedicated backend):
+//! `/api/status`, `/api/backend_status`, `/api/system_stats`, `/api/set_debug_logs`,
+//! `/api/logs`, `/api/models`.
 
 use axum::{
     extract::State,
@@ -11,76 +10,56 @@ use axum::{
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
 
-use crate::speech_cpp::is_speech_cpp_backend;
-use crate::voicevox::{forward_to_python, AppState};
+use crate::backend_log::get_buffered_logs;
+use crate::speech_cpp::speech_model_dir;
+use crate::voicevox::AppState;
 
-/// Python's debug logging switch, kept here so it survives Python not running (or restarting).
 static DEBUG_LOGS_ENABLED: AtomicBool = AtomicBool::new(false);
 
 pub fn debug_logs_enabled() -> bool {
     DEBUG_LOGS_ENABLED.load(Ordering::Relaxed)
 }
 
-/// GET a JSON route of the Python worker, if it is running.
-async fn python_json(state: &AppState, path: &str) -> Option<Value> {
-    let url = format!("http://127.0.0.1:{}{}", state.proxy_config.target_port, path);
-    let resp = state.proxy_config.client.get(&url).timeout(Duration::from_secs(2)).send().await.ok()?;
-    if !resp.status().is_success() {
-        return None;
-    }
-    resp.json::<Value>().await.ok()
-}
-
-fn backend_name(settings: &Value) -> String {
-    settings.get("inference_backend").and_then(|v| v.as_str()).unwrap_or("pytorch").to_string()
-}
-
-/// `/api/status`: Python's report (devices, precisions, preload state) when it runs, with the
-/// fields Rust owns (backend, characters) taken from Rust.
+/// `/api/status`: Rust-native server status for UI and MCP clients.
 pub async fn status_handler(State(state): State<Arc<AppState>>) -> Response {
     let settings = state.store.get_settings();
-    let python = python_json(&state, "/api/status").await;
-    let python_running = python.is_some();
-    let mut body = python.filter(Value::is_object).unwrap_or_else(|| {
-        json!({
-            "status": "ok",
-            "devices": [],
-            "default_precisions": [],
-            "is_model_preloaded": false,
-            "last_api_wav_path": null,
-        })
+    let model = settings
+        .get("speech_cpp_model")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("irodori-tts-mf");
+    let body = json!({
+        "status": "ok",
+        "inference_backend": "speech_cpp",
+        "speech_cpp_running": state.speech_cpp.is_running(),
+        "speech_cpp_model": model,
+        "characters_count": state.store.get_characters().len(),
+        "debug_logs_enabled": debug_logs_enabled(),
+        "is_model_preloaded": state.speech_cpp.is_running(),
     });
-    let obj = body.as_object_mut().expect("object");
-    obj.insert("inference_backend".into(), json!(backend_name(&settings)));
-    obj.insert("characters_count".into(), json!(state.store.get_characters().len()));
-    obj.insert("debug_logs_enabled".into(), json!(debug_logs_enabled()));
-    obj.insert("python_running".into(), json!(python_running));
     Json(body).into_response()
 }
 
-/// `/api/backend_status`: the active backend and whether the resident speech serve runs.
+/// `/api/backend_status`: active speech.cpp backend status and settings.
 pub async fn backend_status_handler(State(state): State<Arc<AppState>>) -> Response {
     let settings = state.store.get_settings();
-    let mut body = python_json(&state, "/api/backend_status").await.filter(Value::is_object).unwrap_or_else(|| json!({"status": "ok"}));
-    let obj = body.as_object_mut().expect("object");
     let get = |k: &str, d: Value| settings.get(k).cloned().unwrap_or(d);
-    obj.insert("current_backend".into(), json!(backend_name(&settings)));
-    obj.insert("speech_cpp_running".into(), json!(state.speech_cpp.is_running()));
-    obj.insert(
-        "settings".into(),
-        json!({
+    let body = json!({
+        "status": "ok",
+        "current_backend": "speech_cpp",
+        "speech_cpp_running": state.speech_cpp.is_running(),
+        "settings": {
             "speech_cpp_binary": get("speech_cpp_binary", json!("speech")),
             "speech_cpp_model": get("speech_cpp_model", json!("irodori-tts-mf")),
             "speech_cpp_device": get("speech_cpp_device", json!("vulkan")),
             "speech_cpp_port": get("speech_cpp_port", json!(50022)),
-        }),
-    );
+        }
+    });
     Json(body).into_response()
 }
 
-/// `/api/system_stats`: RAM / VRAM measured natively (independent of the inference backend).
+/// `/api/system_stats`: RAM / VRAM measured natively.
 pub async fn system_stats_handler() -> Response {
     match tokio::task::spawn_blocking(crate::commands::native_system_stats).await {
         Ok(Ok(stats)) => Json(stats).into_response(),
@@ -89,44 +68,69 @@ pub async fn system_stats_handler() -> Response {
     }
 }
 
-/// `/api/set_debug_logs`: remembered in Rust and passed on to Python when it runs.
-pub async fn set_debug_logs_handler(State(state): State<Arc<AppState>>, raw: axum::body::Bytes) -> Response {
-    let Some(enabled) = serde_json::from_slice::<Value>(&raw).ok().and_then(|v| v.get("enabled").map(|e| e.as_bool().unwrap_or(false)))
+/// `/api/set_debug_logs`: updates Rust's debug logging switch.
+pub async fn set_debug_logs_handler(raw: axum::body::Bytes) -> Response {
+    let Some(enabled) = serde_json::from_slice::<Value>(&raw)
+        .ok()
+        .and_then(|v| v.get("enabled").map(|e| e.as_bool().unwrap_or(false)))
     else {
-        return (StatusCode::BAD_REQUEST, Json(json!({"error": "Invalid payload: enabled is required"}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "Invalid payload: enabled is required"})),
+        )
+            .into_response();
     };
     DEBUG_LOGS_ENABLED.store(enabled, Ordering::Relaxed);
-    let url = format!("http://127.0.0.1:{}/api/set_debug_logs", state.proxy_config.target_port);
-    let _ = state.proxy_config.client.post(&url).json(&json!({"enabled": enabled})).timeout(Duration::from_secs(2)).send().await;
     Json(json!({"status": "ok", "debug_logs_enabled": enabled})).into_response()
 }
 
-/// Forward a PyTorch-only operation to Python, or refuse it clearly when speech.cpp is selected.
-async fn pytorch_only(state: &AppState, req: axum::extract::Request, what: &str) -> Response {
-    if is_speech_cpp_backend(&state.store.get_settings()) {
-        return (
-            StatusCode::CONFLICT,
-            Json(json!({
-                "status": "error",
-                "error": format!("{}は PyTorch バックエンド選択時のみ利用できます（現在は speech.cpp を選択中）", what),
-                "backend": "speech_cpp",
-            })),
-        )
-            .into_response();
+/// `/api/logs`: returns buffered backend logs for MCP and external tools.
+pub async fn logs_handler() -> Response {
+    let logs = get_buffered_logs();
+    Json(json!({
+        "status": "ok",
+        "logs": logs,
+    }))
+    .into_response()
+}
+
+/// `/api/models`: returns built-in speech.cpp catalog models and local `.gguf` files in `models/speech_cpp/`.
+pub async fn models_handler(State(state): State<Arc<AppState>>) -> Response {
+    let settings = state.store.get_settings();
+    let current_model = settings
+        .get("speech_cpp_model")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("irodori-tts-mf");
+
+    let catalog = vec![
+        json!({"id": "irodori-tts-mf", "name": "Irodori-TTS MF (v4.1 Fast, 4 steps)", "source": "catalog"}),
+        json!({"id": "irodori-tts", "name": "Irodori-TTS (v4.1 Small)", "source": "catalog"}),
+        json!({"id": "irodori-tts-large", "name": "Irodori-TTS Large (v4)", "source": "catalog"}),
+        json!({"id": "irodori-tts-v5", "name": "Irodori-TTS v5 Small (Aratako/Irodori-TTS-v5-Small)", "source": "catalog"}),
+    ];
+
+    let mut local_gguf = Vec::new();
+    let dir = speech_model_dir();
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file() && path.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("gguf")).unwrap_or(false) {
+                local_gguf.push(json!({
+                    "id": path.file_name().unwrap_or_default().to_string_lossy(),
+                    "path": path.to_string_lossy(),
+                    "source": "local",
+                }));
+            }
+        }
     }
-    let path_and_query = req.uri().path_and_query().map(|p| p.as_str().to_string()).unwrap_or_default();
-    let (parts, body) = req.into_parts();
-    let bytes = match http_body_util::BodyExt::collect(body).await {
-        Ok(c) => c.to_bytes(),
-        Err(e) => return (StatusCode::BAD_REQUEST, format!("Failed to read request body: {}", e)).into_response(),
-    };
-    forward_to_python(state, &path_and_query, parts.method, parts.headers, bytes).await
-}
 
-pub async fn purge_vram_handler(State(state): State<Arc<AppState>>, req: axum::extract::Request) -> Response {
-    pytorch_only(&state, req, "VRAM の解放").await
-}
-
-pub async fn preload_model_handler(State(state): State<Arc<AppState>>, req: axum::extract::Request) -> Response {
-    pytorch_only(&state, req, "モデルの事前読み込み").await
+    Json(json!({
+        "status": "ok",
+        "current_model": current_model,
+        "models_dir": dir.to_string_lossy(),
+        "catalog": catalog,
+        "local_files": local_gguf,
+    }))
+    .into_response()
 }

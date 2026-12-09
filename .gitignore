@@ -15,6 +15,7 @@ dist-ssr/
 # Tauri & Rust Build Output
 src-tauri/target/
 target/
+dist_release/
 *.exe
 bin/
 *.zip

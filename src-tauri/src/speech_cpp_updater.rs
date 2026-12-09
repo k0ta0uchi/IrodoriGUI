@@ -16,7 +16,7 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::python_manager::{add_backend_log, PythonServerState};
+use crate::backend_log::{add_backend_log, detect_app_root};
 use crate::speech_cpp::{resolve_binary, unique_stamp};
 use crate::voicevox::AppState;
 
@@ -26,7 +26,7 @@ const DOWNLOAD_URL_PREFIX: &str = "https://github.com/nyosegawa/speech.cpp/relea
 const USER_AGENT: &str = "IrodoriGUI-Updater/1.0";
 
 pub fn install_dir() -> PathBuf {
-    PythonServerState::detect_app_root().join("bin").join("speech_cpp")
+    detect_app_root().join("bin").join("speech_cpp")
 }
 
 /// `v1.2.3` from `speech --version` style output.

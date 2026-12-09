@@ -11,9 +11,8 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::server::ProxyConfig;
 use crate::speech_cpp::{
-    character_refs, duration_scale_for_speed_scale, is_speech_cpp_backend, output_dir, postprocess_wav, unique_stamp,
+    character_refs, duration_scale_for_speed_scale, output_dir, postprocess_wav, unique_stamp,
     GenerateResponse, PostProcess, SpeechCppConfig, SpeechCppSupervisor, SpeechError, StageTiming, SynthOptions,
     SynthesisQuery, TimingBreakdown,
 };
@@ -24,7 +23,6 @@ pub const DUMMY_PNG_BASE64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwC
 
 #[derive(Clone)]
 pub struct AppState {
-    pub proxy_config: Arc<ProxyConfig>,
     pub store: Arc<StateStore>,
     pub speech_cpp: Arc<SpeechCppSupervisor>,
 }
@@ -252,8 +250,7 @@ async fn sync_characters_handler(
     State(state): State<Arc<AppState>>,
     Json(characters): Json<Vec<Character>>,
 ) -> impl IntoResponse {
-    let target_port = state.proxy_config.target_port;
-    match state.store.save_characters(characters.clone(), Some(target_port)) {
+    match state.store.save_characters(characters.clone(), None) {
         Ok(_) => {
             state.speech_cpp.schedule_voice_sync(characters.clone(), state.store.get_settings());
             (StatusCode::OK, Json(json!({ "status": "ok", "count": characters.len() })))
@@ -280,80 +277,26 @@ async fn sync_settings_handler(
     let Some(update) = update.as_object() else {
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": "Invalid settings sync data: an object is required" })));
     };
-    let target_port = state.proxy_config.target_port;
     let previous = state.store.get_settings();
     let settings = merge_settings(&previous, update);
-    match state.store.save_settings(settings.clone(), Some(target_port)) {
+    match state.store.save_settings(settings.clone(), None) {
         Ok(_) => {
             apply_speech_cpp_settings_change(&state.speech_cpp, &state.store, &previous, &settings);
-            let backend = settings.get("inference_backend").and_then(|v| v.as_str()).unwrap_or("pytorch").to_string();
-            tokio::task::spawn_blocking(move || crate::python_manager::on_backend_selected(&backend));
             (StatusCode::OK, Json(json!({ "status": "ok", "settings": settings })))
         }
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))),
     }
 }
 
-/// React to a settings change: stop the resident server when speech.cpp is no longer the backend,
-/// and recompile / re-register voices when it becomes active or its binary/model/device/port changes.
+/// React to a settings change: recompile / re-register voices when binary/model/device/port changes.
 pub fn apply_speech_cpp_settings_change(
     speech_cpp: &Arc<SpeechCppSupervisor>,
     store: &Arc<StateStore>,
     previous: &Value,
     current: &Value,
 ) {
-    let was = is_speech_cpp_backend(previous);
-    let now = is_speech_cpp_backend(current);
-    if was && !now {
-        speech_cpp.stop_server();
-    }
-    if now && (!was || SpeechCppConfig::from_settings(previous) != SpeechCppConfig::from_settings(current)) {
+    if SpeechCppConfig::from_settings(previous) != SpeechCppConfig::from_settings(current) {
         speech_cpp.schedule_voice_sync(store.get_characters(), current.clone());
-    }
-}
-
-// Forward request directly to Python backend
-pub(crate) async fn forward_to_python(
-    state: &AppState,
-    path_and_query: &str,
-    method: axum::http::Method,
-    headers: axum::http::HeaderMap,
-    body: axum::body::Bytes,
-) -> axum::response::Response {
-    let target_url = format!("http://127.0.0.1:{}{}", state.proxy_config.target_port, path_and_query);
-    let mut req = state.proxy_config.client.request(method, &target_url);
-
-    for (name, val) in headers {
-        if let Some(hname) = name.filter(|n| !crate::server::is_unforwarded_request_header(n.as_str())) {
-            if let Ok(req_hname) = reqwest::header::HeaderName::from_bytes(hname.as_str().as_bytes()) {
-                if let Ok(req_hval) = reqwest::header::HeaderValue::from_bytes(val.as_bytes()) {
-                    req = req.header(req_hname, req_hval);
-                }
-            }
-        }
-    }
-
-    req = req.body(body);
-
-    match req.send().await {
-        Ok(resp) => {
-            let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-            let mut response_builder = axum::response::Response::builder().status(status);
-            if let Some(headers_mut) = response_builder.headers_mut() {
-                for (name, value) in resp.headers() {
-                    if let Ok(hname) = axum::http::HeaderName::from_bytes(name.as_str().as_bytes()) {
-                        if let Ok(hval) = axum::http::HeaderValue::from_bytes(value.as_bytes()) {
-                            headers_mut.insert(hname, hval);
-                        }
-                    }
-                }
-            }
-            let stream = resp.bytes_stream();
-            response_builder.body(axum::body::Body::from_stream(stream)).unwrap_or_else(|_| {
-                (StatusCode::INTERNAL_SERVER_ERROR, "Failed to build stream body").into_response()
-            })
-        }
-        Err(e) => crate::server::python_unavailable(state.proxy_config.target_port, &e),
     }
 }
 
@@ -398,11 +341,6 @@ async fn synthesis_handler(
     Query(query): Query<SynthesisQuery>,
     req: axum::extract::Request,
 ) -> axum::response::Response {
-    let uri = req.uri().clone();
-    let path_and_query = uri.path_and_query().map(|pq| pq.as_str()).unwrap_or("/synthesis").to_string();
-    let method = req.method().clone();
-    let headers = req.headers().clone();
-
     let body_bytes = match req.into_body().collect().await {
         Ok(collected) => collected.to_bytes(),
         Err(e) => return (StatusCode::BAD_REQUEST, format!("Failed to read request body: {}", e)).into_response(),
@@ -410,22 +348,17 @@ async fn synthesis_handler(
 
     let settings = state.store.get_settings();
 
-    // No characters at all: an error on either backend, never a silent default voice (D5)
+    // No characters at all: an error, never a silent default voice (D5)
     if state.store.get_characters().is_empty() {
-        let backend = settings.get("inference_backend").and_then(|v| v.as_str()).unwrap_or("pytorch");
         return (
             StatusCode::BAD_REQUEST,
             Json(json!({
                 "status": "error",
                 "error": "VOICEVOX 音声合成エラー: キャラクターが登録されていません。IrodoriGUI でキャラクターを作成してから合成してください。",
-                "backend": backend,
+                "backend": "speech_cpp",
             })),
         )
             .into_response();
-    }
-
-    if !is_speech_cpp_backend(&settings) {
-        return forward_to_python(&state, &path_and_query, method, headers, body_bytes).await;
     }
 
     // speech.cpp synthesis: handled entirely in Rust
@@ -487,11 +420,6 @@ async fn generate_handler(
     State(state): State<Arc<AppState>>,
     req: axum::extract::Request,
 ) -> axum::response::Response {
-    let uri = req.uri().clone();
-    let path_and_query = uri.path_and_query().map(|pq| pq.as_str()).unwrap_or("/api/generate").to_string();
-    let method = req.method().clone();
-    let headers = req.headers().clone();
-
     let body_bytes = match req.into_body().collect().await {
         Ok(collected) => collected.to_bytes(),
         Err(e) => return (StatusCode::BAD_REQUEST, format!("Failed to read request body: {}", e)).into_response(),
@@ -499,15 +427,6 @@ async fn generate_handler(
 
     let params: Value = serde_json::from_slice(&body_bytes).unwrap_or_else(|_| json!({}));
     let settings = state.store.get_settings();
-    let backend = params
-        .get("inference_backend")
-        .and_then(|v| v.as_str())
-        .or_else(|| settings.get("inference_backend").and_then(|v| v.as_str()))
-        .unwrap_or("pytorch");
-
-    if backend != "speech_cpp" {
-        return forward_to_python(&state, &path_and_query, method, headers, body_bytes).await;
-    }
 
     // speech.cpp UI generation: handled entirely in Rust
     let text = non_empty_str(params.get("text")).unwrap_or_else(|| "こんにちは！音声合成のテストです。".to_string());
@@ -546,15 +465,32 @@ async fn generate_handler(
         }
     }
 
+    let opt_f64 = |key: &str| -> Option<f64> {
+        params.get(key).or_else(|| settings.get(key)).and_then(|v| v.as_f64())
+    };
+    let opt_str = |key: &str| -> Option<String> {
+        non_empty_str(params.get(key)).or_else(|| non_empty_str(settings.get(key)))
+    };
+
     let seed = params.get("seed").and_then(|v| v.as_i64());
     let opts = SynthOptions {
         instructions: caption,
+        voice_caption: non_empty_str(params.get("voice_caption")),
+        original_audio: non_empty_str(params.get("original_audio")),
+        original_text: non_empty_str(params.get("original_text")),
         seed,
         speed: params.get("speed").and_then(|v| v.as_f64()),
         duration_scale: params.get("duration_scale").and_then(|v| v.as_f64()),
+        seconds: opt_f64("seconds").filter(|s| *s > 0.0),
         // Only an explicit speech.cpp `steps`; the GUI's num_steps / CFG sliders are PyTorch's.
         // The model profile fills in the rest (SynthOptions::with_model_defaults).
         steps: params.get("steps").and_then(|v| v.as_i64()),
+        cfg_scale_voice_caption: opt_f64("cfg_scale_voice_caption"),
+        cfg_scale_tag: opt_f64("cfg_scale_tag"),
+        cfg_guidance_mode: opt_str("cfg_guidance_mode"),
+        cfg_min_t_voice_caption: opt_f64("cfg_min_t_voice_caption"),
+        cfg_min_t_instructions: opt_f64("cfg_min_t_instructions"),
+        cfg_min_t_tag: opt_f64("cfg_min_t_tag"),
         ..Default::default()
     };
     let post = PostProcess::padding_from(Some(&params), &settings);
@@ -645,7 +581,7 @@ mod real_binary_tests {
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let app = create_router(1, store, speech.clone());
+        let app = create_router(store, speech.clone());
         tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
         });
