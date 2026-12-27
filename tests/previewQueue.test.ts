@@ -143,4 +143,19 @@ describe('previewQueue', () => {
     queue.enqueue('loud', 1.8);
     expect(made[0].volume).toBe(1);
   });
+
+  it('applies setMasterVolume immediately to playing and queued clips', () => {
+    const { queue, made } = setup();
+    queue.setMasterVolume(0.5);
+    expect(queue.getMasterVolume()).toBe(0.5);
+    queue.enqueue('1', 0.8);
+    queue.enqueue('2', 1.0);
+    expect(made[0].volume).toBeCloseTo(0.4, 5);
+
+    queue.setMasterVolume(0.25);
+    expect(made[0].volume).toBeCloseTo(0.2, 5);
+
+    made[0].finish();
+    expect(made[1].volume).toBeCloseTo(0.25, 5);
+  });
 });

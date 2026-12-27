@@ -35,6 +35,9 @@ export interface PreviewQueue {
   skip(): void;
   /** Stop playback and drop the queue. */
   clear(): void;
+  /** Set master playback volume multiplier (0.0 to 1.0) and apply immediately to active audio. */
+  setMasterVolume(volume: number): void;
+  getMasterVolume(): number;
   getState(): PreviewQueueState;
   /** Called on every state change; returns an unsubscribe function. */
   subscribe(listener: (state: PreviewQueueState) => void): () => void;
@@ -53,9 +56,13 @@ export function createPreviewQueue(
 ): PreviewQueue {
   const queue: Clip[] = [];
   let current: PlayableAudio | null = null;
+  let currentBaseVolume = 1;
   let currentLabel: string | null = null;
+  let masterVolume = 1;
   let paused = false;
   const listeners = new Set<(state: PreviewQueueState) => void>();
+
+  const clamp01 = (v: number) => Math.max(0, Math.min(1, Number.isFinite(v) ? v : 1));
 
   const getState = (): PreviewQueueState => ({
     isPlaying: current !== null,
@@ -73,12 +80,14 @@ export function createPreviewQueue(
     const next = queue.shift();
     if (!next) {
       current = null;
+      currentBaseVolume = 1;
       currentLabel = null;
       notify();
       return;
     }
     const audio = factory(next.url);
-    audio.volume = Math.max(0, Math.min(1, next.volume));
+    currentBaseVolume = clamp01(next.volume);
+    audio.volume = clamp01(currentBaseVolume * masterVolume);
     current = audio;
     currentLabel = next.label;
     const advance = () => {
@@ -145,6 +154,15 @@ export function createPreviewQueue(
       queue.length = 0;
       stopCurrent();
       notify();
+    },
+    setMasterVolume(volume) {
+      masterVolume = clamp01(volume);
+      if (current) {
+        current.volume = clamp01(currentBaseVolume * masterVolume);
+      }
+    },
+    getMasterVolume() {
+      return masterVolume;
     },
     getState,
     subscribe(listener) {

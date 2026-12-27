@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { splitTextIntoSegments } from '../src/utils/textSplitter';
+import { splitTextIntoSegments, stripIrodoriTags } from '../src/utils/textSplitter';
 
 describe('textSplitter - splitTextIntoSegments', () => {
   it('handles empty strings', () => {
@@ -54,5 +54,23 @@ describe('textSplitter - splitTextIntoSegments', () => {
     expect(splitTextIntoSegments('「えっ？本当？それは困ったなあ。」')).toEqual(['「えっ？本当？それは困ったなあ。」']);
     const longOne = 'あ'.repeat(120) + '。';
     expect(splitTextIntoSegments(longOne)).toEqual([longOne]);
+  });
+
+  it('keeps Irodori-TTS v5 scoped and inline tags intact when pasting', () => {
+    const sample =
+      '<soft>[gentle, reassuring]でしょ？[soft inhalation]明日もお仕事なのに夜更かしなんかしちゃったら、支障が出ちゃうもんね。</soft>';
+    expect(splitTextIntoSegments(sample)).toEqual([sample]);
+
+    const whisperSample = '<whisper>これは秘密の話。誰にも言わないでね。</whisper>';
+    expect(splitTextIntoSegments(whisperSample)).toEqual([whisperSample]);
+
+    const narration =
+      '[calm, measured narration]老人は、火のそばに腰を下ろすと、ゆっくりと語りはじめた。[pause][weary, breathy]「わしが若いころ、この森には、<emphasis>声を盗む鳥</emphasis>がおってな」';
+    const segs = splitTextIntoSegments(narration);
+    expect(segs.join('')).toBe(narration);
+    for (const seg of segs) {
+      expect(stripIrodoriTags(seg).trim().length).toBeGreaterThan(0);
+    }
+    expect(segs.some((s) => s.includes('<emphasis>声を盗む鳥</emphasis>'))).toBe(true);
   });
 });

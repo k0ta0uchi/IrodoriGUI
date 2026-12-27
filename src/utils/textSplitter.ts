@@ -21,7 +21,6 @@ const BRACKET_PAIRS: Record<string, string> = {
   '〈': '〉',
   '〔': '〕',
   '［': '］',
-  '[': ']',
   '{': '}',
   '｛': '｝',
   '“': '”',
@@ -29,6 +28,18 @@ const BRACKET_PAIRS: Record<string, string> = {
 
 const OPEN_BRACKETS = new Set<string>(Object.keys(BRACKET_PAIRS));
 const CLOSE_BRACKETS = new Set<string>(Object.values(BRACKET_PAIRS));
+
+// スコープタグ: <soft>...</soft>, <whisper>...</whisper>, <emphasis>...</emphasis> など
+const SCOPED_TAG_AT_START = /^<(\/?)([a-zA-Z][a-zA-Z0-9_-]*)>/;
+
+/**
+ * Irodori-TTS v5 のタグ（`[...]` 自由タグ・`<tag>...</tag>` スコープタグ）を除去した文字列を返します。
+ */
+export function stripIrodoriTags(text: string): string {
+  return text
+    .replace(/\[[^\]\n]*\]/g, '')
+    .replace(/<\/?[a-zA-Z][a-zA-Z0-9_-]*>/g, '');
+}
 
 // 文末終止符（括弧の外側でのみ分割候補となる）
 const TERMINATING_PUNCTUATION = /[。！？!?]/;
@@ -48,16 +59,20 @@ function matchEmojiAt(str: string, index: number): number {
 }
 
 /**
- * 独立した発話（意味のある文字/言葉を含む、あるいは括弧付きの発話）であるかを判定します。
+ * 独立した発話（タグを除いた上で意味のある文字/言葉を含む、あるいは括弧付きの発話）であるかを判定します。
  */
 function isStandaloneSegment(text: string): boolean {
-  const trimmed = text.trim();
+  const trimmed = stripIrodoriTags(text).trim();
   if (!trimmed) return false;
   // 言語文字（ひらがな、カタカナ、漢字、アルファベット等）や数字を含むか
   if (/[\p{L}\p{N}]/u.test(trimmed)) return true;
   // 括弧で囲まれた発話（例: 「……？」など、文字がなくても会話・セリフとして成立するもの）
   if (/^[「『（(【《〈〔].+[」』）)】》〉〕]$/u.test(trimmed)) return true;
   return false;
+}
+
+function isTagOnlySegment(text: string): boolean {
+  return text.trim().length > 0 && stripIrodoriTags(text).trim().length === 0;
 }
 
 export function splitTextIntoSegments(rawText: string): string[] {
@@ -69,6 +84,8 @@ export function splitTextIntoSegments(rawText: string): string[] {
   const rawSegments: string[] = [];
   let current = '';
   const bracketStack: string[] = [];
+  const scopedTagStack: string[] = [];
+  let inlineTagDepth = 0;
   let inDoubleQuote = false;
 
   let i = 0;
@@ -76,6 +93,47 @@ export function splitTextIntoSegments(rawText: string): string[] {
 
   while (i < n) {
     const char = text[i];
+
+    // [ ... ] 自由タグ（中身で分割せず、閉じた直後も分割確定しない）
+    if (char === '[') {
+      inlineTagDepth++;
+      current += char;
+      i++;
+      continue;
+    }
+    if (char === ']' && inlineTagDepth > 0) {
+      inlineTagDepth--;
+      current += char;
+      i++;
+      continue;
+    }
+
+    // <tag> / </tag> スコープタグ
+    if (char === '<') {
+      const tagMatch = text.slice(i).match(SCOPED_TAG_AT_START);
+      if (tagMatch) {
+        const isClosing = tagMatch[1] === '/';
+        const tagName = tagMatch[2].toLowerCase();
+        if (isClosing) {
+          const idx = scopedTagStack.lastIndexOf(tagName);
+          if (idx !== -1) {
+            scopedTagStack.splice(idx, 1);
+          }
+        } else {
+          scopedTagStack.push(tagName);
+        }
+        current += tagMatch[0];
+        i += tagMatch[0].length;
+        continue;
+      }
+    }
+
+    // インラインタグまたはスコープタグの内側では分割しない
+    if (inlineTagDepth > 0 || scopedTagStack.length > 0) {
+      current += char;
+      i++;
+      continue;
+    }
 
     // 半角ダブルクォートのトグルハンドリング
     if (char === '"') {
@@ -236,34 +294,37 @@ export function splitTextIntoSegments(rawText: string): string[] {
     rawSegments.push(current.trim());
   }
 
-  // フェーズ 2: 記号・絵文字のみのセグメントのマージ処理
-  // - 記号・絵文字だけのセグメントを作らない。
-  // - 末尾の表現は前へ、開き括弧など導入の表現は後ろへ結合する。
-  // - 入力全体が記号・絵文字だけなら、そのまま1件として残す。
+  // フェーズ 2: タグ・記号・絵文字のみのセグメントのマージ処理
+  // - タグのみ（例: `[calm]`）は後ろの発話を修飾するため次のセグメントの先頭へ結合する（末尾にある場合のみ前へ）。
+  // - 記号・絵文字のみのセグメントは直前のセグメントの末尾へ結合する。
   const mergedSegments: string[] = [];
+  let pendingLeadingPrefix = '';
 
   for (const seg of rawSegments) {
     const trimmed = seg.trim();
     if (!trimmed) continue;
 
     if (isStandaloneSegment(trimmed)) {
-      mergedSegments.push(trimmed);
+      mergedSegments.push(pendingLeadingPrefix + trimmed);
+      pendingLeadingPrefix = '';
+    } else if (isTagOnlySegment(trimmed)) {
+      pendingLeadingPrefix += trimmed;
     } else {
       // 記号や絵文字のみのセグメント
-      if (mergedSegments.length > 0) {
-        // 直前のセグメントの末尾に結合（日本語文では余計な空白を挟まず自然に結合）
+      if (mergedSegments.length > 0 && !pendingLeadingPrefix) {
         mergedSegments[mergedSegments.length - 1] += trimmed;
       } else {
-        // 先頭の場合は一旦追加
-        mergedSegments.push(trimmed);
+        pendingLeadingPrefix += trimmed;
       }
     }
   }
 
-  // 先頭のセグメントが記号・絵文字のみで、後続がある場合は次のセグメントの先頭にマージ
-  if (mergedSegments.length > 1 && !isStandaloneSegment(mergedSegments[0])) {
-    const first = mergedSegments.shift()!;
-    mergedSegments[0] = first + mergedSegments[0];
+  if (pendingLeadingPrefix) {
+    if (mergedSegments.length > 0) {
+      mergedSegments[mergedSegments.length - 1] += pendingLeadingPrefix;
+    } else {
+      mergedSegments.push(pendingLeadingPrefix);
+    }
   }
 
   // フェーズ 3: 長すぎるセグメント（長いかぎ括弧のセリフなど）を内側の文末で分ける
@@ -277,19 +338,80 @@ export const SMALL_SEGMENT_CHARS = 25;
 /** 短い断片を結合したまとまりの上限（speech.cpp 版の 1 リクエストの上限と同じ）。 */
 const MAX_MERGED_SEGMENT_CHARS = 100;
 
-// 文末記号の連なり（閉じ括弧・三点リーダー等を含む）までを1文とする
-const SENTENCE_REGEX = /[^。！？!?]*[。！？!?]+[。！？!?…‥.ー〜~～」』）)】》〉〕”'’]*/gu;
+/**
+ * 長いセグメントをタグの内側（`[...]` や `<tag>...</tag>`）を壊さずに文末単位へ分解します。
+ */
+function splitSentencesPreservingTags(segment: string): string[] {
+  const sentences: string[] = [];
+  let current = '';
+  let inlineTagDepth = 0;
+  const scopedTagStack: string[] = [];
+  let i = 0;
+  const n = segment.length;
+
+  while (i < n) {
+    const char = segment[i];
+
+    if (char === '[') {
+      inlineTagDepth++;
+      current += char;
+      i++;
+      continue;
+    }
+    if (char === ']' && inlineTagDepth > 0) {
+      inlineTagDepth--;
+      current += char;
+      i++;
+      continue;
+    }
+    if (char === '<') {
+      const tagMatch = segment.slice(i).match(SCOPED_TAG_AT_START);
+      if (tagMatch) {
+        const isClosing = tagMatch[1] === '/';
+        const tagName = tagMatch[2].toLowerCase();
+        if (isClosing) {
+          const idx = scopedTagStack.lastIndexOf(tagName);
+          if (idx !== -1) scopedTagStack.splice(idx, 1);
+        } else {
+          scopedTagStack.push(tagName);
+        }
+        current += tagMatch[0];
+        i += tagMatch[0].length;
+        continue;
+      }
+    }
+
+    if (inlineTagDepth === 0 && scopedTagStack.length === 0 && TERMINATING_PUNCTUATION.test(char)) {
+      current += char;
+      i++;
+      while (i < n && TRAILING_PUNCT_REGEX.test(segment[i])) {
+        current += segment[i];
+        i++;
+      }
+      sentences.push(current);
+      current = '';
+      continue;
+    }
+
+    current += char;
+    i++;
+  }
+
+  if (current) {
+    sentences.push(current);
+  }
+  return sentences;
+}
 
 /**
  * LONG_SEGMENT_CHARS を超えるセグメントを、内側の文末で LONG_SEGMENT_CHARS 以内のまとまりに分けます。
  * 文字は一切足さないので、分けた結果をつなげると元に戻ります（開き括弧は先頭、閉じ括弧は末尾のまとまりに残る）。
  * SMALL_SEGMENT_CHARS 未満の断片は、収まる範囲で隣のまとまりに結合します。
+ * `[...]` や `<tag>...</tag>` の内側では分割しません。
  */
 export function splitLongSegment(segment: string): string[] {
   if (segment.length <= LONG_SEGMENT_CHARS) return [segment];
-  const sentences: string[] = [...(segment.match(SENTENCE_REGEX) ?? [])];
-  const rest = segment.slice(sentences.join('').length);
-  if (rest) sentences.push(rest);
+  const sentences = splitSentencesPreservingTags(segment);
   if (sentences.length <= 1) return [segment];
 
   const chunks: string[] = [];

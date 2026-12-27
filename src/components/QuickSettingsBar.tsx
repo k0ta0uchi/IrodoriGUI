@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Sliders, Zap, Volume2, Sparkles, Dices, ChevronDown, ChevronUp, FastForward, ExternalLink, Save } from 'lucide-react';
 import { GenerationParams } from '../types';
 import { loadQuickPresets, updateQuickPresetSlot, QuickPreset } from '../utils/quickPresets';
+import { isSpeechCppMfModel, speechCppModelProfile, speechCppStepsConfig } from '../utils/speechCppModels';
 
 interface QuickSettingsBarProps {
   params: GenerationParams;
@@ -42,10 +43,17 @@ export const QuickSettingsBar: React.FC<QuickSettingsBarProps> = ({
   };
 
   const durationScale = params.duration_scale ?? 1.0;
-  const speakerCfg = params.cfg_scale_speaker ?? 2.2;
-  const textCfg = params.cfg_scale_text ?? 2.0;
-  const captionCfg = params.cfg_scale_caption ?? 2.0;
-  const numSteps = params.num_steps ?? 25;
+  const speakerCfg = params.cfg_scale_speaker ?? 5.0;
+  const textCfg = params.cfg_scale_text ?? 3.0;
+  const captionCfg = params.cfg_scale_caption ?? 3.5;
+  const numSteps = params.num_steps ?? 16;
+  const modelProfile = speechCppModelProfile(params.speech_cpp_model);
+  const isMfModel = isSpeechCppMfModel(params.speech_cpp_model);
+  const stepsConfig = speechCppStepsConfig(params.speech_cpp_model);
+  const stepsEditable = stepsConfig.editable;
+  const displaySteps = stepsEditable
+    ? Math.min(stepsConfig.max, Math.max(stepsConfig.min, numSteps))
+    : stepsConfig.defaultSteps;
   const seed = params.seed ?? 42;
   const trimTail = params.trim_tail ?? false;
 
@@ -347,6 +355,7 @@ export const QuickSettingsBar: React.FC<QuickSettingsBarProps> = ({
                 padding: '12px',
                 borderRadius: 'var(--radius-inputs)',
                 border: '1px solid rgba(255, 255, 255, 0.05)',
+                opacity: isMfModel ? 0.55 : 1,
               }}
             >
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
@@ -355,27 +364,29 @@ export const QuickSettingsBar: React.FC<QuickSettingsBarProps> = ({
                   話者類似度 (Speaker CFG)
                 </span>
                 <span style={{ fontSize: '12px', fontWeight: 700, color: '#60a5fa' }}>
-                  {speakerCfg.toFixed(1)}
+                  {isMfModel ? 'MF 自動設定' : speakerCfg.toFixed(1)}
                 </span>
               </div>
               <input
                 type="range"
                 min={1.0}
-                max={5.0}
-                step={0.1}
+                max={10.0}
+                step={0.5}
+                disabled={isMfModel}
                 value={speakerCfg}
                 onChange={(e) => updateParam('cfg_scale_speaker', parseFloat(e.target.value))}
-                style={{ width: '100%', accentColor: '#3b82f6', cursor: 'pointer', marginBottom: '8px' }}
+                style={{ width: '100%', accentColor: '#3b82f6', cursor: isMfModel ? 'not-allowed' : 'pointer', marginBottom: '8px' }}
               />
               <div style={{ display: 'flex', gap: '6px' }}>
                 {[
-                  { label: '自然 1.8', val: 1.8 },
-                  { label: '標準 2.2', val: 2.2 },
-                  { label: '声真似強化 3.0', val: 3.0 },
+                  { label: '自然 3.0', val: 3.0 },
+                  { label: '標準 5.0', val: 5.0 },
+                  { label: '強め 7.0', val: 7.0 },
                 ].map((item) => (
                   <button
                     key={item.val}
                     type="button"
+                    disabled={isMfModel}
                     onClick={() => updateParam('cfg_scale_speaker', item.val)}
                     style={{
                       flex: 1,
@@ -385,7 +396,7 @@ export const QuickSettingsBar: React.FC<QuickSettingsBarProps> = ({
                       border: Math.abs(speakerCfg - item.val) < 0.05 ? '1px solid #3b82f6' : '1px solid var(--color-graphite)',
                       background: Math.abs(speakerCfg - item.val) < 0.05 ? 'rgba(59, 130, 246, 0.2)' : 'var(--color-surface)',
                       color: Math.abs(speakerCfg - item.val) < 0.05 ? 'var(--color-paper)' : 'var(--color-mist)',
-                      cursor: 'pointer',
+                      cursor: isMfModel ? 'not-allowed' : 'pointer',
                       transition: 'all 0.15s ease',
                     }}
                   >
@@ -402,6 +413,7 @@ export const QuickSettingsBar: React.FC<QuickSettingsBarProps> = ({
                 padding: '12px',
                 borderRadius: 'var(--radius-inputs)',
                 border: '1px solid rgba(255, 255, 255, 0.05)',
+                opacity: !stepsEditable ? 0.55 : 1,
               }}
             >
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
@@ -410,37 +422,46 @@ export const QuickSettingsBar: React.FC<QuickSettingsBarProps> = ({
                   推論ステップ数 (Steps)
                 </span>
                 <span style={{ fontSize: '12px', fontWeight: 700, color: '#4ade80' }}>
-                  {numSteps} steps
+                  {!stepsEditable ? `${stepsConfig.defaultSteps} steps (固定)` : `${displaySteps} steps`}
                 </span>
               </div>
               <input
                 type="range"
-                min={10}
-                max={50}
+                min={stepsConfig.min}
+                max={stepsConfig.max}
                 step={1}
-                value={numSteps}
+                disabled={!stepsEditable}
+                value={displaySteps}
                 onChange={(e) => updateParam('num_steps', parseInt(e.target.value, 10))}
-                style={{ width: '100%', accentColor: '#22c55e', cursor: 'pointer', marginBottom: '8px' }}
+                style={{ width: '100%', accentColor: '#22c55e', cursor: !stepsEditable ? 'not-allowed' : 'pointer', marginBottom: '8px' }}
               />
               <div style={{ display: 'flex', gap: '6px' }}>
-                {[
-                  { label: '⚡ 最速 15', val: 15 },
-                  { label: '🚀 標準 25', val: 25 },
-                  { label: '💎 高品質 35', val: 35 },
-                ].map((item) => (
+                {(modelProfile === 'v5-mf'
+                  ? [
+                      { label: '⚡ 2 steps', val: 2 },
+                      { label: '🚀 3 steps', val: 3 },
+                      { label: '💎 4 steps', val: 4 },
+                    ]
+                  : [
+                      { label: '⚡ 通常 16', val: 16 },
+                      { label: '🚀 バランス 25', val: 25 },
+                      { label: '💎 v5標準 40', val: 40 },
+                    ]
+                ).map((item) => (
                   <button
                     key={item.val}
                     type="button"
+                    disabled={!stepsEditable}
                     onClick={() => updateParam('num_steps', item.val)}
                     style={{
                       flex: 1,
                       padding: '4px 6px',
                       fontSize: '11px',
                       borderRadius: '4px',
-                      border: numSteps === item.val ? '1px solid #22c55e' : '1px solid var(--color-graphite)',
-                      background: numSteps === item.val ? 'rgba(34, 197, 94, 0.2)' : 'var(--color-surface)',
-                      color: numSteps === item.val ? 'var(--color-paper)' : 'var(--color-mist)',
-                      cursor: 'pointer',
+                      border: displaySteps === item.val ? '1px solid #22c55e' : '1px solid var(--color-graphite)',
+                      background: displaySteps === item.val ? 'rgba(34, 197, 94, 0.2)' : 'var(--color-surface)',
+                      color: displaySteps === item.val ? 'var(--color-paper)' : 'var(--color-mist)',
+                      cursor: !stepsEditable ? 'not-allowed' : 'pointer',
                       transition: 'all 0.15s ease',
                     }}
                   >
@@ -458,6 +479,7 @@ export const QuickSettingsBar: React.FC<QuickSettingsBarProps> = ({
                   padding: '12px',
                   borderRadius: 'var(--radius-inputs)',
                   border: '1px solid rgba(255, 255, 255, 0.05)',
+                  opacity: isMfModel ? 0.55 : 1,
                 }}
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
@@ -466,27 +488,29 @@ export const QuickSettingsBar: React.FC<QuickSettingsBarProps> = ({
                     演技・感情プロンプト影響度 (Caption CFG)
                   </span>
                   <span style={{ fontSize: '12px', fontWeight: 700, color: '#f472b6' }}>
-                    {captionCfg.toFixed(1)}
+                    {isMfModel ? 'MF 自動設定' : captionCfg.toFixed(1)}
                   </span>
                 </div>
                 <input
                   type="range"
                   min={1.0}
-                  max={4.0}
+                  max={7.0}
                   step={0.1}
+                  disabled={isMfModel}
                   value={captionCfg}
                   onChange={(e) => updateParam('cfg_scale_caption', parseFloat(e.target.value))}
-                  style={{ width: '100%', accentColor: '#ec4899', cursor: 'pointer', marginBottom: '8px' }}
+                  style={{ width: '100%', accentColor: '#ec4899', cursor: isMfModel ? 'not-allowed' : 'pointer', marginBottom: '8px' }}
                 />
                 <div style={{ display: 'flex', gap: '6px' }}>
                   {[
-                    { label: '控えめ 1.5', val: 1.5 },
-                    { label: '標準 2.0', val: 2.0 },
-                    { label: '強烈 2.8', val: 2.8 },
+                    { label: '標準 3.0', val: 3.0 },
+                    { label: '強め 4.0', val: 4.0 },
+                    { label: 'v5標準 5.0', val: 5.0 },
                   ].map((item) => (
                     <button
                       key={item.val}
                       type="button"
+                      disabled={isMfModel}
                       onClick={() => updateParam('cfg_scale_caption', item.val)}
                       style={{
                         flex: 1,
@@ -496,7 +520,7 @@ export const QuickSettingsBar: React.FC<QuickSettingsBarProps> = ({
                         border: Math.abs(captionCfg - item.val) < 0.05 ? '1px solid #ec4899' : '1px solid var(--color-graphite)',
                         background: Math.abs(captionCfg - item.val) < 0.05 ? 'rgba(236, 72, 153, 0.2)' : 'var(--color-surface)',
                         color: Math.abs(captionCfg - item.val) < 0.05 ? 'var(--color-paper)' : 'var(--color-mist)',
-                        cursor: 'pointer',
+                        cursor: isMfModel ? 'not-allowed' : 'pointer',
                         transition: 'all 0.15s ease',
                       }}
                     >
@@ -512,6 +536,7 @@ export const QuickSettingsBar: React.FC<QuickSettingsBarProps> = ({
                   padding: '12px',
                   borderRadius: 'var(--radius-inputs)',
                   border: '1px solid rgba(255, 255, 255, 0.05)',
+                  opacity: isMfModel ? 0.55 : 1,
                 }}
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
@@ -520,27 +545,29 @@ export const QuickSettingsBar: React.FC<QuickSettingsBarProps> = ({
                     滑舌・発音明瞭度 (Text CFG)
                   </span>
                   <span style={{ fontSize: '12px', fontWeight: 700, color: '#fbbf24' }}>
-                    {textCfg.toFixed(1)}
+                    {isMfModel ? 'MF 自動設定' : textCfg.toFixed(1)}
                   </span>
                 </div>
                 <input
                   type="range"
                   min={1.0}
-                  max={4.0}
+                  max={7.0}
                   step={0.1}
+                  disabled={isMfModel}
                   value={textCfg}
                   onChange={(e) => updateParam('cfg_scale_text', parseFloat(e.target.value))}
-                  style={{ width: '100%', accentColor: '#f59e0b', cursor: 'pointer', marginBottom: '8px' }}
+                  style={{ width: '100%', accentColor: '#f59e0b', cursor: isMfModel ? 'not-allowed' : 'pointer', marginBottom: '8px' }}
                 />
                 <div style={{ display: 'flex', gap: '6px' }}>
                   {[
-                    { label: '自然 1.5', val: 1.5 },
-                    { label: '標準 2.0', val: 2.0 },
-                    { label: '明瞭 2.5', val: 2.5 },
+                    { label: '自然 2.0', val: 2.0 },
+                    { label: '標準 3.0', val: 3.0 },
+                    { label: '明瞭 4.0', val: 4.0 },
                   ].map((item) => (
                     <button
                       key={item.val}
                       type="button"
+                      disabled={isMfModel}
                       onClick={() => updateParam('cfg_scale_text', item.val)}
                       style={{
                         flex: 1,
@@ -550,7 +577,7 @@ export const QuickSettingsBar: React.FC<QuickSettingsBarProps> = ({
                         border: Math.abs(textCfg - item.val) < 0.05 ? '1px solid #f59e0b' : '1px solid var(--color-graphite)',
                         background: Math.abs(textCfg - item.val) < 0.05 ? 'rgba(245, 158, 11, 0.2)' : 'var(--color-surface)',
                         color: Math.abs(textCfg - item.val) < 0.05 ? 'var(--color-paper)' : 'var(--color-mist)',
-                        cursor: 'pointer',
+                        cursor: isMfModel ? 'not-allowed' : 'pointer',
                         transition: 'all 0.15s ease',
                       }}
                     >

@@ -8,10 +8,11 @@ import { getApiUrl, getFileUrl } from '../utils/backendUrl';
 interface SegmentAudioBarProps {
   filePath: string;
   defaultFileName?: string;
+  masterVolume?: number;
   onNormalized?: (newPath: string) => void;
 }
 
-export const SegmentAudioBar: React.FC<SegmentAudioBarProps> = ({ filePath, defaultFileName, onNormalized }) => {
+export const SegmentAudioBar: React.FC<SegmentAudioBarProps> = ({ filePath, defaultFileName, masterVolume = 1.0, onNormalized }) => {
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
@@ -27,6 +28,7 @@ export const SegmentAudioBar: React.FC<SegmentAudioBarProps> = ({ filePath, defa
   useEffect(() => {
     const audio = new Audio(audioUrl);
     audio.loop = isLoop;
+    audio.volume = Math.max(0, Math.min(1, masterVolume));
     audioRef.current = audio;
 
     audio.onloadedmetadata = () => {
@@ -53,6 +55,12 @@ export const SegmentAudioBar: React.FC<SegmentAudioBarProps> = ({ filePath, defa
       audioRef.current = null;
     };
   }, [filePath]);
+
+  useEffect(() => {
+    if (audioRef.current) {
+      audioRef.current.volume = Math.max(0, Math.min(1, masterVolume));
+    }
+  }, [masterVolume]);
 
   const togglePlay = () => {
     if (!audioRef.current) return;

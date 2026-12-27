@@ -84,7 +84,7 @@ import { mergeAdjacentSegments } from '../utils/segmentMerge';
 import { getApiUrl, getFileUrl } from '../utils/backendUrl';
 import { batchExportAudio, ensureAudioFile, saveTextFile } from '../utils/fileIo';
 import { createPreviewQueue, PreviewQueue, PreviewQueueState } from '../utils/previewQueue';
-import { speechCppModelProfile } from '../utils/speechCppModels';
+import { isSpeechCppV5Model, supportsSpeechCppVoiceCaption } from '../utils/speechCppModels';
 import { stripQuotesFromSegments, wrapQuotesOnSegments } from '../utils/quoteNormalizer';
 import {
   isSegmentOverlength,
@@ -356,7 +356,8 @@ export const TTSView: React.FC<TTSViewProps> = ({
   const [voiceCaption, setVoiceCaption] = useState<string>('');
   const [continueFromPrevious, setContinueFromPrevious] = useState<boolean>(false);
   const [showCaptionSection, setShowCaptionSection] = useState<boolean>(false);
-  const isSpeechCppV5 = params.inference_backend === 'speech_cpp' && speechCppModelProfile(params.speech_cpp_model) === 'v5';
+  const isSpeechCppV5 = params.inference_backend === 'speech_cpp' && isSpeechCppV5Model(params.speech_cpp_model);
+  const supportsVoiceCaption = params.inference_backend === 'speech_cpp' && supportsSpeechCppVoiceCaption(params.speech_cpp_model);
 
   // Prompt history state
   const [promptHistory, setPromptHistory] = useState<PromptHistoryEntry[]>(() => {
@@ -550,9 +551,30 @@ export const TTSView: React.FC<TTSViewProps> = ({
   const isBatchSynthesizingRef = useRef<boolean>(false);
   // 一括生成中に停止したら、その一括生成で後から生成される音声も自動再生しない（次の一括生成で解除）
   const isBatchPreviewStoppedRef = useRef<boolean>(false);
+  const batchCancelledRef = useRef<boolean>(false);
+  const batchRunIdRef = useRef<number>(0);
+  const currentPlayingSegVolumeRef = useRef<number>(1.0);
+  const [masterVolume, setMasterVolume] = useState<number>(() => {
+    const saved = parseFloat(localStorage.getItem('irodori_gui_master_volume') || '1');
+    return Number.isFinite(saved) ? Math.max(0, Math.min(1, saved)) : 1.0;
+  });
+  const [isMasterMuted, setIsMasterMuted] = useState<boolean>(false);
+  const effectiveMasterVolume = isMasterMuted ? 0 : masterVolume;
+  const effectiveMasterVolumeRef = useRef<number>(effectiveMasterVolume);
+  effectiveMasterVolumeRef.current = effectiveMasterVolume;
   const [previewState, setPreviewState] = useState<PreviewQueueState>(() => previewQueueRef.current!.getState());
   useEffect(() => {
+    localStorage.setItem('irodori_gui_master_volume', String(masterVolume));
+  }, [masterVolume]);
+  useEffect(() => {
+    previewQueueRef.current?.setMasterVolume(effectiveMasterVolume);
+    if (audioRef.current) {
+      audioRef.current.volume = Math.max(0, Math.min(1, currentPlayingSegVolumeRef.current * effectiveMasterVolume));
+    }
+  }, [effectiveMasterVolume]);
+  useEffect(() => {
     const queue = previewQueueRef.current!;
+    queue.setMasterVolume(effectiveMasterVolumeRef.current);
     const unsubscribe = queue.subscribe(setPreviewState);
     return () => {
       unsubscribe();
@@ -1173,7 +1195,9 @@ export const TTSView: React.FC<TTSViewProps> = ({
         ? currentSeg.outputPath!
         : getFileUrl(currentSeg.outputPath!);
       const audio = new Audio(url);
-      audio.volume = Math.min(1.0, currentSeg.volume ?? 1.0);
+      const segVol = Math.min(1.0, currentSeg.volume ?? 1.0);
+      currentPlayingSegVolumeRef.current = segVol;
+      audio.volume = Math.max(0, Math.min(1, segVol * effectiveMasterVolumeRef.current));
       audioRef.current = audio;
 
       audio.onended = () => {
@@ -1517,7 +1541,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
   };
 
   // Single Segment Synthesis
-  const handleSynthesizeSingle = async (segId: string) => {
+  const handleSynthesizeSingle = async (segId: string, options?: { batchRunId?: number }) => {
     const seg = segments.find((s) => s.id === segId);
     if (!seg || !seg.text.trim()) return;
 
@@ -1572,7 +1596,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
     const candidates = await onGenerate({
       text: textToSynthesize,
       caption: finalCaption,
-      voice_caption: isSpeechCppV5 && !hasReferenceVoice && voiceCaption.trim() ? voiceCaption.trim() : undefined,
+      voice_caption: supportsVoiceCaption && !hasReferenceVoice && voiceCaption.trim() ? voiceCaption.trim() : undefined,
       original_audio: origAudio,
       original_text: origText,
       duration_scale: finalDurationScale,
@@ -1593,8 +1617,11 @@ export const TTSView: React.FC<TTSViewProps> = ({
       );
       setSelectedSegmentIds((prev) => new Set([...prev, segId]));
 
-      // 自動プレビュー再生（重ならないよう 1 本ずつ）
-      const previewStopped = isBatchSynthesizingRef.current && isBatchPreviewStoppedRef.current;
+      // 一括生成が停止済みなら自動再生キューに積まない
+      const batchStopped =
+        options?.batchRunId !== undefined &&
+        (batchCancelledRef.current || batchRunIdRef.current !== options.batchRunId);
+      const previewStopped = batchStopped || (isBatchSynthesizingRef.current && isBatchPreviewStoppedRef.current);
       if (autoPreview && previewQueueRef.current && !previewStopped) {
         try {
           const audioUrl = getFileUrl(generatedAudioPath);
@@ -1686,28 +1713,50 @@ export const TTSView: React.FC<TTSViewProps> = ({
     }
   };
 
+  // Stop Batch Synthesis & Playback immediately
+  const handleStopBatchSynthesis = () => {
+    batchCancelledRef.current = true;
+    batchRunIdRef.current += 1;
+    isBatchPreviewStoppedRef.current = true;
+    isBatchSynthesizingRef.current = false;
+    previewQueueRef.current?.clear();
+    handleStopAll();
+    setBatchProgress(null);
+    setSegments((prev) =>
+      prev.map((s) =>
+        s.status === 'generating' ? { ...s, status: s.outputPath ? 'done' : 'idle' } : s
+      )
+    );
+  };
+
   // Batch Synthesis All Segments with Realtime Progress
   const handleSynthesizeAll = async () => {
     const validSegs = segments.filter((s) => s.text.trim() && !s.muted && !s.isSilence);
     if (validSegs.length === 0) return;
 
     previewQueueRef.current?.clear();
+    batchCancelledRef.current = false;
+    const runId = ++batchRunIdRef.current;
     isBatchPreviewStoppedRef.current = false;
     isBatchSynthesizingRef.current = true;
     try {
       for (let i = 0; i < validSegs.length; i++) {
+        if (batchCancelledRef.current || batchRunIdRef.current !== runId) break;
         const seg = validSegs[i];
         setBatchProgress({
           current: i + 1,
           total: validSegs.length,
           activeText: seg.text.slice(0, 24) + (seg.text.length > 24 ? '...' : ''),
         });
-        await handleSynthesizeSingle(seg.id);
+        await handleSynthesizeSingle(seg.id, { batchRunId: runId });
+        if (batchCancelledRef.current || batchRunIdRef.current !== runId) break;
       }
     } finally {
-      isBatchSynthesizingRef.current = false;
-      isBatchPreviewStoppedRef.current = false;
-      setBatchProgress(null);
+      if (batchRunIdRef.current === runId) {
+        isBatchSynthesizingRef.current = false;
+        isBatchPreviewStoppedRef.current = false;
+        setBatchProgress(null);
+      }
     }
   };
 
@@ -2135,7 +2184,9 @@ export const TTSView: React.FC<TTSViewProps> = ({
               <div style={{ marginTop: '4px', padding: '10px', borderRadius: 'var(--radius-inputs)', background: 'rgba(0, 245, 212, 0.04)', border: '1px solid rgba(0, 245, 212, 0.2)', display: 'flex', flexDirection: 'column', gap: '8px' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '6px' }}>
                   <span style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--color-signal-teal)' }}>
-                    Irodori-TTS v5 機能（声質説明・継続発話・タグ記法）
+                    {supportsVoiceCaption
+                      ? 'Irodori-TTS v5 機能（声質説明・継続発話・タグ記法）'
+                      : 'Irodori-TTS v5-MF 機能（継続発話・タグ記法 ※声質説明は非対応）'}
                   </span>
                   <span style={{ fontSize: '10.5px', color: 'var(--color-ash)' }}>
                     タグ例: [calm] / [pause] / &lt;whisper&gt;...&lt;/whisper&gt; / &lt;emphasis&gt;...&lt;/emphasis&gt;
@@ -2143,20 +2194,22 @@ export const TTSView: React.FC<TTSViewProps> = ({
                 </div>
                 <div>
                   <label className="input-label" style={{ fontSize: '11px' }}>
-                    声質説明 (voice_caption ※参照音声なし時のみ有効)
+                    声質説明 (voice_caption ※v5 通常版・参照音声なし時のみ有効)
                   </label>
                   <input
                     type="text"
                     className="styled-input"
-                    disabled={Boolean(selectedCharId || refWavs.length > 0 || speakerEmbed)}
+                    disabled={!supportsVoiceCaption || Boolean(selectedCharId || refWavs.length > 0 || speakerEmbed)}
                     value={voiceCaption}
                     onChange={(e) => setVoiceCaption(e.target.value)}
                     placeholder={
-                      selectedCharId || refWavs.length > 0 || speakerEmbed
-                        ? '参照音声・キャラクター選択中は無効（話し方は上の指示欄に入力）'
-                        : '例: 落ち着いた低い声の中年男性（上の欄には話し方を入力）'
+                      !supportsVoiceCaption
+                        ? 'v5-MF モデルは voice_caption 非対応です（参照音声を使用するか v5 通常版を選択）'
+                        : selectedCharId || refWavs.length > 0 || speakerEmbed
+                          ? '参照音声・キャラクター選択中は無効（話し方は上の指示欄に入力）'
+                          : '例: 落ち着いた低い声の中年男性（上の欄には話し方を入力）'
                     }
-                    style={{ width: '100%', fontSize: '11.5px', opacity: selectedCharId || refWavs.length > 0 || speakerEmbed ? 0.55 : 1 }}
+                    style={{ width: '100%', fontSize: '11.5px', opacity: !supportsVoiceCaption || selectedCharId || refWavs.length > 0 || speakerEmbed ? 0.55 : 1 }}
                   />
                 </div>
                 <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '11.5px', color: 'var(--color-mist)', cursor: 'pointer' }}>
@@ -3910,6 +3963,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
                       <span>生成完了</span>
                       <SegmentAudioBar
                         filePath={seg.outputPath}
+                        masterVolume={effectiveMasterVolume}
                         defaultFileName={`${String(idx + 1).padStart(3, '0')}_${((characters.find((c) => c.speaker_id === seg.speakerId) || (selectedCharId ? characters.find((c) => c.id === selectedCharId) : undefined))?.name || '話者').replace(/[/\\?%*:|"<>]/g, '')}_${(seg.text.slice(0, 10)).replace(/[/\\?%*:|"<>]/g, '').trim() || 'audio'}.wav`}
                         onNormalized={(newPath) => {
                           setSegments((prev) =>
@@ -4159,8 +4213,11 @@ export const TTSView: React.FC<TTSViewProps> = ({
             onTogglePause={() => (previewState.isPaused ? previewQueueRef.current?.resume() : previewQueueRef.current?.pause())}
             onSkip={() => previewQueueRef.current?.skip()}
             onStop={() => {
-              previewQueueRef.current?.clear();
-              if (isBatchSynthesizingRef.current) isBatchPreviewStoppedRef.current = true;
+              if (isBatchSynthesizingRef.current) {
+                handleStopBatchSynthesis();
+              } else {
+                previewQueueRef.current?.clear();
+              }
             }}
           />
         </div>
@@ -4245,6 +4302,55 @@ export const TTSView: React.FC<TTSViewProps> = ({
             <span>行追従</span>
           </label>
 
+          <div
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px',
+              padding: '4px 8px',
+              borderRadius: 'var(--radius-inputs)',
+              background: 'var(--color-obsidian)',
+              border: '1px solid var(--color-graphite)',
+              flexShrink: 0,
+            }}
+            title={`再生音量: ${Math.round(effectiveMasterVolume * 100)}%`}
+          >
+            <button
+              type="button"
+              onClick={() => setIsMasterMuted((m) => !m)}
+              aria-label={isMasterMuted ? 'ミュート解除' : 'ミュート'}
+              title={isMasterMuted ? 'ミュート解除' : 'ミュート'}
+              style={{
+                background: 'transparent',
+                border: 'none',
+                padding: 0,
+                display: 'inline-flex',
+                alignItems: 'center',
+                color: isMasterMuted || masterVolume === 0 ? 'var(--color-coral-red)' : 'var(--color-acid-lime)',
+                cursor: 'pointer',
+              }}
+            >
+              {isMasterMuted || masterVolume === 0 ? <VolumeX size={14} /> : <Volume2 size={14} />}
+            </button>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.01}
+              value={effectiveMasterVolume}
+              aria-label="再生音量"
+              onChange={(e) => {
+                const v = parseFloat(e.target.value);
+                if (isMasterMuted && v > 0) setIsMasterMuted(false);
+                setMasterVolume(v);
+              }}
+              style={{ width: '72px', accentColor: 'var(--color-acid-lime)', cursor: 'pointer' }}
+            />
+            <span style={{ fontSize: '11px', color: 'var(--color-mist)', fontFamily: 'var(--font-mono)', minWidth: '32px', textAlign: 'right' }}>
+              {Math.round(effectiveMasterVolume * 100)}%
+            </span>
+          </div>
+
           {segments.some((s) => s.outputPath) && (
             <button
               type="button"
@@ -4257,17 +4363,40 @@ export const TTSView: React.FC<TTSViewProps> = ({
             </button>
           )}
 
-          <button
-            type="button"
-            className="btn-primary"
-            style={{ padding: '8px 18px', fontSize: '13px', display: 'flex', alignItems: 'center', gap: '6px', whiteSpace: 'nowrap' }}
-            disabled={isGenerating || segments.every((s) => !s.text.trim())}
-            onClick={handleSynthesizeAll}
-            title="すべての行を一括生成 (Ctrl+Shift+Enter)"
-          >
-            <Play size={14} />
-            <span>{isGenerating ? '一括生成中...' : '⚡ すべての行を一括生成'}</span>
-          </button>
+          {batchProgress ? (
+            <button
+              type="button"
+              className="btn-secondary"
+              style={{
+                padding: '8px 16px',
+                fontSize: '13px',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '6px',
+                whiteSpace: 'nowrap',
+                background: 'rgba(235, 87, 87, 0.16)',
+                border: '1px solid rgba(235, 87, 87, 0.6)',
+                color: 'var(--color-coral-red)',
+              }}
+              onClick={handleStopBatchSynthesis}
+              title="一括生成と自動再生を即座に停止します"
+            >
+              <Square size={13} fill="currentColor" />
+              <span>生成と再生を停止</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="btn-primary"
+              style={{ padding: '8px 18px', fontSize: '13px', display: 'flex', alignItems: 'center', gap: '6px', whiteSpace: 'nowrap' }}
+              disabled={isGenerating || segments.every((s) => !s.text.trim())}
+              onClick={handleSynthesizeAll}
+              title="すべての行を一括生成 (Ctrl+Shift+Enter)"
+            >
+              <Play size={14} />
+              <span>⚡ すべての行を一括生成</span>
+            </button>
+          )}
         </div>
       </div>
 

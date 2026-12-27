@@ -39,11 +39,14 @@ import { getNavigateAfterRegister, setNavigateAfterRegister } from '../utils/cha
 import { getApiUrl, getFileUrl, BACKEND_PORT } from '../utils/backendUrl';
 import { saveTextFile } from '../utils/fileIo';
 import {
+  isSpeechCppMfModel,
+  recommendedParamsForSpeechCppModel,
   SPEECH_CPP_MODEL_CHOICES,
   SpeechCppModelChoice,
   speechCppModelChoice,
   speechCppModelProfile,
   speechCppSamplingSummary,
+  speechCppStepsConfig,
 } from '../utils/speechCppModels';
 import {
   DEFAULT_GENERATION_PARAMS,
@@ -78,6 +81,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   // Parameter modification tracking and quick resets
   const modifiedParamKeys = getModifiedParamKeys(params);
+  const modelProfile = speechCppModelProfile(params.speech_cpp_model);
+  const isMfModel = isSpeechCppMfModel(params.speech_cpp_model);
+  const stepsConfig = speechCppStepsConfig(params.speech_cpp_model);
+  const stepsEditable = stepsConfig.editable;
+  const clampedSteps = stepsEditable
+    ? Math.min(stepsConfig.max, Math.max(stepsConfig.min, params.num_steps ?? stepsConfig.defaultSteps))
+    : stepsConfig.defaultSteps;
 
   const renderParamResetBadge = (key: keyof GenerationParams) => {
     if (!isParamModified(key, params)) return null;
@@ -778,7 +788,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   onChange={(e) => {
                     const choice = e.target.value as SpeechCppModelChoice;
                     if (choice !== 'custom') {
-                      handleChange('speech_cpp_model', choice);
+                      const rec = recommendedParamsForSpeechCppModel(choice);
+                      setParams((prev) => ({
+                        ...prev,
+                        speech_cpp_model: choice,
+                        ...rec,
+                      }));
                     } else if (speechCppModelChoice(params.speech_cpp_model) !== 'custom') {
                       handleChange('speech_cpp_model', '');
                     }
@@ -797,7 +812,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     className="styled-input"
                     value={params.speech_cpp_model || ''}
                     onChange={(e) => handleChange('speech_cpp_model', e.target.value)}
-                    placeholder="例: irodori-tts-v5:q8_0, irodori-tts-large または GGUF ファイルのフルパス"
+                    placeholder="例: irodori-tts-v5-mf:q8_0, irodori-tts-v5:q8_0, irodori-tts-large または GGUF ファイルのフルパス"
                     style={{ width: '100%', fontSize: '11.5px', marginTop: '6px' }}
                   />
                 )}
@@ -837,7 +852,39 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             </div>
 
-            {speechCppModelProfile(params.speech_cpp_model) === 'v5' && (
+            <div className="grid-2" style={{ alignItems: 'center' }}>
+              <div>
+                <label className="input-label" style={{ fontSize: '11px', display: 'flex', justifyContent: 'space-between' }}>
+                  <span>参照音声の最大長 (秒 / 推奨: 5〜8s)</span>
+                  <span style={{ color: 'var(--color-signal-teal)' }}>{params.speech_cpp_max_ref_seconds ?? 8}s</span>
+                </label>
+                <input
+                  type="number"
+                  step="1"
+                  min="3"
+                  max="60"
+                  className="styled-input"
+                  value={params.speech_cpp_max_ref_seconds ?? 8}
+                  onChange={(e) => {
+                    const v = parseFloat(e.target.value);
+                    handleChange('speech_cpp_max_ref_seconds', isNaN(v) ? 8 : Math.min(60, Math.max(3, v)));
+                  }}
+                  style={{ width: '100%', fontSize: '11.5px' }}
+                />
+              </div>
+              <div>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '11.5px', color: 'var(--color-paper)', cursor: 'pointer', marginTop: '14px' }}>
+                  <input
+                    type="checkbox"
+                    checked={params.speech_cpp_eager_start ?? true}
+                    onChange={(e) => handleChange('speech_cpp_eager_start', e.target.checked)}
+                  />
+                  <span>アプリ起動時に speech serve を事前起動する (Eager Start)</span>
+                </label>
+              </div>
+            </div>
+
+            {modelProfile === 'v5' && (
               <div style={{ background: 'rgba(0, 245, 212, 0.04)', border: '1px solid rgba(0, 245, 212, 0.25)', borderRadius: 'var(--radius-inputs)', padding: '12px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
                 <div style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--color-signal-teal)' }}>
                   Irodori-TTS v5 詳細設定（タグ強度・継続時間・CFGタイミング）
@@ -946,6 +993,33 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       style={{ width: '100%', fontSize: '11.5px' }}
                     />
                   </div>
+                </div>
+              </div>
+            )}
+
+            {modelProfile === 'v5-mf' && (
+              <div style={{ background: 'rgba(0, 245, 212, 0.04)', border: '1px solid rgba(0, 245, 212, 0.25)', borderRadius: 'var(--radius-inputs)', padding: '12px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                <div style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--color-signal-teal)' }}>
+                  Irodori-TTS v5 Small MF 詳細設定（最大60秒・4ステップ固定）
+                </div>
+                <div style={{ fontSize: '11px', color: 'var(--color-ash)', lineHeight: 1.5 }}>
+                  MeanFlow 版のため CFG 系設定と <code>voice_caption</code>（声質説明）は非対応です。感情タグ・話し方指示（<code>instructions</code>）・継続発話・段落一括合成は利用できます。
+                </div>
+                <div style={{ maxWidth: '280px' }}>
+                  <label className="input-label" style={{ fontSize: '11px' }}>固定秒数 (seconds: 0=自動, 最大60s)</label>
+                  <input
+                    type="number"
+                    step="0.5"
+                    min="0"
+                    max="60"
+                    className="styled-input"
+                    value={params.seconds ?? 0}
+                    onChange={(e) => {
+                      const v = parseFloat(e.target.value);
+                      handleChange('seconds', isNaN(v) || v <= 0 ? 0 : Math.min(v, 60));
+                    }}
+                    style={{ width: '100%', fontSize: '11.5px' }}
+                  />
                 </div>
               </div>
             )}
@@ -1147,19 +1221,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             onClick={() => {
               setParams((prev) => ({
                 ...prev,
-                model_precision: 'int8-convrot',
-                codec_precision: 'bf16',
-                num_steps: 18,
-                tea_cache_strength: 0.7,
-                tea_cache_warmup_steps: 2,
-                t_schedule_mode: 'linear',
-                compile_model: false,
+                speech_cpp_model: 'irodori-tts-mf',
+                num_steps: 4,
               }));
-              alert('⚡ 最速 ConvRot (INT8) プリセットを適用しました。\n(Model: int8-convrot, Steps: 18, TeaCache: 0.7)');
+              alert('⚡ 最速 MF プリセットを適用しました。\n(Model: irodori-tts-mf, Steps: 4)');
             }}
           >
             <Zap size={13} style={{ color: 'var(--color-acid-lime)' }} />
-            <span>⚡ 最速 ConvRot (INT8)</span>
+            <span>⚡ 最速 MF (4 Steps)</span>
           </button>
           <button
             type="button"
@@ -1168,18 +1237,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             onClick={() => {
               setParams((prev) => ({
                 ...prev,
-                model_precision: 'bf16',
-                codec_precision: 'bf16',
-                num_steps: 20,
-                tea_cache_strength: 0.7,
-                tea_cache_warmup_steps: 2,
-                t_schedule_mode: 'linear',
-                compile_model: false,
+                speech_cpp_model: 'irodori-tts',
+                num_steps: 16,
+                cfg_scale_text: 3.0,
+                cfg_scale_speaker: 5.0,
+                cfg_scale_caption: 3.0,
               }));
-              alert('🚀 バランス標準 (BF16) プリセットを適用しました。\n(Model: bf16, Steps: 20, TeaCache: 0.7)');
+              alert('🚀 通常版 バランス (16 Steps) プリセットを適用しました。\n(Model: irodori-tts, Steps: 16, CFG: 3.0/5.0/3.0)');
             }}
           >
-            <span>🚀 バランス標準 (BF16)</span>
+            <span>🚀 通常版 バランス (16 Steps)</span>
           </button>
           <button
             type="button"
@@ -1188,17 +1255,33 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             onClick={() => {
               setParams((prev) => ({
                 ...prev,
-                model_precision: 'bf16',
-                codec_precision: 'bf16',
-                num_steps: 35,
-                tea_cache_strength: 0.0,
+                speech_cpp_model: 'irodori-tts-v5',
+                num_steps: 40,
+                cfg_scale_text: 3.0,
+                cfg_scale_speaker: 5.0,
+                cfg_scale_caption: 5.0,
                 truncation_factor: 0.9,
-                compile_model: false,
               }));
-              alert('💎 最高音質・安定モードを適用しました。\n(Model: bf16, Steps: 35, TeaCache: OFF, Truncation: 0.9)');
+              alert('💎 v5 高品質・安定 (40 Steps) プリセットを適用しました。\n(Model: irodori-tts-v5, Steps: 40, Truncation: 0.9)');
             }}
           >
-            <span>💎 最高音質・安定 (Steps 35)</span>
+            <span>💎 v5 高品質・安定 (40 Steps)</span>
+          </button>
+          <button
+            type="button"
+            className="btn-secondary"
+            style={{ fontSize: '11.5px', padding: '5px 10px' }}
+            onClick={() => {
+              setParams((prev) => ({
+                ...prev,
+                speech_cpp_model: 'irodori-tts-v5-mf',
+                num_steps: 4,
+              }));
+              alert('⚡ v5-MF 高速 (4 Steps) プリセットを適用しました。\n(Model: irodori-tts-v5-mf, Steps: 4)');
+            }}
+          >
+            <Zap size={13} style={{ color: 'var(--color-signal-teal)' }} />
+            <span>⚡ v5-MF 高速 (4 Steps)</span>
           </button>
           <button
             type="button"
@@ -1208,11 +1291,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               setParams((prev) => ({
                 ...prev,
                 cfg_scale_speaker: 6.5,
-                cfg_scale_caption: 4.0,
+                cfg_scale_caption: 5.0,
                 speaker_kv_scale: 1.2,
-                num_steps: 25,
               }));
-              alert('🎭 声真似・演技強調モードを適用しました。\n(Speaker CFG: 6.5, Caption CFG: 4.0, Speaker KV Scale: 1.2)');
+              alert('🎭 声真似・演技強調モードを適用しました。\n(Speaker CFG: 6.5, Caption CFG: 5.0, Speaker KV Scale: 1.2)');
             }}
           >
             <span>🎭 声真似・演技強調</span>
@@ -1340,52 +1422,54 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         {/* 2カラム: 話者類似度 (Speaker CFG) & 滑舌・発音 (Text CFG) */}
         <div className="grid-2">
           {/* 話者類似度 (Speaker CFG) */}
-          <div style={{ background: 'var(--color-obsidian)', padding: '12px 14px', borderRadius: 'var(--radius-inputs)', border: '1px solid var(--color-graphite)' }}>
+          <div style={{ background: 'var(--color-obsidian)', padding: '12px 14px', borderRadius: 'var(--radius-inputs)', border: '1px solid var(--color-graphite)', opacity: isMfModel ? 0.55 : 1 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '2px' }}>
               <div className="input-label" style={{ margin: 0, fontSize: '12px', display: 'flex', alignItems: 'center' }}>
                 <span>話者類似度 (Speaker CFG): </span>
                 <span style={{ color: 'var(--color-signal-teal)', fontWeight: 600, marginLeft: '4px' }}>
-                  {params.cfg_scale_speaker ?? 5.0}
+                  {isMfModel ? '非対応' : (params.cfg_scale_speaker ?? 5.0)}
                 </span>
-                {renderParamResetBadge('cfg_scale_speaker')}
+                {!isMfModel && renderParamResetBadge('cfg_scale_speaker')}
               </div>
             </div>
             <div style={{ fontSize: '11px', color: 'var(--color-fog)', marginBottom: '6px' }}>
-              参照音声の声色・特徴をどれだけ強く反映するか（標準: 5.0）。
+              {isMfModel ? 'MF モデルは CFG 非対応です（通常版 / v5 で調整可能）。' : '参照音声の声色・特徴をどれだけ強く反映するか（標準: 5.0）。'}
             </div>
             <input
               type="range"
               min={1.0}
               max={10.0}
               step={0.5}
+              disabled={isMfModel}
               value={params.cfg_scale_speaker ?? 5.0}
               onChange={(e) => handleChange('cfg_scale_speaker', parseFloat(e.target.value))}
-              style={{ width: '100%' }}
+              style={{ width: '100%', cursor: isMfModel ? 'not-allowed' : 'pointer' }}
             />
           </div>
 
           {/* 滑舌・発音の強さ (Text CFG) */}
-          <div style={{ background: 'var(--color-obsidian)', padding: '12px 14px', borderRadius: 'var(--radius-inputs)', border: '1px solid var(--color-graphite)' }}>
+          <div style={{ background: 'var(--color-obsidian)', padding: '12px 14px', borderRadius: 'var(--radius-inputs)', border: '1px solid var(--color-graphite)', opacity: isMfModel ? 0.55 : 1 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '2px' }}>
               <div className="input-label" style={{ margin: 0, fontSize: '12px', display: 'flex', alignItems: 'center' }}>
                 <span>滑舌・発音追従度 (Text CFG): </span>
                 <span style={{ color: 'var(--color-acid-lime)', fontWeight: 600, marginLeft: '4px' }}>
-                  {params.cfg_scale_text ?? 3.0}
+                  {isMfModel ? '非対応' : (params.cfg_scale_text ?? 3.0)}
                 </span>
-                {renderParamResetBadge('cfg_scale_text')}
+                {!isMfModel && renderParamResetBadge('cfg_scale_text')}
               </div>
             </div>
             <div style={{ fontSize: '11px', color: 'var(--color-fog)', marginBottom: '6px' }}>
-              文字の読み上げの明瞭さ（標準: 3.0。滑舌が崩れる場合は上げます）。
+              {isMfModel ? 'MF モデルは CFG 非対応です（通常版 / v5 で調整可能）。' : '文字の読み上げの明瞭さ（標準: 3.0。滑舌が崩れる場合は上げます）。'}
             </div>
             <input
               type="range"
               min={1.0}
               max={7.0}
               step={0.1}
+              disabled={isMfModel}
               value={params.cfg_scale_text ?? 3.0}
               onChange={(e) => handleChange('cfg_scale_text', parseFloat(e.target.value))}
-              style={{ width: '100%' }}
+              style={{ width: '100%', cursor: isMfModel ? 'not-allowed' : 'pointer' }}
             />
           </div>
         </div>
@@ -1393,75 +1477,71 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         {/* 2カラム: 演技指示追従度 (Caption CFG) & 推論ステップ数 (Steps) */}
         <div className="grid-2">
           {/* 演技指示追従度 (Caption CFG) */}
-          <div style={{ background: 'var(--color-obsidian)', padding: '12px 14px', borderRadius: 'var(--radius-inputs)', border: '1px solid var(--color-graphite)' }}>
+          <div style={{ background: 'var(--color-obsidian)', padding: '12px 14px', borderRadius: 'var(--radius-inputs)', border: '1px solid var(--color-graphite)', opacity: isMfModel ? 0.55 : 1 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '2px' }}>
               <div className="input-label" style={{ margin: 0, fontSize: '12px', display: 'flex', alignItems: 'center' }}>
-                <span>演技プロンプト追従度 (Caption CFG): </span>
+                <span>演技プロンプト追従度 (Instructions CFG): </span>
                 <span style={{ color: 'var(--color-lavender)', fontWeight: 600, marginLeft: '4px' }}>
-                  {params.cfg_scale_caption ?? 3.5}
+                  {isMfModel ? '非対応' : (params.cfg_scale_caption ?? 3.5)}
                 </span>
-                {renderParamResetBadge('cfg_scale_caption')}
+                {!isMfModel && renderParamResetBadge('cfg_scale_caption')}
               </div>
             </div>
             <div style={{ fontSize: '11px', color: 'var(--color-fog)', marginBottom: '6px' }}>
-              VoiceDesign画面での声質・演技プロンプトの反映度（推奨: 3.0〜4.5）。
+              {isMfModel ? 'MF モデルは CFG 非対応です（通常版 / v5 で調整可能）。' : '声質・演技指示（instructions）の反映度（推奨: 通常版 3.0 / v5 5.0）。'}
             </div>
             <input
               type="range"
               min={1.0}
               max={7.0}
               step={0.1}
+              disabled={isMfModel}
               value={params.cfg_scale_caption ?? 3.5}
               onChange={(e) => handleChange('cfg_scale_caption', parseFloat(e.target.value))}
-              style={{ width: '100%' }}
+              style={{ width: '100%', cursor: isMfModel ? 'not-allowed' : 'pointer' }}
             />
           </div>
 
           {/* 推論ステップ数 */}
-          <div style={{ background: 'var(--color-obsidian)', padding: '12px 14px', borderRadius: 'var(--radius-inputs)', border: '1px solid var(--color-graphite)' }}>
+          <div style={{ background: 'var(--color-obsidian)', padding: '12px 14px', borderRadius: 'var(--radius-inputs)', border: '1px solid var(--color-graphite)', opacity: !stepsEditable ? 0.55 : 1 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '2px' }}>
               <div className="input-label" style={{ margin: 0, fontSize: '12px', display: 'flex', alignItems: 'center' }}>
                 <span>推論ステップ数 (Sampling Steps): </span>
                 <span style={{ color: 'var(--color-acid-lime)', fontWeight: 600, marginLeft: '4px' }}>
-                  {params.num_steps}
+                  {!stepsEditable ? `${stepsConfig.defaultSteps} (自動固定)` : clampedSteps}
                 </span>
-                {renderParamResetBadge('num_steps')}
+                {stepsEditable && renderParamResetBadge('num_steps')}
               </div>
               <span style={{ fontSize: '10.5px', color: 'var(--color-fog)' }}>
-                {params.num_steps <= 15 ? '⚡ 超高速' : params.num_steps <= 25 ? '🚀 バランス' : '💎 高品質'}
+                {!stepsEditable
+                  ? '⚡ MF 固定'
+                  : modelProfile === 'v5-mf'
+                    ? clampedSteps <= 2 ? '⚡ 最速' : clampedSteps === 3 ? '🚀 高速' : '💎 標準'
+                    : clampedSteps <= 16 ? '⚡ 高速' : clampedSteps <= 28 ? '🚀 バランス' : '💎 高品質'}
               </span>
             </div>
             <div style={{ fontSize: '11px', color: 'var(--color-fog)', marginBottom: '6px' }}>
-              ステップ数が多いほど発話が安定し、少ないほど高速化（推奨: 18〜25）。
+              {!stepsEditable
+                ? 'v4 MF モデルは 4 ステップ固定です（通常版=16 / v5=40 推奨）。'
+                : modelProfile === 'v5-mf'
+                  ? 'v5-MF は 2〜4 ステップを調整可能です（既定: 4。2〜3 でさらに高速化）。'
+                  : 'ステップ数が多いほど発話が安定し、少ないほど高速化（通常版推奨: 16 / v5推奨: 40）。'}
             </div>
             <input
               type="range"
-              min={6}
-              max={50}
+              min={stepsConfig.min}
+              max={stepsConfig.max}
               step={1}
-              value={params.num_steps}
+              disabled={!stepsEditable}
+              value={clampedSteps}
               onChange={(e) => handleChange('num_steps', parseInt(e.target.value))}
-              style={{ width: '100%' }}
+              style={{ width: '100%', cursor: !stepsEditable ? 'not-allowed' : 'pointer' }}
             />
           </div>
         </div>
 
-        {/* 3カラム: サンプリング方式 (Sway) / シード値 / 手動秒数オーバーライド */}
-        <div className="grid-3">
-          {/* サンプリングスケジュール */}
-          <div>
-            <div className="input-label" style={{ fontSize: '11.5px' }}>
-              サンプリング方式 (Schedule)
-            </div>
-            <select
-              className="styled-select"
-              value={params.t_schedule_mode ?? 'linear'}
-              onChange={(e) => handleChange('t_schedule_mode', e.target.value)}
-            >
-              <option value="linear">linear (標準リニア)</option>
-              <option value="sway">sway (Sway Sampling - 低ステップ高品質)</option>
-            </select>
-          </div>
+        {/* 2カラム: シード値 / 手動秒数オーバーライド */}
+        <div className="grid-2">
 
           {/* シード値 (Seed) */}
           <div>
@@ -1736,47 +1816,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             </div>
 
-            {/* D. 参照音声の音響処理 & 末尾無音トリミング */}
+            {/* D. 末尾無音トリミング & Sway サンプリング係数 */}
             <div className="grid-2">
-              {/* 参照音声音響処理 */}
-              <div style={{ background: 'var(--color-obsidian)', padding: '12px', borderRadius: 'var(--radius-inputs)', border: '1px solid var(--color-graphite)' }}>
-                <div style={{ fontSize: '12px', fontWeight: 590, color: 'var(--color-paper)', marginBottom: '6px' }}>
-                  参照音声の音響処理 (Reference Audio)
-                </div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                  <div>
-                    <div className="input-label" style={{ fontSize: '11px' }}>参照音声 上限秒数 (max_ref_seconds)</div>
-                    <input
-                      type="number"
-                      className="styled-input"
-                      step={5}
-                      min={0}
-                      value={params.max_ref_seconds ?? 30.0}
-                      onChange={(e) => handleChange('max_ref_seconds', parseFloat(e.target.value))}
-                    />
-                    <span style={{ fontSize: '10px', color: 'var(--color-fog)' }}>
-                      v4.1モデルは最大120秒まで対応。0で上限無効化。
-                    </span>
-                  </div>
-                  <div>
-                    <div className="input-label" style={{ fontSize: '11px', display: 'flex', alignItems: 'center' }}>
-                      <span>音量正規化目標 (ref_normalize_db)</span>
-                      {renderParamResetBadge('ref_normalize_db')}
-                    </div>
-                    <input
-                      type="number"
-                      className="styled-input"
-                      step={1}
-                      value={params.ref_normalize_db ?? -16.0}
-                      onChange={(e) => handleChange('ref_normalize_db', parseFloat(e.target.value))}
-                    />
-                    <span style={{ fontSize: '10px', color: 'var(--color-fog)' }}>
-                      DACVAEエンコード前の目標dB（デフォルト: -16.0dB）
-                    </span>
-                  </div>
-                </div>
-              </div>
-
               {/* 末尾無音トリミング (Tail Trimming) */}
               <div style={{ background: 'var(--color-obsidian)', padding: '12px', borderRadius: 'var(--radius-inputs)', border: '1px solid var(--color-graphite)' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
@@ -1832,30 +1873,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
                 </div>
               </div>
-            </div>
 
-            {/* E. デコード方式 & K/V キャッシュ */}
-            <div className="grid-2">
-              <div>
-                <div className="input-label" style={{ fontSize: '11px' }}>DACVAE デコード方式 (Decode Mode)</div>
-                <select
-                  className="styled-select"
-                  value={params.decode_mode ?? 'sequential'}
-                  onChange={(e) => handleChange('decode_mode', e.target.value)}
-                >
-                  <option value="sequential">sequential (逐次デコード - 省VRAM推奨)</option>
-                  <option value="batch">batch (一括デコード - 高速)</option>
-                </select>
-              </div>
-              <div>
-                <div className="input-label" style={{ fontSize: '11px', display: 'flex', alignItems: 'center' }}>
+              {/* Sway サンプリング係数 */}
+              <div style={{ background: 'var(--color-obsidian)', padding: '12px', borderRadius: 'var(--radius-inputs)', border: '1px solid var(--color-graphite)', opacity: isMfModel ? 0.55 : 1 }}>
+                <div className="input-label" style={{ fontSize: '12px', fontWeight: 590, display: 'flex', alignItems: 'center', marginBottom: '6px' }}>
                   <span>Sway サンプリング係数 (sway_coeff)</span>
-                  {renderParamResetBadge('sway_coeff')}
+                  {!isMfModel && renderParamResetBadge('sway_coeff')}
+                </div>
+                <div style={{ fontSize: '11px', color: 'var(--color-fog)', marginBottom: '8px' }}>
+                  {isMfModel ? 'MF モデルは非対応です（通常版 / v5 で調整可能）。' : '0 で均一、負値（例: -1.0）でノイズ付近にステップを集約します。'}
                 </div>
                 <input
                   type="number"
                   className="styled-input"
                   step={0.1}
+                  disabled={isMfModel}
                   value={params.sway_coeff ?? -1.0}
                   onChange={(e) => handleChange('sway_coeff', parseFloat(e.target.value))}
                 />

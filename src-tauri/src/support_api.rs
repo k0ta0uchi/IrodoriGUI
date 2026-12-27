@@ -54,6 +54,8 @@ pub async fn backend_status_handler(State(state): State<Arc<AppState>>) -> Respo
             "speech_cpp_model": get("speech_cpp_model", json!("irodori-tts-mf")),
             "speech_cpp_device": get("speech_cpp_device", json!("vulkan")),
             "speech_cpp_port": get("speech_cpp_port", json!(50022)),
+            "speech_cpp_max_ref_seconds": get("speech_cpp_max_ref_seconds", json!(8.0)),
+            "speech_cpp_eager_start": get("speech_cpp_eager_start", json!(true)),
         }
     });
     Json(body).into_response()
@@ -108,6 +110,10 @@ pub async fn models_handler(State(state): State<Arc<AppState>>) -> Response {
         json!({"id": "irodori-tts", "name": "Irodori-TTS (v4.1 Small)", "source": "catalog"}),
         json!({"id": "irodori-tts-large", "name": "Irodori-TTS Large (v4)", "source": "catalog"}),
         json!({"id": "irodori-tts-v5", "name": "Irodori-TTS v5 Small (Aratako/Irodori-TTS-v5-Small)", "source": "catalog"}),
+        json!({"id": "irodori-tts-v5-mf", "name": "Irodori-TTS v5 Small MF (Q8_0, 4 steps)", "source": "catalog"}),
+        json!({"id": "irodori-tts-v5-mf:q6_k", "name": "Irodori-TTS v5 Small MF (Q6_K, 1.39GB)", "source": "catalog"}),
+        json!({"id": "irodori-tts-v5-mf:q5_k", "name": "Irodori-TTS v5 Small MF (Q5_K, 1.24GB)", "source": "catalog"}),
+        json!({"id": "irodori-tts-v5-mf:q4_k", "name": "Irodori-TTS v5 Small MF (Q4_K, 1.11GB)", "source": "catalog"}),
     ];
 
     let mut local_gguf = Vec::new();

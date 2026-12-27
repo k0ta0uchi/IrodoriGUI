@@ -60,7 +60,7 @@ export const AutoplayControls: React.FC<AutoplayControlsProps> = ({ state, onTog
       <button
         type="button"
         onClick={onStop}
-        title="自動再生を停止（順番待ちを破棄し、この一括生成でこれから生成される音声も再生しません。生成は続きます）"
+        title="自動再生を停止（一括生成中の場合は生成と再生を両方即座に停止します）"
         aria-label="再生を停止"
         style={{ ...buttonBase, background: 'rgba(235, 87, 87, 0.12)', border: '1px solid rgba(235, 87, 87, 0.5)', color: 'var(--color-coral-red)' }}
       >

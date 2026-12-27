@@ -13,8 +13,8 @@ use std::sync::Arc;
 
 use crate::speech_cpp::{
     character_refs, duration_scale_for_speed_scale, output_dir, postprocess_wav, unique_stamp,
-    GenerateResponse, PostProcess, SpeechCppConfig, SpeechCppSupervisor, SpeechError, StageTiming, SynthOptions,
-    SynthesisQuery, TimingBreakdown,
+    GenerateResponse, ModelProfile, PostProcess, SpeechCppConfig, SpeechCppSupervisor, SpeechError,
+    StageTiming, SynthOptions, SynthesisQuery, TimingBreakdown,
 };
 use crate::state_store::{get_or_create_speaker_uuid, Character, StateStore};
 use http_body_util::BodyExt;
@@ -468,11 +468,32 @@ async fn generate_handler(
     let opt_f64 = |key: &str| -> Option<f64> {
         params.get(key).or_else(|| settings.get(key)).and_then(|v| v.as_f64())
     };
+    let opt_i64 = |key: &str| -> Option<i64> {
+        params.get(key).or_else(|| settings.get(key)).and_then(|v| v.as_i64())
+    };
     let opt_str = |key: &str| -> Option<String> {
         non_empty_str(params.get(key)).or_else(|| non_empty_str(settings.get(key)))
     };
 
+    let cfg = SpeechCppConfig::from_settings(&settings);
+    let profile = ModelProfile::of(&cfg.model);
     let seed = params.get("seed").and_then(|v| v.as_i64());
+    let trim_tail = params
+        .get("trim_tail")
+        .or_else(|| settings.get("trim_tail"))
+        .and_then(|v| v.as_bool());
+    let steps = if profile == ModelProfile::V5MeanFlow {
+        params
+            .get("steps")
+            .and_then(|v| v.as_i64())
+            .or_else(|| opt_i64("num_steps"))
+            .map(|s| s.clamp(2, 4))
+    } else if profile.is_meanflow() {
+        params.get("steps").and_then(|v| v.as_i64())
+    } else {
+        params.get("steps").and_then(|v| v.as_i64()).or_else(|| opt_i64("num_steps"))
+    };
+
     let opts = SynthOptions {
         instructions: caption,
         voice_caption: non_empty_str(params.get("voice_caption")),
@@ -482,19 +503,32 @@ async fn generate_handler(
         speed: params.get("speed").and_then(|v| v.as_f64()),
         duration_scale: params.get("duration_scale").and_then(|v| v.as_f64()),
         seconds: opt_f64("seconds").filter(|s| *s > 0.0),
-        // Only an explicit speech.cpp `steps`; the GUI's num_steps / CFG sliders are PyTorch's.
-        // The model profile fills in the rest (SynthOptions::with_model_defaults).
-        steps: params.get("steps").and_then(|v| v.as_i64()),
+        steps,
+        cfg_scale_text: opt_f64("cfg_scale_text"),
+        cfg_scale_speaker: opt_f64("cfg_scale_speaker"),
+        cfg_scale_instructions: opt_f64("cfg_scale_instructions").or_else(|| opt_f64("cfg_scale_caption")),
         cfg_scale_voice_caption: opt_f64("cfg_scale_voice_caption"),
         cfg_scale_tag: opt_f64("cfg_scale_tag"),
         cfg_guidance_mode: opt_str("cfg_guidance_mode"),
         cfg_min_t_voice_caption: opt_f64("cfg_min_t_voice_caption"),
         cfg_min_t_instructions: opt_f64("cfg_min_t_instructions"),
         cfg_min_t_tag: opt_f64("cfg_min_t_tag"),
-        ..Default::default()
+        cfg_min_t: opt_f64("cfg_min_t"),
+        cfg_max_t: opt_f64("cfg_max_t"),
+        sway_coeff: opt_f64("sway_coeff"),
+        speaker_uncond_mode: opt_str("speaker_uncond_mode"),
+        speaker_kv_scale: opt_f64("speaker_kv_scale"),
+        speaker_kv_min_t: opt_f64("speaker_kv_min_t"),
+        speaker_kv_max_layers: opt_i64("speaker_kv_max_layers"),
+        truncation_factor: opt_f64("truncation_factor"),
+        rescale_k: opt_f64("rescale_k"),
+        rescale_sigma: opt_f64("rescale_sigma"),
+        keep_tail: if trim_tail == Some(false) { Some(true) } else { None },
+        tail_window_size: opt_i64("tail_window_size"),
+        tail_std_threshold: opt_f64("tail_std_threshold"),
+        tail_mean_threshold: opt_f64("tail_mean_threshold"),
     };
     let post = PostProcess::padding_from(Some(&params), &settings);
-    let cfg = SpeechCppConfig::from_settings(&settings);
 
     let synthesized = state.speech_cpp.synthesize(&cfg, refs, &text, &opts).await;
     match synthesized.and_then(|r| postprocess(r, &post)) {

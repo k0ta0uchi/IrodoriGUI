@@ -66,6 +66,8 @@ export interface GenerationParams {
   speech_cpp_model?: string;
   speech_cpp_device?: 'vulkan' | 'cpu';
   speech_cpp_port?: number;
+  speech_cpp_max_ref_seconds?: number;
+  speech_cpp_eager_start?: boolean;
 }
 
 export type BackendType = 'speech_cpp';

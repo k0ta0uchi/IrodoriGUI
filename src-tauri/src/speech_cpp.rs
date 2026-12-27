@@ -16,7 +16,7 @@ use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -29,8 +29,11 @@ use crate::state_store::Character;
 const RESTART_WAIT: Duration = Duration::from_secs(60);
 /// How long a freshly spawned `speech serve` may take to become healthy (includes model load).
 const START_TIMEOUT: Duration = Duration::from_secs(120);
-/// Reference recordings longer than this are sliced (speech.cpp rejects references over 120 s).
-const MAX_REF_SECONDS: f64 = 60.0;
+/// Default maximum reference audio length (seconds) compiled into `.voice.gguf`.
+/// Benchmarks show 5-8s gives the best balance of voice similarity and TTFA/RTFx.
+const DEFAULT_MAX_REF_SECONDS: f64 = 8.0;
+const MIN_REF_SECONDS: f64 = 3.0;
+const MAX_REF_SECONDS_LIMIT: f64 = 60.0;
 /// Scheduled voice syncs wait this long and are dropped if a newer one arrives meanwhile, so that
 /// a burst of character edits compiles and restarts once.
 const VOICE_SYNC_DEBOUNCE: Duration = Duration::from_secs(1);
@@ -77,6 +80,8 @@ pub struct SpeechCppConfig {
     pub model: String,
     pub device: String,
     pub port: u16,
+    pub max_ref_seconds: f64,
+    pub eager_start: bool,
 }
 
 impl SpeechCppConfig {
@@ -89,6 +94,16 @@ impl SpeechCppConfig {
                 .unwrap_or(default)
                 .to_string()
         };
+        let max_ref_seconds = settings
+            .get("speech_cpp_max_ref_seconds")
+            .and_then(|v| v.as_f64())
+            .filter(|v| v.is_finite())
+            .map(|v| v.clamp(MIN_REF_SECONDS, MAX_REF_SECONDS_LIMIT))
+            .unwrap_or(DEFAULT_MAX_REF_SECONDS);
+        let eager_start = settings
+            .get("speech_cpp_eager_start")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
         Self {
             binary: s("speech_cpp_binary", "speech"),
             model: s("speech_cpp_model", "irodori-tts-mf"),
@@ -98,6 +113,8 @@ impl SpeechCppConfig {
                 .and_then(|v| v.as_u64())
                 .and_then(|p| u16::try_from(p).ok())
                 .unwrap_or(50022),
+            max_ref_seconds,
+            eager_start,
         }
     }
 }
@@ -125,6 +142,20 @@ pub struct SynthOptions {
     pub cfg_min_t_voice_caption: Option<f64>,
     pub cfg_min_t_instructions: Option<f64>,
     pub cfg_min_t_tag: Option<f64>,
+    pub cfg_min_t: Option<f64>,
+    pub cfg_max_t: Option<f64>,
+    pub sway_coeff: Option<f64>,
+    pub speaker_uncond_mode: Option<String>,
+    pub speaker_kv_scale: Option<f64>,
+    pub speaker_kv_min_t: Option<f64>,
+    pub speaker_kv_max_layers: Option<i64>,
+    pub truncation_factor: Option<f64>,
+    pub rescale_k: Option<f64>,
+    pub rescale_sigma: Option<f64>,
+    pub keep_tail: Option<bool>,
+    pub tail_window_size: Option<i64>,
+    pub tail_std_threshold: Option<f64>,
+    pub tail_mean_threshold: Option<f64>,
 }
 
 impl SynthOptions {
@@ -165,6 +196,12 @@ impl SynthOptions {
             .map(str::trim)
             .filter(|m| matches!(*m, "independent" | "joint" | "alternating"))
     }
+    fn speaker_uncond_mode(&self) -> Option<&str> {
+        self.speaker_uncond_mode
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| matches!(*m, "mask" | "noise"))
+    }
     /// The CFG scales and v5 timing options that are set, as (snake_case option name, value).
     fn cfg(&self) -> Vec<(&'static str, f64)> {
         [
@@ -176,24 +213,45 @@ impl SynthOptions {
             ("cfg_min_t_voice_caption", self.cfg_min_t_voice_caption),
             ("cfg_min_t_instructions", self.cfg_min_t_instructions),
             ("cfg_min_t_tag", self.cfg_min_t_tag),
+            ("cfg_min_t", self.cfg_min_t),
+            ("cfg_max_t", self.cfg_max_t),
         ]
         .into_iter()
         .filter_map(|(k, v)| v.filter(|v| *v >= 0.0 && v.is_finite()).map(|v| (k, v)))
         .collect()
     }
+    fn extra_floats(&self) -> Vec<(&'static str, f64)> {
+        [
+            ("sway_coeff", self.sway_coeff.filter(|v| v.is_finite())),
+            ("speaker_kv_scale", self.speaker_kv_scale.filter(|v| *v > 0.0 && v.is_finite())),
+            ("speaker_kv_min_t", self.speaker_kv_min_t.filter(|v| *v >= 0.0 && v.is_finite())),
+            ("truncation_factor", self.truncation_factor.filter(|v| *v > 0.0 && v.is_finite())),
+            ("rescale_k", self.rescale_k.filter(|v| *v > 0.0 && v.is_finite())),
+            ("rescale_sigma", self.rescale_sigma.filter(|v| *v > 0.0 && v.is_finite())),
+            ("tail_std_threshold", self.tail_std_threshold.filter(|v| *v > 0.0 && v.is_finite())),
+            ("tail_mean_threshold", self.tail_mean_threshold.filter(|v| *v > 0.0 && v.is_finite())),
+        ]
+        .into_iter()
+        .filter_map(|(k, v)| v.map(|v| (k, v)))
+        .collect()
+    }
 
     /// Validates cross-option and v5 rules before sending a request.
     pub fn validate(&self, model: &str, has_reference_voice: bool) -> Result<(), String> {
+        let profile = ModelProfile::of(model);
         if has_reference_voice && self.voice_caption().is_some() {
             return Err("参照音声を指定している場合、voice_caption（声質説明）は使用できません。".to_string());
+        }
+        if self.voice_caption().is_some() && profile == ModelProfile::V5MeanFlow {
+            return Err("Irodori-TTS v5-Small-MF では voice_caption（声質説明）は非対応です。参照音声を指定するか、Irodori-TTS v5 Small を使用してください。".to_string());
         }
         let has_orig_audio = self.original_audio().is_some();
         let has_orig_text = self.original_text().is_some();
         if has_orig_audio != has_orig_text {
             return Err("継続発話（original_audio / original_text）は音声とテキストの両方を指定してください。".to_string());
         }
-        if has_orig_audio && ModelProfile::of(model) != ModelProfile::V5 {
-            return Err("継続発話（original_audio / original_text）は Irodori-TTS v5 でのみ利用できます。".to_string());
+        if has_orig_audio && !profile.is_v5() {
+            return Err("継続発話（original_audio / original_text）は Irodori-TTS v5 / v5-MF でのみ利用できます。".to_string());
         }
         Ok(())
     }
@@ -202,6 +260,11 @@ impl SynthOptions {
     /// Steps given explicitly are kept; CFG never reaches a model that refuses it.
     pub fn with_model_defaults(&self, model: &str) -> Self {
         let mut o = self.clone();
+        // speech.cpp refuses rescale_k or rescale_sigma unless both are provided.
+        if o.rescale_k.is_some() != o.rescale_sigma.is_some() {
+            o.rescale_k = None;
+            o.rescale_sigma = None;
+        }
         match ModelProfile::of(model) {
             ModelProfile::Full => {
                 o.steps = o.steps().or(Some(FULL_MODEL_STEPS));
@@ -228,6 +291,29 @@ impl SynthOptions {
                 }
                 o.seconds = o.seconds.map(|s| s.min(60.0));
             }
+            ModelProfile::V5MeanFlow => {
+                o.cfg_scale_text = None;
+                o.cfg_scale_speaker = None;
+                o.cfg_scale_instructions = None;
+                o.cfg_scale_voice_caption = None;
+                o.cfg_scale_tag = None;
+                o.cfg_guidance_mode = None;
+                o.cfg_min_t_voice_caption = None;
+                o.cfg_min_t_instructions = None;
+                o.cfg_min_t_tag = None;
+                o.cfg_min_t = None;
+                o.cfg_max_t = None;
+                o.sway_coeff = None;
+                o.speaker_uncond_mode = None;
+                o.speaker_kv_scale = None;
+                o.speaker_kv_min_t = None;
+                o.speaker_kv_max_layers = None;
+                o.truncation_factor = None;
+                o.rescale_k = None;
+                o.rescale_sigma = None;
+                o.voice_caption = None;
+                o.seconds = o.seconds.map(|s| s.min(60.0));
+            }
             ModelProfile::MeanFlow | ModelProfile::Unknown => {
                 o.cfg_scale_text = None;
                 o.cfg_scale_speaker = None;
@@ -238,6 +324,16 @@ impl SynthOptions {
                 o.cfg_min_t_voice_caption = None;
                 o.cfg_min_t_instructions = None;
                 o.cfg_min_t_tag = None;
+                o.cfg_min_t = None;
+                o.cfg_max_t = None;
+                o.sway_coeff = None;
+                o.speaker_uncond_mode = None;
+                o.speaker_kv_scale = None;
+                o.speaker_kv_min_t = None;
+                o.speaker_kv_max_layers = None;
+                o.truncation_factor = None;
+                o.rescale_k = None;
+                o.rescale_sigma = None;
                 o.voice_caption = None;
                 o.original_audio = None;
                 o.original_text = None;
@@ -264,18 +360,30 @@ pub const V5_MODEL_CFG_INSTRUCTIONS: f64 = 5.0;
 /// Which sampling settings a speech.cpp model takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModelProfile {
-    /// Irodori-TTS-MF: 4 MeanFlow steps, guidance folded into training; refuses CFG options.
+    /// Irodori-TTS-MF (v4.1): 4 MeanFlow steps, guidance folded into training; refuses CFG options.
     MeanFlow,
     /// Irodori-TTS v4.1-Small / v4-Large: Euler steps with CFG.
     Full,
     /// Irodori-TTS v5: 40 steps with CFG, paragraph-level continuing speech, tags, and voice_caption.
     V5,
+    /// Irodori-TTS v5-Small-MF: 4 MeanFlow steps, paragraph-level continuing speech and tags; refuses CFG and voice_caption.
+    V5MeanFlow,
     /// Anything else: send no sampling settings, so a wrong guess never fails every request.
     Unknown,
 }
 
 impl ModelProfile {
-    /// From a catalog name (`irodori-tts-mf`, `irodori-tts`, `irodori-tts-large[:type]`, `irodori-tts-v5[:type]`) or a GGUF path.
+    /// Whether this model supports v5 features (paragraph-level synthesis, tags, continuing speech, 60s max).
+    pub fn is_v5(self) -> bool {
+        matches!(self, Self::V5 | Self::V5MeanFlow)
+    }
+
+    /// Whether this model is a MeanFlow variant (4 fixed steps, no CFG / sampling guidance).
+    pub fn is_meanflow(self) -> bool {
+        matches!(self, Self::MeanFlow | Self::V5MeanFlow)
+    }
+
+    /// From a catalog name (`irodori-tts-mf`, `irodori-tts`, `irodori-tts-large[:type]`, `irodori-tts-v5[:type]`, `irodori-tts-v5-mf[:type]`) or a GGUF path.
     pub fn of(model: &str) -> Self {
         let name = Path::new(model.trim())
             .file_name()
@@ -286,12 +394,13 @@ impl ModelProfile {
             return Self::Unknown;
         }
         let mut tokens = name.split(|c: char| !c.is_ascii_alphanumeric());
-        if tokens.clone().any(|token| token == "mf") {
-            Self::MeanFlow
-        } else if tokens.any(|token| token == "v5") {
-            Self::V5
-        } else {
-            Self::Full
+        let has_mf = tokens.clone().any(|token| token == "mf");
+        let has_v5 = tokens.any(|token| token == "v5");
+        match (has_v5, has_mf) {
+            (true, true) => Self::V5MeanFlow,
+            (false, true) => Self::MeanFlow,
+            (true, false) => Self::V5,
+            (false, false) => Self::Full,
         }
     }
 }
@@ -349,7 +458,22 @@ pub fn build_speech_payload(text: &str, voice: Option<&str>, opts: &SynthOptions
     if let Some(v) = opts.cfg_guidance_mode() {
         body["cfg_guidance_mode"] = json!(v);
     }
+    if let Some(v) = opts.speaker_uncond_mode() {
+        body["speaker_uncond_mode"] = json!(v);
+    }
+    if let Some(v) = opts.speaker_kv_max_layers.filter(|n| *n > 0) {
+        body["speaker_kv_max_layers"] = json!(v);
+    }
+    if opts.keep_tail == Some(true) {
+        body["keep_tail"] = json!(true);
+    }
+    if let Some(v) = opts.tail_window_size.filter(|n| *n > 0) {
+        body["tail_window_size"] = json!(v);
+    }
     for (k, v) in opts.cfg() {
+        body[k] = json!(v);
+    }
+    for (k, v) in opts.extra_floats() {
         body[k] = json!(v);
     }
     body
@@ -476,7 +600,7 @@ pub fn prepare_text_for_model<'a>(
     speed: Option<f64>,
     duration_scale: Option<f64>,
 ) -> std::borrow::Cow<'a, str> {
-    if ModelProfile::of(model) == ModelProfile::V5 {
+    if ModelProfile::of(model).is_v5() {
         std::borrow::Cow::Borrowed(text)
     } else {
         std::borrow::Cow::Owned(prepare_text(text, speed, duration_scale))
@@ -605,7 +729,22 @@ pub fn build_tts_args(
     if let Some(v) = opts.cfg_guidance_mode() {
         args.extend(["--cfg-guidance-mode".to_string(), v.to_string()]);
     }
+    if let Some(v) = opts.speaker_uncond_mode() {
+        args.extend(["--speaker-uncond-mode".to_string(), v.to_string()]);
+    }
+    if let Some(v) = opts.speaker_kv_max_layers.filter(|n| *n > 0) {
+        args.extend(["--speaker-kv-max-layers".to_string(), v.to_string()]);
+    }
+    if opts.keep_tail == Some(true) {
+        args.push("--keep-tail".to_string());
+    }
+    if let Some(v) = opts.tail_window_size.filter(|n| *n > 0) {
+        args.extend(["--tail-window-size".to_string(), v.to_string()]);
+    }
     for (k, v) in opts.cfg() {
+        args.extend([format!("--{}", k.replace('_', "-")), v.to_string()]);
+    }
+    for (k, v) in opts.extra_floats() {
         args.extend([format!("--{}", k.replace('_', "-")), v.to_string()]);
     }
     if device == "cpu" {
@@ -645,9 +784,9 @@ fn app_data_dir() -> PathBuf {
         .join("irodori-gui")
 }
 
-/// Path of the compiled voice for these references (hash of model, paths, mtimes and sizes).
+/// Path of the compiled voice for these references (hash of model, max_ref_seconds, paths, mtimes and sizes).
 /// Does not compile anything. A single `.gguf` reference is already a voice file.
-pub fn voice_cache_path(model: &str, refs: &[String]) -> Option<PathBuf> {
+pub fn voice_cache_path_with_max_ref(model: &str, refs: &[String], max_ref_seconds: f64) -> Option<PathBuf> {
     let valid = existing_refs(refs);
     if valid.is_empty() {
         return None;
@@ -655,8 +794,10 @@ pub fn voice_cache_path(model: &str, refs: &[String]) -> Option<PathBuf> {
     if valid.len() == 1 && valid[0].to_lowercase().ends_with(".gguf") {
         return Some(PathBuf::from(&valid[0]));
     }
+    let clamped_ref = max_ref_seconds.clamp(MIN_REF_SECONDS, MAX_REF_SECONDS_LIMIT);
     let mut hasher = Sha256::new();
     hasher.update(model.as_bytes());
+    hasher.update(format!("ref_{:.1}", clamped_ref).as_bytes());
     for r in &valid {
         hasher.update(r.as_bytes());
         if let Ok(meta) = fs::metadata(r) {
@@ -677,15 +818,24 @@ pub fn voice_cache_path(model: &str, refs: &[String]) -> Option<PathBuf> {
     )
 }
 
+pub fn voice_cache_path(model: &str, refs: &[String]) -> Option<PathBuf> {
+    voice_cache_path_with_max_ref(model, refs, DEFAULT_MAX_REF_SECONDS)
+}
+
 /// Requested references → the voice file they need. `Ok(None)`: no reference requested (default
 /// voice). `Err`: references were requested but none of the files exist.
-pub fn resolve_requested_voice(model: &str, refs: &[String]) -> Result<Option<PathBuf>, String> {
+pub fn resolve_requested_voice_with_max_ref(model: &str, refs: &[String], max_ref_seconds: f64) -> Result<Option<PathBuf>, String> {
     if refs.is_empty() {
         return Ok(None);
     }
-    voice_cache_path(model, refs)
+    voice_cache_path_with_max_ref(model, refs, max_ref_seconds)
         .map(Some)
         .ok_or_else(|| format!("指定された参照音声ファイルが存在しません: {}", refs.join(", ")))
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn resolve_requested_voice(model: &str, refs: &[String]) -> Result<Option<PathBuf>, String> {
+    resolve_requested_voice_with_max_ref(model, refs, DEFAULT_MAX_REF_SECONDS)
 }
 
 #[derive(Debug, PartialEq)]
@@ -706,58 +856,117 @@ pub fn choose_route(voice_path: Option<&Path>, running_voices: &HashMap<String, 
     }
 }
 
-/// Slice a reference recording longer than `MAX_REF_SECONDS` into a cached file.
-/// Anything that cannot be read as WAV is passed through unchanged.
-fn prepare_reference_audio(path: &str) -> String {
+/// Slice a reference recording longer than `max_seconds` (trimming leading silence up to 2s)
+/// into a cached file, returning `(prepared_path, used_seconds)`.
+fn prepare_reference_audio_with_limit(path: &str, max_seconds: f64) -> (String, f64) {
     let lower = path.to_lowercase();
     if lower.ends_with(".gguf") || lower.ends_with(".safetensors") {
-        return path.to_string();
+        return (path.to_string(), max_seconds);
     }
-    let sliced = (|| -> Result<Option<PathBuf>, hound::Error> {
+    let limit = max_seconds.max(0.5);
+    let sliced = (|| -> Result<(Option<PathBuf>, f64), hound::Error> {
         let mut reader = hound::WavReader::open(path)?;
         let spec = reader.spec();
-        let frames = reader.duration() as f64;
-        if spec.sample_rate == 0 || frames / spec.sample_rate as f64 <= MAX_REF_SECONDS {
-            return Ok(None);
+        let channels = spec.channels.max(1) as usize;
+        if spec.sample_rate == 0 {
+            return Ok((None, limit));
         }
+        let total_frames = reader.duration() as usize;
+        let orig_sec = total_frames as f64 / spec.sample_rate as f64;
+        if orig_sec <= limit {
+            return Ok((None, orig_sec));
+        }
+
         let mut hasher = Sha256::new();
         hasher.update(path.as_bytes());
         let tag: String = hasher.finalize().iter().take(4).map(|b| format!("{:02x}", b)).collect();
         let stem = Path::new(path).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
         let dir = app_data_dir().join("cache").join("speech_cpp_refs");
         let _ = fs::create_dir_all(&dir);
-        let out = dir.join(format!("{}_{}_sliced_{}s.wav", stem, tag, MAX_REF_SECONDS as u32));
+        let out = dir.join(format!("{}_{}_sliced_{:.1}s.wav", stem, tag, limit));
 
         let src_mtime = fs::metadata(path).and_then(|m| m.modified()).ok();
         let out_mtime = fs::metadata(&out).and_then(|m| m.modified()).ok();
         if let (Some(s), Some(o)) = (src_mtime, out_mtime) {
             if o >= s {
-                return Ok(Some(out));
+                return Ok((Some(out), limit));
             }
         }
 
-        let max_samples = (spec.sample_rate as f64 * MAX_REF_SECONDS) as usize * spec.channels as usize;
+        // Read up to `limit + 2.0` seconds so we can skip up to 2.0s of leading silence cleanly.
+        let max_lead_skip_frames = (spec.sample_rate as f64 * 2.0) as usize;
+        let keep_frames = (spec.sample_rate as f64 * limit) as usize;
+        let read_limit_samples = (max_lead_skip_frames + keep_frames) * channels;
+        let threshold_f32 = 0.005f32;
+        let max_int_val = ((1i64 << (spec.bits_per_sample.saturating_sub(1).min(30))) - 1).max(1) as f32;
+
         let mut writer = hound::WavWriter::create(&out, spec)?;
         match spec.sample_format {
             hound::SampleFormat::Float => {
-                for s in reader.samples::<f32>().take(max_samples) {
-                    writer.write_sample(s?)?;
+                let samples: Vec<f32> = reader.samples::<f32>().take(read_limit_samples).collect::<Result<Vec<_>, _>>()?;
+                let total_f = samples.len() / channels;
+                let mut start_f = 0usize;
+                while start_f < total_f.min(max_lead_skip_frames) {
+                    let frame_peak = (0..channels).map(|c| samples[start_f * channels + c].abs()).fold(0.0f32, f32::max);
+                    if frame_peak >= threshold_f32 {
+                        break;
+                    }
+                    start_f += 1;
+                }
+                if total_f.saturating_sub(start_f) < (spec.sample_rate as usize / 2) {
+                    start_f = 0;
+                }
+                let start_s = start_f * channels;
+                let end_s = (start_s + keep_frames * channels).min(samples.len());
+                for &s in &samples[start_s..end_s] {
+                    writer.write_sample(s)?;
                 }
             }
             hound::SampleFormat::Int => {
-                for s in reader.samples::<i32>().take(max_samples) {
-                    writer.write_sample(s?)?;
+                let samples: Vec<i32> = reader.samples::<i32>().take(read_limit_samples).collect::<Result<Vec<_>, _>>()?;
+                let total_f = samples.len() / channels;
+                let mut start_f = 0usize;
+                while start_f < total_f.min(max_lead_skip_frames) {
+                    let frame_peak = (0..channels).map(|c| (samples[start_f * channels + c] as f32 / max_int_val).abs()).fold(0.0f32, f32::max);
+                    if frame_peak >= threshold_f32 {
+                        break;
+                    }
+                    start_f += 1;
+                }
+                if total_f.saturating_sub(start_f) < (spec.sample_rate as usize / 2) {
+                    start_f = 0;
+                }
+                let start_s = start_f * channels;
+                let end_s = (start_s + keep_frames * channels).min(samples.len());
+                for &s in &samples[start_s..end_s] {
+                    writer.write_sample(s)?;
                 }
             }
         }
         writer.finalize()?;
-        add_backend_log("info", &format!("[speech.cpp] 参照音声 '{}' を {} 秒に切り詰めました", stem, MAX_REF_SECONDS), None);
-        Ok(Some(out))
+        add_backend_log("info", &format!("[speech.cpp] 参照音声 '{}' を {:.1} 秒に最適化しました", stem, limit), None);
+        Ok((Some(out), limit))
     })();
     match sliced {
-        Ok(Some(p)) => p.to_string_lossy().to_string(),
-        _ => path.to_string(),
+        Ok((Some(p), used)) => (p.to_string_lossy().to_string(), used),
+        Ok((None, used)) => (path.to_string(), used),
+        Err(_) => (path.to_string(), limit),
     }
+}
+
+/// Prepare multiple reference files while capping their combined duration to `max_total_seconds`.
+fn prepare_reference_audios(refs: &[String], max_total_seconds: f64) -> Vec<String> {
+    let mut remaining = max_total_seconds.clamp(MIN_REF_SECONDS, MAX_REF_SECONDS_LIMIT);
+    let mut out = Vec::new();
+    for r in refs {
+        if remaining < 1.0 && !out.is_empty() {
+            break;
+        }
+        let (path, used) = prepare_reference_audio_with_limit(r, remaining);
+        out.push(path);
+        remaining = (remaining - used).max(0.0);
+    }
+    out
 }
 
 /// Output post-processing applied to speech.cpp audio, matching the PyTorch backend's
@@ -1011,6 +1220,7 @@ pub struct SpeechCppSupervisor {
     sync_runs: AtomicU64,
     compile_locks: Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>,
     start_count: AtomicU64,
+    eager_start_enabled: AtomicBool,
     client: Client,
 }
 
@@ -1024,12 +1234,19 @@ impl SpeechCppSupervisor {
             sync_runs: AtomicU64::new(0),
             compile_locks: Mutex::new(HashMap::new()),
             start_count: AtomicU64::new(0),
+            eager_start_enabled: AtomicBool::new(!cfg!(test)),
             client: Client::builder()
                 .no_proxy()
                 .timeout(Duration::from_secs(300))
                 .build()
                 .unwrap_or_default(),
         })
+    }
+
+    #[cfg(test)]
+    #[allow(dead_code)]
+    pub fn set_eager_start_enabled(&self, enabled: bool) {
+        self.eager_start_enabled.store(enabled, Ordering::SeqCst);
     }
 
     /// Number of times `speech serve` has been spawned (used to verify that requests do not restart it).
@@ -1165,7 +1382,7 @@ impl SpeechCppSupervisor {
 
     /// Compile (or reuse) the voice file for these references. Blocking: call from `spawn_blocking`.
     pub fn compile_voice(&self, cfg: &SpeechCppConfig, refs: &[String]) -> Result<String, String> {
-        let target = voice_cache_path(&cfg.model, refs)
+        let target = voice_cache_path_with_max_ref(&cfg.model, refs, cfg.max_ref_seconds)
             .ok_or_else(|| format!("指定された参照音声ファイルが存在しません: {}", refs.join(", ")))?;
         let valid = existing_refs(refs);
         if valid.len() == 1 && Path::new(&valid[0]) == target {
@@ -1179,7 +1396,7 @@ impl SpeechCppSupervisor {
         }
 
         let binary = resolve_binary(&cfg.binary)?;
-        let prepared: Vec<String> = valid.iter().map(|r| prepare_reference_audio(r)).collect();
+        let prepared = prepare_reference_audios(&valid, cfg.max_ref_seconds);
         if let Some(dir) = target.parent() {
             let _ = fs::create_dir_all(dir);
         }
@@ -1263,9 +1480,10 @@ impl SpeechCppSupervisor {
             let state = self.state.read().await;
             state.config.as_ref() == Some(&cfg) && self.child_alive()
         };
-        if running_same_config {
+        let should_eager_start = self.eager_start_enabled.load(Ordering::SeqCst) && cfg.eager_start;
+        if (running_same_config || should_eager_start) && self.sync_generation.load(Ordering::SeqCst) == generation {
             if let Err(e) = self.ensure_running(&cfg).await {
-                add_backend_log("error", &format!("[speech.cpp] ボイス更新後の再起動に失敗しました: {}", e.message()), None);
+                add_backend_log("error", &format!("[speech.cpp] speech serve の事前起動/再起動に失敗しました: {}", e.message()), None);
             }
         }
     }
@@ -1297,24 +1515,46 @@ impl SpeechCppSupervisor {
         let prepared = prepare_text_for_model(&cfg.model, text, opts.speed(), opts.duration_scale());
         let text = prepared.as_ref();
         let opts = &opts.with_model_defaults(&cfg.model);
-        let voice_path = resolve_requested_voice(&cfg.model, &refs).map_err(SpeechError::BadRequest)?;
+        let voice_path = resolve_requested_voice_with_max_ref(&cfg.model, &refs, cfg.max_ref_seconds).map_err(SpeechError::BadRequest)?;
         let desired_has_voice = match &voice_path {
             None => true,
             Some(p) => self.desired_voices.lock().values().any(|v| Path::new(v) == p.as_path()),
         };
 
+        let preemptive_opts = if should_preemptively_fix_short_length(text, opts) {
+            short_text_fallback_options(opts)
+        } else {
+            None
+        };
+        let initial_opts = preemptive_opts.as_ref().unwrap_or(opts);
+
         if desired_has_voice {
             let guard = self.ensure_running(cfg).await?;
             if let Route::Server { voice } = choose_route(voice_path.as_deref(), &guard.voices) {
                 let started = Instant::now();
-                let wav = self.post_speech(guard.port, &build_speech_payload(text, voice.as_deref(), opts)).await?;
+                let wav = match self.post_speech(guard.port, &build_speech_payload(text, voice.as_deref(), initial_opts)).await {
+                    Ok(wav) => wav,
+                    Err(SpeechError::Failed(msg)) if preemptive_opts.is_none() && is_too_short_out_of_range(&msg) => {
+                        if let Some(retry_opts) = short_text_fallback_options(opts) {
+                            add_backend_log(
+                                "info",
+                                &format!("[speech.cpp] 予測音声長が 0.5s 未満のため固定長 ({:.1}s) で自動リトライします。", SHORT_TEXT_FALLBACK_SECONDS),
+                                None,
+                            );
+                            self.post_speech(guard.port, &build_speech_payload(text, voice.as_deref(), &retry_opts)).await?
+                        } else {
+                            return Err(SpeechError::Failed(msg));
+                        }
+                    }
+                    Err(e) => return Err(e),
+                };
                 return Ok(SynthResult { wav, elapsed_sec: started.elapsed().as_secs_f64(), route: "server" });
             }
         }
 
         // Reference audio not registered on the running server: one-shot CLI run with that voice.
         let this = self.clone();
-        let (cfg, text, opts) = (cfg.clone(), text.to_string(), opts.clone());
+        let (cfg, text, opts) = (cfg.clone(), text.to_string(), initial_opts.clone());
         let started = Instant::now();
         let wav = tauri::async_runtime::spawn_blocking(move || this.synthesize_cli(&cfg, &refs, &text, &opts))
             .await
@@ -1353,30 +1593,121 @@ impl SpeechCppSupervisor {
             Ok(path) => path,
             Err(e) => {
                 add_backend_log("warn", &format!("[speech.cpp] {}。参照音声を直接使用します。", e), None);
-                prepare_reference_audio(first)
+                prepare_reference_audio_with_limit(first, cfg.max_ref_seconds).0
             }
         };
 
         let binary = resolve_binary(&cfg.binary)?;
-        let out = std::env::temp_dir().join(format!("irodori_speechcpp_{}_{}.wav", std::process::id(), unique_stamp()));
-        let result = speech_command(&binary)
-            .args(build_tts_args(&cfg.model, &out, &voice_file, text, opts, &cfg.device))
-            .output()
-            .map_err(|e| format!("speech.exe の起動に失敗しました: {}", e))
-            .and_then(|o| {
-                if o.status.success() {
-                    fs::read(&out).map_err(|e| format!("生成された WAV を読み込めません: {}", e))
+        let run_once = |run_opts: &SynthOptions| -> Result<Vec<u8>, String> {
+            let out = std::env::temp_dir().join(format!("irodori_speechcpp_{}_{}.wav", std::process::id(), unique_stamp()));
+            let res = speech_command(&binary)
+                .args(build_tts_args(&cfg.model, &out, &voice_file, text, run_opts, &cfg.device))
+                .output()
+                .map_err(|e| format!("speech.exe の起動に失敗しました: {}", e))
+                .and_then(|o| {
+                    if o.status.success() {
+                        fs::read(&out).map_err(|e| format!("生成された WAV を読み込めません: {}", e))
+                    } else {
+                        Err(format!(
+                            "speech.cpp CLI 実行が失敗しました (code {:?}): {}",
+                            o.status.code(),
+                            String::from_utf8_lossy(&o.stderr).trim()
+                        ))
+                    }
+                });
+            let _ = fs::remove_file(&out);
+            res
+        };
+
+        match run_once(opts) {
+            Ok(wav) => Ok(wav),
+            Err(msg) if is_too_short_out_of_range(&msg) => {
+                if let Some(retry_opts) = short_text_fallback_options(opts) {
+                    add_backend_log(
+                        "info",
+                        &format!("[speech.cpp] 予測音声長が 0.5s 未満のため固定長 ({:.1}s) で自動リトライします。", SHORT_TEXT_FALLBACK_SECONDS),
+                        None,
+                    );
+                    run_once(&retry_opts)
                 } else {
-                    Err(format!(
-                        "speech.cpp CLI 実行が失敗しました (code {:?}): {}",
-                        o.status.code(),
-                        String::from_utf8_lossy(&o.stderr).trim()
-                    ))
+                    Err(msg)
                 }
-            });
-        let _ = fs::remove_file(&out);
-        result
+            }
+            Err(msg) => Err(msg),
+        }
     }
+}
+
+const SHORT_TEXT_FALLBACK_SECONDS: f64 = 0.6;
+
+/// Strip v5 `[...]` and `<...>` tags so we can estimate spoken character count.
+fn strip_v5_tags(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut bracket_depth = 0usize;
+    let mut angle_depth = 0usize;
+    for ch in text.chars() {
+        match ch {
+            '[' => bracket_depth += 1,
+            ']' if bracket_depth > 0 => bracket_depth -= 1,
+            '<' => angle_depth += 1,
+            '>' if angle_depth > 0 => angle_depth -= 1,
+            _ if bracket_depth == 0 && angle_depth == 0 => out.push(ch),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Preemptively lock duration for ultra-short inputs (1-4 spoken chars whose scaled estimate is < 0.48s)
+/// to skip the guaranteed HTTP 400 round-trip.
+fn should_preemptively_fix_short_length(text: &str, opts: &SynthOptions) -> bool {
+    if opts.seconds().is_some() {
+        return false;
+    }
+    let clean = strip_v5_tags(text);
+    let spoken_chars = clean
+        .chars()
+        .filter(|c| !c.is_whitespace() && !matches!(c, '。' | '、' | '！' | '？' | '!' | '?' | '.' | ',' | '…' | '・' | '「' | '」' | '『' | '』' | '（' | '）' | '(' | ')'))
+        .count();
+    if spoken_chars == 0 || spoken_chars > 4 {
+        return false;
+    }
+    let dur_scale = opts.duration_scale().unwrap_or(1.0);
+    let speed = opts.speed().unwrap_or(1.0).max(0.25);
+    let estimated_sec = (spoken_chars as f64) * 0.11 * dur_scale / speed;
+    estimated_sec < 0.48
+}
+
+fn is_too_short_out_of_range(err: &str) -> bool {
+    if !err.contains("out_of_range") {
+        return false;
+    }
+    let Some(idx) = err.find("outside the 0.5 to") else {
+        return false;
+    };
+    let prefix = &err[..idx];
+    let Some(is_idx) = prefix.rfind(" is ") else {
+        return false;
+    };
+    let Some(num_str) = prefix[is_idx + 4..].split_whitespace().next() else {
+        return false;
+    };
+    num_str
+        .trim_end_matches(|c: char| !c.is_ascii_digit() && c != '.')
+        .parse::<f64>()
+        .map(|val| val.is_finite() && (0.0..0.5).contains(&val))
+        .unwrap_or(false)
+}
+
+fn short_text_fallback_options(opts: &SynthOptions) -> Option<SynthOptions> {
+    if opts.seconds().is_some() {
+        return None;
+    }
+    let mut retry = opts.clone();
+    retry.seconds = Some(SHORT_TEXT_FALLBACK_SECONDS);
+    retry.duration_scale = None;
+    retry.speed = None;
+    Some(retry)
 }
 
 #[cfg(test)]
@@ -1439,6 +1770,16 @@ mod tests {
         ] {
             assert_eq!(ModelProfile::of(m), ModelProfile::V5, "{}", m);
         }
+        for m in [
+            "irodori-tts-v5-mf",
+            "irodori-tts-v5-mf:q8_0",
+            r"C:\models\Irodori-TTS-1.3B-MF-v5-Q8_0.gguf",
+            "Aratako/Irodori-TTS-v5-Small-MF",
+        ] {
+            assert_eq!(ModelProfile::of(m), ModelProfile::V5MeanFlow, "{}", m);
+            assert!(ModelProfile::of(m).is_v5());
+            assert!(ModelProfile::of(m).is_meanflow());
+        }
         assert_eq!(ModelProfile::of("qwen3-tts-0.6b"), ModelProfile::Unknown);
     }
 
@@ -1492,6 +1833,21 @@ mod tests {
         assert!(cont_payload.get("duration_scale").is_none());
         assert_eq!(cont_payload["cfg_scale_tag"], 8.0);
 
+        // MF keeps tail options while stripping sway_coeff and CFG options
+        let mf_opts = SynthOptions {
+            sway_coeff: Some(-1.0),
+            cfg_scale_text: Some(3.0),
+            keep_tail: Some(true),
+            tail_window_size: Some(25),
+            ..Default::default()
+        }
+        .with_model_defaults("irodori-tts-mf");
+        let mf_payload = build_speech_payload("t", None, &mf_opts);
+        assert!(mf_payload.get("sway_coeff").is_none());
+        assert!(mf_payload.get("cfg_scale_text").is_none());
+        assert_eq!(mf_payload["keep_tail"], true);
+        assert_eq!(mf_payload["tail_window_size"], 25);
+
         // v4 full model drops voice_caption even when voice is none
         let v4_unconditioned = build_speech_payload(
             "t",
@@ -1503,6 +1859,38 @@ mod tests {
             .with_model_defaults("irodori-tts"),
         );
         assert!(v4_unconditioned.get("voice_caption").is_none());
+    }
+
+    #[test]
+    fn v5_mf_model_supports_continuing_speech_and_60s_while_stripping_cfg_and_voice_caption() {
+        let vc_opts = SynthOptions {
+            voice_caption: Some("落ち着いた声".to_string()),
+            ..Default::default()
+        };
+        assert!(vc_opts.validate("irodori-tts-v5-mf", false).is_err());
+
+        let cont_opts = SynthOptions {
+            original_audio: Some("AQID".to_string()),
+            original_text: Some("前の発話".to_string()),
+            voice_caption: Some("落ち着いた声".to_string()),
+            seconds: Some(75.0),
+            cfg_scale_text: Some(3.0),
+            cfg_scale_tag: Some(8.0),
+            sway_coeff: Some(-1.0),
+            ..Default::default()
+        }
+        .with_model_defaults("irodori-tts-v5-mf");
+
+        assert!(cont_opts.validate("irodori-tts-v5-mf", false).is_ok());
+        let payload = build_speech_payload("t", None, &cont_opts);
+        assert!(payload.get("steps").is_none());
+        assert!(payload.get("cfg_scale_text").is_none());
+        assert!(payload.get("cfg_scale_tag").is_none());
+        assert!(payload.get("sway_coeff").is_none());
+        assert!(payload.get("voice_caption").is_none());
+        assert_eq!(payload["original_audio"], "AQID");
+        assert_eq!(payload["original_text"], "前の発話");
+        assert_eq!(payload["seconds"], 60.0);
     }
 
     #[test]
@@ -1761,6 +2149,77 @@ mod tests {
     fn prepare_text_for_model_passes_v5_through_unchanged() {
         let text = "<whisper>こんにちは。今日はいい天気ですね。</whisper>\n[pause]次の段落です。";
         assert_eq!(prepare_text_for_model("irodori-tts-v5", text, None, None).as_ref(), text);
+        assert_eq!(prepare_text_for_model("irodori-tts-v5-mf", text, None, None).as_ref(), text);
         assert_ne!(prepare_text_for_model("irodori-tts", text, None, None).as_ref(), text);
+    }
+
+    #[test]
+    fn too_short_out_of_range_detection_and_fallback_options() {
+        assert!(is_too_short_out_of_range(
+            "speech.cpp 合成エラー (400 Bad Request): out_of_range: the predicted length of 0.574575 s, times the duration scale and over the speed, is 0.48 s, outside the 0.5 to 60 s that Irodori-TTS speaks; ask for a length within them"
+        ));
+        assert!(is_too_short_out_of_range(
+            "out_of_range: the predicted length of 0.12 s, times the duration scale and over the speed, is 0.12 s, outside the 0.5 to 30 s that Irodori-TTS speaks"
+        ));
+        assert!(!is_too_short_out_of_range(
+            "out_of_range: the predicted length of 65.2 s, times the duration scale and over the speed, is 65.2 s, outside the 0.5 to 60 s that Irodori-TTS speaks"
+        ));
+        assert!(!is_too_short_out_of_range("some other error"));
+
+        let opts = SynthOptions {
+            duration_scale: Some(0.8),
+            speed: Some(1.2),
+            ..Default::default()
+        };
+        let retry = short_text_fallback_options(&opts).expect("should build retry options");
+        assert_eq!(retry.seconds, Some(0.6));
+        assert!(retry.duration_scale.is_none());
+        assert!(retry.speed.is_none());
+        let payload = build_speech_payload("うん", None, &retry);
+        assert_eq!(payload["seconds"], 0.6);
+        assert!(payload.get("duration_scale").is_none());
+        assert!(payload.get("speed").is_none());
+
+        let explicit = SynthOptions {
+            seconds: Some(2.0),
+            ..Default::default()
+        };
+        assert!(short_text_fallback_options(&explicit).is_none());
+
+        // Preemptive short text detection (avoids 400 round-trip)
+        assert_eq!(strip_v5_tags("[giggle]うん！"), "うん！");
+        assert_eq!(strip_v5_tags("<whisper>はい。</whisper>"), "はい。");
+        assert!(should_preemptively_fix_short_length("[giggle]うん！", &SynthOptions::default()));
+        assert!(should_preemptively_fix_short_length("了解です", &SynthOptions { speed: Some(1.2), ..Default::default() }));
+        assert!(!should_preemptively_fix_short_length("了解しました、すぐに対応いたします。", &SynthOptions::default()));
+        assert!(!should_preemptively_fix_short_length("うん", &explicit));
+    }
+
+    #[test]
+    fn config_reads_eager_start_and_max_ref_seconds_with_clamping() {
+        let def = SpeechCppConfig::from_settings(&json!({}));
+        assert_eq!(def.max_ref_seconds, DEFAULT_MAX_REF_SECONDS);
+        assert!(def.eager_start);
+
+        let custom = SpeechCppConfig::from_settings(&json!({
+            "speech_cpp_max_ref_seconds": 5.0,
+            "speech_cpp_eager_start": false
+        }));
+        assert_eq!(custom.max_ref_seconds, 5.0);
+        assert!(!custom.eager_start);
+
+        let clamped = SpeechCppConfig::from_settings(&json!({
+            "speech_cpp_max_ref_seconds": 1.0
+        }));
+        assert_eq!(clamped.max_ref_seconds, MIN_REF_SECONDS);
+    }
+
+    #[test]
+    fn voice_cache_path_changes_with_max_ref_seconds() {
+        let f = tempfile::NamedTempFile::new().unwrap();
+        let refs = vec![f.path().to_string_lossy().to_string()];
+        let p8 = voice_cache_path_with_max_ref("irodori-tts-v5-mf", &refs, 8.0).unwrap();
+        let p5 = voice_cache_path_with_max_ref("irodori-tts-v5-mf", &refs, 5.0).unwrap();
+        assert_ne!(p8, p5);
     }
 }
