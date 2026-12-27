@@ -5,6 +5,13 @@
     <link rel="icon" type="image/x-icon" href="/favicon.ico" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Irodori-TTS Studio</title>
+    <script>
+      try {
+        if (localStorage.getItem('irodori_gui_theme') === 'light') {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (e) {}
+    </script>
     <style>
       /* Immediate Dark Background to Eliminate Any White Flash (DESIGN.md: Void #08090a) */
       html, body {
@@ -113,6 +120,35 @@
         0% { left: -35%; width: 25%; }
         50% { left: 35%; width: 45%; }
         100% { left: 100%; width: 25%; }
+      }
+
+      /* Light Mode Splash Screen */
+      html[data-theme="light"], html[data-theme="light"] body {
+        background-color: #f5f7fa;
+        color: #2d3440;
+      }
+      html[data-theme="light"] #splash-screen {
+        background: #f5f7fa;
+      }
+      html[data-theme="light"] .splash-icon {
+        background: #ffffff;
+        border-color: #dce1e9;
+        box-shadow: rgba(15, 23, 42, 0.08) 0px 2px 8px 0px;
+      }
+      html[data-theme="light"] .splash-icon svg {
+        stroke: #111318;
+      }
+      html[data-theme="light"] .splash-title {
+        color: #111318;
+      }
+      html[data-theme="light"] .splash-subtitle {
+        color: #596373;
+      }
+      html[data-theme="light"] .splash-loader-bar {
+        background: #dce1e9;
+      }
+      html[data-theme="light"] .splash-loader-progress {
+        background: #0f766e;
       }
     </style>
     <link rel="preconnect" href="https://fonts.googleapis.com">

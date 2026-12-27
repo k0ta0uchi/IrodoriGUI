@@ -152,7 +152,7 @@ export const SegmentAudioBar: React.FC<SegmentAudioBarProps> = ({ filePath, defa
         display: 'inline-flex',
         alignItems: 'center',
         gap: '6px',
-        background: 'rgba(255, 255, 255, 0.04)',
+        background: 'var(--surface-hover)',
         border: `1px solid ${isPlaying ? 'var(--color-acid-lime)' : 'var(--color-graphite)'}`,
         borderRadius: 'var(--radius-buttons)',
         padding: '2px 8px',
@@ -202,7 +202,7 @@ export const SegmentAudioBar: React.FC<SegmentAudioBarProps> = ({ filePath, defa
         onClick={togglePlaybackRate}
         style={{
           background: playbackRate === 1.0 ? 'transparent' : 'rgba(228, 242, 34, 0.1)',
-          border: '1px solid ' + (playbackRate === 1.0 ? 'rgba(255, 255, 255, 0.08)' : 'rgba(228, 242, 34, 0.3)'),
+          border: '1px solid ' + (playbackRate === 1.0 ? 'var(--border-subtle)' : 'rgba(228, 242, 34, 0.3)'),
           borderRadius: '3px',
           color: playbackRate === 1.0 ? 'var(--color-fog)' : 'var(--color-acid-lime)',
           cursor: 'pointer',
@@ -222,7 +222,7 @@ export const SegmentAudioBar: React.FC<SegmentAudioBarProps> = ({ filePath, defa
         onClick={toggleLoop}
         style={{
           background: isLoop ? 'rgba(0, 245, 212, 0.15)' : 'transparent',
-          border: '1px solid ' + (isLoop ? 'rgba(0, 245, 212, 0.4)' : 'rgba(255, 255, 255, 0.08)'),
+          border: '1px solid ' + (isLoop ? 'rgba(0, 245, 212, 0.4)' : 'var(--border-subtle)'),
           borderRadius: '3px',
           color: isLoop ? 'var(--color-signal-teal)' : 'var(--color-fog)',
           cursor: 'pointer',

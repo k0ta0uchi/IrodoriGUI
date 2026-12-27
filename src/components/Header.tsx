@@ -1,10 +1,13 @@
 import React from 'react';
-import { HelpCircle, Sparkles, Keyboard } from 'lucide-react';
+import { HelpCircle, Keyboard, Moon, Sun } from 'lucide-react';
 import { ServerStatus } from '../types';
+import { AppTheme } from '../utils/theme';
 
 interface HeaderProps {
   activeTab: string;
   status: ServerStatus;
+  theme?: AppTheme;
+  onToggleTheme?: () => void;
   onOpenTutorial?: () => void;
   onOpenIntegrationGuide?: () => void;
   onOpenShortcuts?: () => void;
@@ -13,6 +16,8 @@ interface HeaderProps {
 export const Header: React.FC<HeaderProps> = ({
   activeTab,
   status,
+  theme = 'dark',
+  onToggleTheme,
   onOpenTutorial,
   onOpenIntegrationGuide,
   onOpenShortcuts,
@@ -46,6 +51,36 @@ export const Header: React.FC<HeaderProps> = ({
       </div>
 
       <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+        {/* テーマ切替ボタン */}
+        {onToggleTheme && (
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={onToggleTheme}
+            style={{
+              fontSize: '11.5px',
+              padding: '4px 10px',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '5px',
+            }}
+            title={theme === 'dark' ? 'ライトモードに切り替え' : 'ダークモードに切り替え'}
+            aria-label={theme === 'dark' ? 'ライトモードに切り替え' : 'ダークモードに切り替え'}
+          >
+            {theme === 'dark' ? (
+              <>
+                <Sun size={13} style={{ color: '#f59e0b' }} />
+                <span>ライト</span>
+              </>
+            ) : (
+              <>
+                <Moon size={13} style={{ color: 'var(--color-iris-violet)' }} />
+                <span>ダーク</span>
+              </>
+            )}
+          </button>
+        )}
+
         {/* キーボードショートカット一覧ボタン */}
         {onOpenShortcuts && (
           <button

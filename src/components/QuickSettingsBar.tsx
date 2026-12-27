@@ -86,7 +86,7 @@ export const QuickSettingsBar: React.FC<QuickSettingsBarProps> = ({
           padding: '10px 16px',
           cursor: 'pointer',
           userSelect: 'none',
-          background: isExpanded ? 'rgba(255, 255, 255, 0.02)' : 'transparent',
+          background: isExpanded ? 'var(--surface-subtle)' : 'transparent',
           borderBottom: isExpanded ? '1px solid var(--color-graphite)' : 'none',
         }}
       >
@@ -184,7 +184,7 @@ export const QuickSettingsBar: React.FC<QuickSettingsBarProps> = ({
                   padding: '2px 7px',
                   borderRadius: '4px',
                   border: Math.abs(durationScale - spd) < 0.05 ? '1px solid var(--accent-purple)' : '1px solid var(--color-graphite)',
-                  background: Math.abs(durationScale - spd) < 0.05 ? 'rgba(168, 85, 247, 0.25)' : 'rgba(255, 255, 255, 0.04)',
+                  background: Math.abs(durationScale - spd) < 0.05 ? 'rgba(168, 85, 247, 0.25)' : 'var(--surface-subtle)',
                   color: Math.abs(durationScale - spd) < 0.05 ? 'var(--color-paper)' : 'var(--color-mist)',
                   cursor: 'pointer',
                   fontWeight: Math.abs(durationScale - spd) < 0.05 ? 600 : 400,
@@ -214,9 +214,9 @@ export const QuickSettingsBar: React.FC<QuickSettingsBarProps> = ({
               alignItems: 'center',
               justifyContent: 'space-between',
               padding: '10px 14px',
-              background: 'rgba(0, 0, 0, 0.25)',
+              background: 'var(--surface-inset)',
               borderRadius: 'var(--radius-inputs)',
-              border: '1px solid rgba(255, 255, 255, 0.05)',
+              border: '1px solid var(--border-subtle)',
               flexWrap: 'wrap',
               gap: '8px',
             }}
@@ -248,7 +248,7 @@ export const QuickSettingsBar: React.FC<QuickSettingsBarProps> = ({
                         : '1px solid var(--color-graphite)',
                       background: isActive
                         ? 'rgba(168, 85, 247, 0.18)'
-                        : 'rgba(255, 255, 255, 0.03)',
+                        : 'var(--surface-subtle)',
                       overflow: 'hidden',
                     }}
                   >
@@ -275,7 +275,7 @@ export const QuickSettingsBar: React.FC<QuickSettingsBarProps> = ({
                         padding: '4px 6px',
                         fontSize: '10px',
                         border: 'none',
-                        borderLeft: '1px solid rgba(255, 255, 255, 0.08)',
+                        borderLeft: '1px solid var(--border-subtle)',
                         background: 'transparent',
                         color: 'var(--color-fog)',
                         cursor: 'pointer',
@@ -296,10 +296,10 @@ export const QuickSettingsBar: React.FC<QuickSettingsBarProps> = ({
             {/* 1. 話速 (Duration Scale) */}
             <div
               style={{
-                background: 'rgba(0, 0, 0, 0.2)',
+                background: 'var(--surface-inset)',
                 padding: '12px',
                 borderRadius: 'var(--radius-inputs)',
-                border: '1px solid rgba(255, 255, 255, 0.05)',
+                border: '1px solid var(--border-subtle)',
               }}
             >
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
@@ -351,10 +351,10 @@ export const QuickSettingsBar: React.FC<QuickSettingsBarProps> = ({
             {/* 2. 話者類似度 (Speaker CFG) */}
             <div
               style={{
-                background: 'rgba(0, 0, 0, 0.2)',
+                background: 'var(--surface-inset)',
                 padding: '12px',
                 borderRadius: 'var(--radius-inputs)',
-                border: '1px solid rgba(255, 255, 255, 0.05)',
+                border: '1px solid var(--border-subtle)',
                 opacity: isMfModel ? 0.55 : 1,
               }}
             >
@@ -409,10 +409,10 @@ export const QuickSettingsBar: React.FC<QuickSettingsBarProps> = ({
             {/* 3. 推論ステップ数 (Steps) */}
             <div
               style={{
-                background: 'rgba(0, 0, 0, 0.2)',
+                background: 'var(--surface-inset)',
                 padding: '12px',
                 borderRadius: 'var(--radius-inputs)',
-                border: '1px solid rgba(255, 255, 255, 0.05)',
+                border: '1px solid var(--border-subtle)',
                 opacity: !stepsEditable ? 0.55 : 1,
               }}
             >
@@ -475,10 +475,10 @@ export const QuickSettingsBar: React.FC<QuickSettingsBarProps> = ({
             {showCaptionControl ? (
               <div
                 style={{
-                  background: 'rgba(0, 0, 0, 0.2)',
+                  background: 'var(--surface-inset)',
                   padding: '12px',
                   borderRadius: 'var(--radius-inputs)',
-                  border: '1px solid rgba(255, 255, 255, 0.05)',
+                  border: '1px solid var(--border-subtle)',
                   opacity: isMfModel ? 0.55 : 1,
                 }}
               >
@@ -532,10 +532,10 @@ export const QuickSettingsBar: React.FC<QuickSettingsBarProps> = ({
             ) : (
               <div
                 style={{
-                  background: 'rgba(0, 0, 0, 0.2)',
+                  background: 'var(--surface-inset)',
                   padding: '12px',
                   borderRadius: 'var(--radius-inputs)',
-                  border: '1px solid rgba(255, 255, 255, 0.05)',
+                  border: '1px solid var(--border-subtle)',
                   opacity: isMfModel ? 0.55 : 1,
                 }}
               >
@@ -598,7 +598,7 @@ export const QuickSettingsBar: React.FC<QuickSettingsBarProps> = ({
               flexWrap: 'wrap',
               gap: '12px',
               paddingTop: '8px',
-              borderTop: '1px solid rgba(255, 255, 255, 0.05)',
+              borderTop: '1px solid var(--border-subtle)',
             }}
           >
             {/* シード値 */}

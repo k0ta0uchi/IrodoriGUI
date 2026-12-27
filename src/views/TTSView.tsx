@@ -1917,7 +1917,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
                       background: 'var(--color-obsidian)',
                       border: '1px solid var(--color-graphite)',
                       borderRadius: 'var(--radius-cards)',
-                      boxShadow: '0 12px 32px rgba(0, 0, 0, 0.75)',
+                      boxShadow: 'var(--shadow-floating)',
                       zIndex: 1000,
                       display: 'flex',
                       flexDirection: 'column',
@@ -1933,7 +1933,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
                         justifyContent: 'space-between',
                         padding: '8px 12px',
                         borderBottom: '1px solid var(--color-graphite)',
-                        background: 'rgba(0, 0, 0, 0.25)',
+                        background: 'var(--surface-inset)',
                       }}
                     >
                       <span style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--color-paper)' }}>
@@ -4147,7 +4147,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
           zIndex: 90,
           background: 'var(--color-obsidian)',
           borderTop: `1px solid ${batchProgress || previewState.isPlaying ? 'rgba(228, 242, 34, 0.55)' : 'var(--color-smoke)'}`,
-          boxShadow: '0 -10px 28px rgba(0, 0, 0, 0.75)',
+          boxShadow: 'var(--shadow-footer)',
           padding: '12px 16px 14px',
           margin: '12px -16px -16px -16px',
           borderRadius: '0 0 var(--radius-cards) var(--radius-cards)',

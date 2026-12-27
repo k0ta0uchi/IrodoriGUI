@@ -184,7 +184,7 @@ export const DockedLogTray: React.FC<DockedLogTrayProps> = ({ logs, onClearLogs 
         zIndex: 50,
         background: 'var(--color-obsidian)',
         borderTop: '1px solid var(--color-graphite)',
-        boxShadow: isExpanded ? '0 -8px 24px rgba(0, 0, 0, 0.6)' : 'none',
+        boxShadow: isExpanded ? 'var(--shadow-footer)' : 'none',
         display: 'flex',
         flexDirection: 'column',
       }}
@@ -210,7 +210,7 @@ export const DockedLogTray: React.FC<DockedLogTrayProps> = ({ logs, onClearLogs 
               width: '40px',
               height: '3px',
               borderRadius: '2px',
-              background: 'rgba(255, 255, 255, 0.2)',
+              background: 'var(--border-subtle)',
               transition: 'background 0.15s ease',
             }}
           />
@@ -227,7 +227,7 @@ export const DockedLogTray: React.FC<DockedLogTrayProps> = ({ logs, onClearLogs 
           justifyContent: 'space-between',
           padding: '4px 16px',
           height: isExpanded ? '34px' : '28px',
-          background: isExpanded ? 'rgba(0, 0, 0, 0.4)' : 'var(--color-carbon)',
+          background: isExpanded ? 'var(--color-obsidian)' : 'var(--color-carbon)',
           borderBottom: isExpanded ? '1px solid var(--color-graphite)' : 'none',
           userSelect: 'none',
           cursor: 'pointer',
@@ -345,8 +345,8 @@ export const DockedLogTray: React.FC<DockedLogTrayProps> = ({ logs, onClearLogs 
               alignItems: 'center',
               justifyContent: 'space-between',
               padding: '8px 14px',
-              background: 'rgba(0, 0, 0, 0.25)',
-              borderBottom: '1px solid rgba(255, 255, 255, 0.05)',
+              background: 'var(--surface-inset)',
+              borderBottom: '1px solid var(--border-subtle)',
               gap: '10px',
               flexWrap: 'wrap',
             }}
@@ -526,7 +526,7 @@ export const DockedLogTray: React.FC<DockedLogTrayProps> = ({ logs, onClearLogs 
               fontFamily: 'var(--font-mono)',
               fontSize: '11.5px',
               lineHeight: 1.5,
-              background: 'rgba(0, 0, 0, 0.5)',
+              background: 'var(--color-void)',
               display: 'flex',
               flexDirection: 'column',
               gap: '2px',

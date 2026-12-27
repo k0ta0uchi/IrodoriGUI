@@ -1,6 +1,6 @@
 [package]
 name = "irodori-gui"
-version = "0.2.1"
+version = "0.2.2"
 description = "Irodori-TTS GUI Desktop App"
 authors = ["Aratako"]
 edition = "2021"

@@ -17,6 +17,7 @@ import { ToastContainer } from './components/Toast';
 import { showToast } from './utils/toast';
 import { getApiUrl, BACKEND_PORT } from './utils/backendUrl';
 import { mergeStoreCharacters } from './utils/characterStoreMerge';
+import { AppTheme, applyTheme, loadSavedTheme } from './utils/theme';
 
 const CHARACTERS_STORAGE_KEY = 'irodori_gui_characters';
 const SETTINGS_STORAGE_KEY = 'irodori_gui_settings';
@@ -475,6 +476,16 @@ export const App: React.FC = () => {
     addLog(`履歴から台本に ${items.length} 件のセリフを一括追加しました`, 'success');
   }, []);
 
+  const [theme, setTheme] = useState<AppTheme>(() => loadSavedTheme());
+
+  useEffect(() => {
+    applyTheme(theme);
+  }, [theme]);
+
+  const handleToggleTheme = useCallback(() => {
+    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+  }, []);
+
   return (
     <div className="app-container">
       {/* Modern Sidebar Navigation */}
@@ -488,6 +499,8 @@ export const App: React.FC = () => {
         <Header
           activeTab={activeTab}
           status={serverStatus}
+          theme={theme}
+          onToggleTheme={handleToggleTheme}
           onOpenTutorial={() => setShowTutorialModal(true)}
           onOpenIntegrationGuide={() => setShowIntegrationGuideModal(true)}
           onOpenShortcuts={() => setShowShortcutsModal(true)}
