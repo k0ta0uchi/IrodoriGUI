@@ -72,7 +72,7 @@ export const TutorialModal: React.FC<TutorialModalProps> = ({ isOpen, onClose })
           background: 'var(--color-obsidian)',
           border: '1px solid var(--color-graphite)',
           borderRadius: 'var(--radius-cards)',
-          boxShadow: '0 24px 60px rgba(0, 0, 0, 0.7)',
+          boxShadow: 'var(--shadow-floating)',
           overflow: 'hidden',
           display: 'flex',
           flexDirection: 'column',
@@ -106,9 +106,9 @@ export const TutorialModal: React.FC<TutorialModalProps> = ({ isOpen, onClose })
             </span>
             <span style={{ fontSize: '13px', color: 'var(--color-mist)', fontWeight: 510 }}>
               {step === 0 && 'ようこそ'}
-              {step === 1 && '音声合成・声クローン'}
-              {step === 2 && '演技・声質デザイン'}
-              {step === 3 && '外部ソフト連携'}
+              {step === 1 && '音声合成・台本スタジオ'}
+              {step === 2 && '演技・声質の指示 & タグ活用'}
+              {step === 3 && '外部ソフト連携 & 便利な機能'}
             </span>
           </div>
 
@@ -139,8 +139,8 @@ export const TutorialModal: React.FC<TutorialModalProps> = ({ isOpen, onClose })
                   Irodori-TTS Studio へようこそ
                 </h2>
                 <p style={{ fontSize: '13px', color: 'var(--color-mist)', lineHeight: 1.6 }}>
-                  次世代のリアルタイム・超高速音声合成エンジンへようこそ！
-                  2つの最新公式モデルが W8A8 INT8 (ConvRot) 高速化済みで同梱されています。
+                  <strong>Python / PyTorch 不要</strong>で動作する、完全ネイティブ構成（Rust + <code style={{ color: 'var(--color-signal-teal)' }}>speech.cpp</code>）の超高速音声合成スタジオです。
+                  <code style={{ color: 'var(--color-signal-teal)' }}>speech.cpp</code> バイナリは「環境設定」から取得でき、各モデル（GGUF）も初回利用時に自動ダウンロードされます。
                 </p>
               </div>
 
@@ -148,7 +148,7 @@ export const TutorialModal: React.FC<TutorialModalProps> = ({ isOpen, onClose })
                 <div
                   style={{
                     background: 'var(--color-carbon)',
-                    border: '1px solid rgba(228, 242, 34, 0.2)',
+                    border: '1px solid rgba(228, 242, 34, 0.25)',
                     borderRadius: 'var(--radius-inputs)',
                     padding: '14px',
                   }}
@@ -156,18 +156,18 @@ export const TutorialModal: React.FC<TutorialModalProps> = ({ isOpen, onClose })
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>
                     <Zap size={16} style={{ color: 'var(--color-acid-lime)' }} />
                     <span style={{ fontSize: '13px', fontWeight: 600, color: 'var(--color-paper)' }}>
-                      v4.1-Small (標準クリア)
+                      v5 Small MF（推奨・超高速）
                     </span>
                   </div>
                   <div style={{ fontSize: '11.5px', color: 'var(--color-fog)', lineHeight: 1.5 }}>
-                    驚異的な軽さと自然な発音を両立。日常会話や解説動画のナレーションに最適な標準モデルです。
+                    2〜4 ステップの高速 MeanFlow モデル。軽量量子化版（Q6_K / Q5_K / Q4_K）も選択でき、感情タグ・継続発話・最大 60 秒の一括合成に対応します。
                   </div>
                 </div>
 
                 <div
                   style={{
                     background: 'var(--color-carbon)',
-                    border: '1px solid rgba(2, 184, 204, 0.2)',
+                    border: '1px solid rgba(2, 184, 204, 0.25)',
                     borderRadius: 'var(--radius-inputs)',
                     padding: '14px',
                   }}
@@ -175,18 +175,18 @@ export const TutorialModal: React.FC<TutorialModalProps> = ({ isOpen, onClose })
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>
                     <Sparkles size={16} style={{ color: 'var(--color-signal-teal)' }} />
                     <span style={{ fontSize: '13px', fontWeight: 600, color: 'var(--color-paper)' }}>
-                      v4.1-Anime (アニメ声特化)
+                      v5 Small（高品質・CFG）
                     </span>
                   </div>
                   <div style={{ fontSize: '11.5px', color: 'var(--color-fog)', lineHeight: 1.5 }}>
-                    表現力豊かなアニメ・キャラクター音声に特化。感情の起伏やキャラクター性を生き生きと再現します。
+                    40 ステップ＋CFG 調整対応の高品質モデル。参照音声なしで言葉から声質を作れる <code style={{ color: 'var(--color-signal-teal)' }}>voice_caption</code>（声質説明）にも対応します。
                   </div>
                 </div>
               </div>
 
               <div
                 style={{
-                  background: 'rgba(35, 37, 42, 0.5)',
+                  background: 'var(--surface-inset)',
                   border: '1px solid var(--color-graphite)',
                   borderRadius: 'var(--radius-inputs)',
                   padding: '12px',
@@ -199,21 +199,21 @@ export const TutorialModal: React.FC<TutorialModalProps> = ({ isOpen, onClose })
               >
                 <CheckCircle2 size={16} style={{ color: 'var(--color-acid-lime)', flexShrink: 0 }} />
                 <span>
-                  モデルは「環境設定」タブからワンクリックでいつでも切り替え可能です。
+                  起動時に <code style={{ color: 'var(--color-paper)' }}>speech serve</code> をバックグラウンドで事前起動（Eager Start）するため、初回生成から待たずに合成できます。
                 </span>
               </div>
             </div>
           )}
 
-          {/* Step 1: 音声合成の基本 */}
+          {/* Step 1: 音声合成・台本スタジオ */}
           {step === 1 && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', animation: 'fadeIn 0.2s ease' }}>
               <div>
                 <h2 style={{ fontSize: '20px', fontWeight: 600, color: 'var(--color-paper)', marginBottom: '6px' }}>
-                  ステップ 1: 声を作ってみよう
+                  ステップ 1: 声と台本を作ってみよう
                 </h2>
                 <p style={{ fontSize: '13px', color: 'var(--color-mist)', lineHeight: 1.6 }}>
-                  「音声合成」タブでテキストを入力し、生成ボタンを押すだけですぐに音声が作成されます。
+                  「音声合成」タブでテキストを入力し、再生・生成ボタンを押すだけですぐに音声が作成されます。
                 </p>
               </div>
 
@@ -232,10 +232,10 @@ export const TutorialModal: React.FC<TutorialModalProps> = ({ isOpen, onClose })
                   <Mic size={18} style={{ color: 'var(--color-acid-lime)', marginTop: '2px', flexShrink: 0 }} />
                   <div>
                     <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--color-paper)' }}>
-                      真似したい声のクローン (Voice Clone)
+                      声クローン（参照音声 8 秒自動最適化）
                     </div>
                     <div style={{ fontSize: '11.5px', color: 'var(--color-fog)', marginTop: '2px', lineHeight: 1.5 }}>
-                      数秒の短い音声（WAV/MP3）をドラッグ＆ドロップするだけで、その人の声質やトーンを忠実に再現します。
+                      キャラクターや参照音声（WAV/MP3）を登録するだけで声質を再現。先頭無音をスキップし既定 8 秒へ自動最適化して高速に推論します。
                     </div>
                   </div>
                 </div>
@@ -254,10 +254,10 @@ export const TutorialModal: React.FC<TutorialModalProps> = ({ isOpen, onClose })
                   <Smile size={18} style={{ color: 'var(--color-signal-teal)', marginTop: '2px', flexShrink: 0 }} />
                   <div>
                     <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--color-paper)' }}>
-                      感情絵文字パレット (Emoji Modulation)
+                      v5 感情タグ & 継続発話 (Continuing speech)
                     </div>
                     <div style={{ fontSize: '11.5px', color: 'var(--color-fog)', marginTop: '2px', lineHeight: 1.5 }}>
-                      テキストの末尾に絵文字（😊 😭 😡 😮 など）を添えるだけで、AIが自動で喜びや怒り、驚きの抑揚をつけて発話します。
+                      <code style={{ color: 'var(--color-signal-teal)' }}>[gentle, reassuring]</code> や <code style={{ color: 'var(--color-signal-teal)' }}>&lt;soft&gt;...&lt;/soft&gt;</code> 等のタグ記法や、前の行に続けて話す継続発話に対応。タグ付きテキストを直接貼り付けても分割されません。
                     </div>
                   </div>
                 </div>
@@ -276,10 +276,10 @@ export const TutorialModal: React.FC<TutorialModalProps> = ({ isOpen, onClose })
                   <Zap size={18} style={{ color: 'var(--color-lavender)', marginTop: '2px', flexShrink: 0 }} />
                   <div>
                     <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--color-paper)' }}>
-                      長文の一括生成 & 自動分割
+                      一括生成の即時停止 & マスター音量バー
                     </div>
                     <div style={{ fontSize: '11.5px', color: 'var(--color-fog)', marginTop: '2px', lineHeight: 1.5 }}>
-                      長い文章も句読点で自動分割してリスト化。行ごとのプレビューや「⚡ すべての行を一括生成」が可能です。
+                      複数行の一括生成中も「生成と再生を停止」で生成・自動再生を即座に中断可能。フッター右側の音量バーで再生音量もリアルタイム調整できます。
                     </div>
                   </div>
                 </div>
@@ -287,15 +287,15 @@ export const TutorialModal: React.FC<TutorialModalProps> = ({ isOpen, onClose })
             </div>
           )}
 
-          {/* Step 2: 演技・声質デザイン */}
+          {/* Step 2: 演技・声質の指示 & タグ活用 */}
           {step === 2 && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', animation: 'fadeIn 0.2s ease' }}>
               <div>
                 <h2 style={{ fontSize: '20px', fontWeight: 600, color: 'var(--color-paper)', marginBottom: '6px' }}>
-                  ステップ 2: 言葉で声の演技を指示する
+                  ステップ 2: 言葉やタグで演技・声質を指定する
                 </h2>
                 <p style={{ fontSize: '13px', color: 'var(--color-mist)', lineHeight: 1.6 }}>
-                  「演技・声質デザイン」タブでは、文章で「どう話してほしいか」を指示するだけで、理想の声質や演技を生み出せます。
+                  「音声合成」タブ上部の <strong>声質・演技の指示プロンプト</strong> と、セリフ内の <strong>v5 タグ記法</strong> を組み合わせることで多彩な表現が可能です。
                 </p>
               </div>
 
@@ -313,7 +313,7 @@ export const TutorialModal: React.FC<TutorialModalProps> = ({ isOpen, onClose })
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                   <MessageSquareQuote size={16} style={{ color: 'var(--color-acid-lime)' }} />
                   <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--color-paper)' }}>
-                    指示プロンプトの記述例
+                    指示プロンプト & v5 タグの記述例
                   </span>
                 </div>
                 <div
@@ -325,13 +325,17 @@ export const TutorialModal: React.FC<TutorialModalProps> = ({ isOpen, onClose })
                     fontFamily: 'var(--font-mono)',
                     fontSize: '11.5px',
                     color: 'var(--color-mist)',
-                    lineHeight: 1.5,
+                    lineHeight: 1.6,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '4px',
                   }}
                 >
-                  "落ち着いた大人の女性。少し微笑みながら、親しい友人に優しく語りかけるように。"
+                  <div>話し方指示: 明るく元気な話し方（少し早口で親しみやすく）</div>
+                  <div>セリフタグ: &lt;soft&gt;[gentle, reassuring]でしょ？[pause]また明日ね。&lt;/soft&gt;</div>
                 </div>
-                <div style={{ fontSize: '11px', color: 'var(--color-fog)' }}>
-                  年齢、性別、話すスピード、感情、声のトーン、距離感などを自由に指定できます。
+                <div style={{ fontSize: '11px', color: 'var(--color-fog)', lineHeight: 1.5 }}>
+                  参照音声なしで言葉だけから声色を作りたい場合は、モデルに <code style={{ color: 'var(--color-signal-teal)' }}>irodori-tts-v5</code> を選び、v5 機能欄の「声質説明 (voice_caption)」に入力してください。
                 </div>
               </div>
 
@@ -350,7 +354,7 @@ export const TutorialModal: React.FC<TutorialModalProps> = ({ isOpen, onClose })
               >
                 <Sparkles size={16} style={{ color: 'var(--color-signal-teal)', flexShrink: 0 }} />
                 <span>
-                  ワンクリックで使えるテンプレートボタン（落ち着いた女性、元気な少女、クールな青年、ナレーション等）も用意されています。
+                  1〜4 文字の極短文（「はい」「うん」等）も自動で安全長に補正されるため、相槌も途切れず高速に生成できます。
                 </span>
               </div>
             </div>
@@ -364,7 +368,7 @@ export const TutorialModal: React.FC<TutorialModalProps> = ({ isOpen, onClose })
                   ステップ 3: YMM4 や配信ソフトと連携する
                 </h2>
                 <p style={{ fontSize: '13px', color: 'var(--color-mist)', lineHeight: 1.6 }}>
-                  本アプリは起動中、バックグラウンドで **VOICEVOX 互換サーバー (ポート: 50021)** として動作します。
+                  本アプリは起動中、バックグラウンドで <strong>VOICEVOX 互換サーバー (ポート: 50021)</strong> として動作します。
                 </p>
               </div>
 
@@ -404,7 +408,7 @@ export const TutorialModal: React.FC<TutorialModalProps> = ({ isOpen, onClose })
 
               <div
                 style={{
-                  background: 'rgba(35, 37, 42, 0.6)',
+                  background: 'var(--surface-inset)',
                   border: '1px solid var(--color-graphite)',
                   borderRadius: 'var(--radius-inputs)',
                   padding: '12px 14px',
@@ -414,8 +418,8 @@ export const TutorialModal: React.FC<TutorialModalProps> = ({ isOpen, onClose })
                 }}
               >
                 <Radio size={16} style={{ color: 'var(--color-pulse-green)', flexShrink: 0 }} />
-                <span style={{ fontSize: '12px', color: 'var(--color-mist)' }}>
-                  ヘッダー右上の <strong style={{ color: 'var(--color-paper)' }}>:50021</strong> バッジをクリックすると、いつでも詳しい設定手順とURLコピーを開けます。
+                <span style={{ fontSize: '12px', color: 'var(--color-mist)', lineHeight: 1.5 }}>
+                  ヘッダー右上の <strong style={{ color: 'var(--color-paper)' }}>:50021</strong> バッジで詳しい外部連携手順、<strong>ライト / ダーク</strong> ボタンで画面テーマ、<strong>MCP (<code style={{ color: 'var(--color-signal-teal)' }}>irodori_mcp.exe</code>)</strong> で AI 連携も利用できます。
                 </span>
               </div>
             </div>

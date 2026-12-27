@@ -52,4 +52,13 @@ describe('clipboardImport utility', () => {
     expect(segs.length).toBeGreaterThan(2);
     expect(segs.slice(1).map((s) => s.text).join('')).toBe(longLine);
   });
+
+  it('keeps multiple sentences on the same line together when multiline text is pasted', () => {
+    const text = `[gentle]でしょ？明日もお仕事だよ。\n[cheerful]おはよう！今日も頑張ろうね。`;
+    const segs = parseClipboardTextToSegments(text);
+    expect(segs.map((s) => s.text)).toEqual([
+      '[gentle]でしょ？明日もお仕事だよ。',
+      '[cheerful]おはよう！今日も頑張ろうね。',
+    ]);
+  });
 });

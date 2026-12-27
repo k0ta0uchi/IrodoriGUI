@@ -108,7 +108,7 @@ export const CharactersView: React.FC<CharactersViewProps> = ({
     const paths = await openFileDialog({
       title: '参照音声ファイルを選択',
       filterName: 'Audio Files',
-      extensions: ['wav', 'mp3', 'flac'],
+      extensions: ['wav', 'mp3', 'flac', 'ogg', 'm4a', 'aac'],
       multiple: true,
     });
     if (paths.length > 0) {
@@ -451,7 +451,7 @@ export const CharactersView: React.FC<CharactersViewProps> = ({
                       handleUpdateCharacter(char.id, { ref_wavs: [...char.ref_wavs, ...files] })
                     }
                     acceptLabel="音声ファイルをドロップ"
-                    acceptExtensions={['wav', 'mp3', 'flac']}
+                    acceptExtensions={['wav', 'mp3', 'flac', 'ogg', 'm4a', 'aac']}
                     multiple={true}
                   >
                     <button type="button" className="btn-secondary" onClick={() => handleAddRefWavs(char.id)}>

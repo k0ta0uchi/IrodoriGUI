@@ -1,6 +1,6 @@
 [package]
 name = "irodori-gui"
-version = "0.2.2"
+version = "0.2.3"
 description = "Irodori-TTS GUI Desktop App"
 authors = ["Aratako"]
 edition = "2021"
@@ -31,6 +31,7 @@ base64 = "0.22"
 urlencoding = "2.1"
 sha2 = "0.10"
 hound = "3.5"
+symphonia = { version = "0.5", features = ["mp3", "flac", "ogg", "vorbis", "aac", "isomp4", "wav", "pcm", "adpcm"] }
 tempfile = "3"
 zip = { version = "2.2.0", default-features = false, features = ["deflate"] }
 

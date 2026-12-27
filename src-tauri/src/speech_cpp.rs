@@ -856,101 +856,293 @@ pub fn choose_route(voice_path: Option<&Path>, running_voices: &HashMap<String, 
     }
 }
 
-/// Slice a reference recording longer than `max_seconds` (trimming leading silence up to 2s)
-/// into a cached file, returning `(prepared_path, used_seconds)`.
+fn ref_cache_entry(path: &str, suffix: &str) -> (String, PathBuf) {
+    let mut hasher = Sha256::new();
+    hasher.update(path.as_bytes());
+    let tag: String = hasher.finalize().iter().take(4).map(|b| format!("{:02x}", b)).collect();
+    let stem = Path::new(path)
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let dir = app_data_dir().join("cache").join("speech_cpp_refs");
+    let _ = fs::create_dir_all(&dir);
+    (stem.clone(), dir.join(format!("{}_{}_{}.wav", stem, tag, suffix)))
+}
+
+fn trim_leading_silence_f32(samples: &[f32], sample_rate: u32, channels: usize, limit: f64) -> (&[f32], f64) {
+    let ch = channels.max(1);
+    let total_f = samples.len() / ch;
+    let max_lead_skip_frames = (sample_rate as f64 * 2.0) as usize;
+    let keep_frames = (sample_rate as f64 * limit) as usize;
+    let threshold_f32 = 0.005f32;
+
+    let mut start_f = 0usize;
+    while start_f < total_f.min(max_lead_skip_frames) {
+        let frame_peak = (0..ch)
+            .map(|c| samples[start_f * ch + c].abs())
+            .fold(0.0f32, f32::max);
+        if frame_peak >= threshold_f32 {
+            break;
+        }
+        start_f += 1;
+    }
+    if total_f.saturating_sub(start_f) < (sample_rate as usize / 2) {
+        start_f = 0;
+    }
+    let start_s = start_f * ch;
+    let end_s = (start_s + keep_frames * ch).min(samples.len());
+    let slice = &samples[start_s..end_s];
+    let used_sec = (slice.len() / ch) as f64 / sample_rate.max(1) as f64;
+    (slice, used_sec)
+}
+
+fn write_pcm16_wav_atomic(out: &Path, sample_rate: u32, channels: u16, samples: &[f32]) -> Result<(), String> {
+    let tmp = out.with_extension(format!("tmp_{}_{}.wav", std::process::id(), unique_stamp()));
+    let spec = hound::WavSpec {
+        channels,
+        sample_rate,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let res = (|| -> Result<(), hound::Error> {
+        let mut writer = hound::WavWriter::create(&tmp, spec)?;
+        for &s in samples {
+            let clamped = s.clamp(-1.0, 1.0);
+            let v = (clamped * i16::MAX as f32).round() as i16;
+            writer.write_sample(v)?;
+        }
+        writer.finalize()
+    })();
+    if let Err(e) = res {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("WAV 書き出しエラー: {}", e));
+    }
+    let _ = fs::remove_file(out);
+    fs::rename(&tmp, out).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("WAV 保存エラー: {}", e)
+    })
+}
+
+/// Decode compressed audio (MP3, FLAC, OGG/Vorbis, M4A/AAC, etc.) to a 16-bit PCM WAV file
+/// using symphonia, trimming leading silence up to 2s and capping duration to `limit` seconds.
+fn decode_compressed_audio_to_wav(path: &str, out: &Path, limit: f64) -> Result<f64, String> {
+    use symphonia::core::audio::SampleBuffer;
+    use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
+    use symphonia::core::errors::Error as SymphoniaError;
+    use symphonia::core::formats::FormatOptions;
+    use symphonia::core::io::MediaSourceStream;
+    use symphonia::core::meta::MetadataOptions;
+    use symphonia::core::probe::Hint;
+
+    let file = fs::File::open(path).map_err(|e| format!("ファイルを開けません: {}", e))?;
+    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+    let mut hint = Hint::new();
+    if let Some(ext) = Path::new(path).extension().and_then(|e| e.to_str()) {
+        hint.with_extension(ext);
+    }
+
+    let probed = symphonia::default::get_probe()
+        .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
+        .map_err(|e| format!("音声フォーマットの解析に失敗しました: {}", e))?;
+
+    let mut format = probed.format;
+    let (track_id, codec_params) = {
+        let track = format
+            .tracks()
+            .iter()
+            .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
+            .ok_or_else(|| "音声トラックが見つかりません".to_string())?;
+        (track.id, track.codec_params.clone())
+    };
+
+    let mut decoder = symphonia::default::get_codecs()
+        .make(&codec_params, &DecoderOptions::default())
+        .map_err(|e| format!("デコーダの初期化に失敗しました: {}", e))?;
+
+    let mut sample_rate = codec_params.sample_rate.unwrap_or(0);
+    let mut channels = codec_params.channels.map(|c| c.count()).unwrap_or(0);
+    let mut samples: Vec<f32> = Vec::new();
+    let mut sample_buf: Option<SampleBuffer<f32>> = None;
+
+    loop {
+        if sample_rate > 0 && channels > 0 {
+            let max_needed = ((sample_rate as f64 * (limit + 2.0)) as usize) * channels;
+            if samples.len() >= max_needed {
+                break;
+            }
+        }
+        let packet = match format.next_packet() {
+            Ok(p) => p,
+            Err(SymphoniaError::IoError(ref e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+            Err(SymphoniaError::ResetRequired) => break,
+            Err(_) => break,
+        };
+        if packet.track_id() != track_id {
+            continue;
+        }
+        match decoder.decode(&packet) {
+            Ok(decoded) => {
+                let spec = *decoded.spec();
+                if sample_rate == 0 {
+                    sample_rate = spec.rate;
+                }
+                if channels == 0 {
+                    channels = spec.channels.count();
+                }
+                if decoded.frames() == 0 {
+                    continue;
+                }
+                let buf = sample_buf.get_or_insert_with(|| SampleBuffer::<f32>::new(decoded.capacity() as u64, spec));
+                if buf.capacity() < decoded.capacity() {
+                    *buf = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
+                }
+                buf.copy_interleaved_ref(decoded);
+                samples.extend_from_slice(buf.samples());
+            }
+            Err(SymphoniaError::DecodeError(_)) => continue,
+            Err(_) => break,
+        }
+    }
+
+    if sample_rate == 0 || channels == 0 || samples.is_empty() {
+        return Err("音声サンプルをデコードできませんでした".to_string());
+    }
+    let (trimmed, used_sec) = trim_leading_silence_f32(&samples, sample_rate, channels, limit);
+    write_pcm16_wav_atomic(out, sample_rate, channels as u16, trimmed)?;
+    Ok(used_sec)
+}
+
+fn decode_with_ffmpeg_fallback(path: &str, out: &Path, limit: f64) -> Result<f64, String> {
+    let tmp = out.with_extension(format!("ffmpeg_{}_{}.wav", std::process::id(), unique_stamp()));
+    let mut cmd = Command::new("ffmpeg");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = cmd
+        .args(["-y", "-i", path, "-t", &format!("{:.2}", limit), "-acodec", "pcm_s16le"])
+        .arg(&tmp)
+        .output()
+        .map_err(|e| format!("ffmpeg の起動に失敗しました: {}", e))?;
+    if !output.status.success() || !tmp.is_file() {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("ffmpeg 変換に失敗しました: {}", String::from_utf8_lossy(&output.stderr).trim()));
+    }
+    let dur = hound::WavReader::open(&tmp)
+        .ok()
+        .and_then(|r| {
+            let sr = r.spec().sample_rate;
+            (sr > 0).then_some(r.duration() as f64 / sr as f64)
+        })
+        .unwrap_or(limit);
+    let _ = fs::remove_file(out);
+    fs::rename(&tmp, out).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("ffmpeg 出力の保存に失敗しました: {}", e)
+    })?;
+    Ok(dur)
+}
+
+/// Slice a reference recording longer than `max_seconds` (or decode compressed audio like MP3/FLAC/OGG/M4A
+/// into a cached 16-bit WAV file), returning `(prepared_path, used_seconds)`.
 fn prepare_reference_audio_with_limit(path: &str, max_seconds: f64) -> (String, f64) {
     let lower = path.to_lowercase();
     if lower.ends_with(".gguf") || lower.ends_with(".safetensors") {
         return (path.to_string(), max_seconds);
     }
     let limit = max_seconds.max(0.5);
-    let sliced = (|| -> Result<(Option<PathBuf>, f64), hound::Error> {
-        let mut reader = hound::WavReader::open(path)?;
+
+    if let Ok(mut reader) = hound::WavReader::open(path) {
         let spec = reader.spec();
         let channels = spec.channels.max(1) as usize;
         if spec.sample_rate == 0 {
-            return Ok((None, limit));
+            return (path.to_string(), limit);
         }
         let total_frames = reader.duration() as usize;
         let orig_sec = total_frames as f64 / spec.sample_rate as f64;
         if orig_sec <= limit {
-            return Ok((None, orig_sec));
+            return (path.to_string(), orig_sec);
         }
 
-        let mut hasher = Sha256::new();
-        hasher.update(path.as_bytes());
-        let tag: String = hasher.finalize().iter().take(4).map(|b| format!("{:02x}", b)).collect();
-        let stem = Path::new(path).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-        let dir = app_data_dir().join("cache").join("speech_cpp_refs");
-        let _ = fs::create_dir_all(&dir);
-        let out = dir.join(format!("{}_{}_sliced_{:.1}s.wav", stem, tag, limit));
-
+        let (stem, out) = ref_cache_entry(path, &format!("sliced_{:.1}s", limit));
         let src_mtime = fs::metadata(path).and_then(|m| m.modified()).ok();
         let out_mtime = fs::metadata(&out).and_then(|m| m.modified()).ok();
         if let (Some(s), Some(o)) = (src_mtime, out_mtime) {
             if o >= s {
-                return Ok((Some(out), limit));
+                return (out.to_string_lossy().to_string(), limit);
             }
         }
 
-        // Read up to `limit + 2.0` seconds so we can skip up to 2.0s of leading silence cleanly.
         let max_lead_skip_frames = (spec.sample_rate as f64 * 2.0) as usize;
         let keep_frames = (spec.sample_rate as f64 * limit) as usize;
         let read_limit_samples = (max_lead_skip_frames + keep_frames) * channels;
-        let threshold_f32 = 0.005f32;
         let max_int_val = ((1i64 << (spec.bits_per_sample.saturating_sub(1).min(30))) - 1).max(1) as f32;
 
-        let mut writer = hound::WavWriter::create(&out, spec)?;
-        match spec.sample_format {
-            hound::SampleFormat::Float => {
-                let samples: Vec<f32> = reader.samples::<f32>().take(read_limit_samples).collect::<Result<Vec<_>, _>>()?;
-                let total_f = samples.len() / channels;
-                let mut start_f = 0usize;
-                while start_f < total_f.min(max_lead_skip_frames) {
-                    let frame_peak = (0..channels).map(|c| samples[start_f * channels + c].abs()).fold(0.0f32, f32::max);
-                    if frame_peak >= threshold_f32 {
-                        break;
+        let f32_samples: Result<Vec<f32>, _> = match spec.sample_format {
+            hound::SampleFormat::Float => reader.samples::<f32>().take(read_limit_samples).collect(),
+            hound::SampleFormat::Int => reader
+                .samples::<i32>()
+                .take(read_limit_samples)
+                .map(|r| r.map(|v| v as f32 / max_int_val))
+                .collect(),
+        };
+
+        if let Ok(samples) = f32_samples {
+            let (trimmed, used_sec) = trim_leading_silence_f32(&samples, spec.sample_rate, channels, limit);
+            let write_res = (|| -> Result<(), hound::Error> {
+                let mut writer = hound::WavWriter::create(&out, spec)?;
+                match spec.sample_format {
+                    hound::SampleFormat::Float => {
+                        for &s in trimmed {
+                            writer.write_sample(s)?;
+                        }
                     }
-                    start_f += 1;
-                }
-                if total_f.saturating_sub(start_f) < (spec.sample_rate as usize / 2) {
-                    start_f = 0;
-                }
-                let start_s = start_f * channels;
-                let end_s = (start_s + keep_frames * channels).min(samples.len());
-                for &s in &samples[start_s..end_s] {
-                    writer.write_sample(s)?;
-                }
-            }
-            hound::SampleFormat::Int => {
-                let samples: Vec<i32> = reader.samples::<i32>().take(read_limit_samples).collect::<Result<Vec<_>, _>>()?;
-                let total_f = samples.len() / channels;
-                let mut start_f = 0usize;
-                while start_f < total_f.min(max_lead_skip_frames) {
-                    let frame_peak = (0..channels).map(|c| (samples[start_f * channels + c] as f32 / max_int_val).abs()).fold(0.0f32, f32::max);
-                    if frame_peak >= threshold_f32 {
-                        break;
+                    hound::SampleFormat::Int => {
+                        for &s in trimmed {
+                            let v = (s.clamp(-1.0, 1.0) * max_int_val).round() as i32;
+                            writer.write_sample(v)?;
+                        }
                     }
-                    start_f += 1;
                 }
-                if total_f.saturating_sub(start_f) < (spec.sample_rate as usize / 2) {
-                    start_f = 0;
-                }
-                let start_s = start_f * channels;
-                let end_s = (start_s + keep_frames * channels).min(samples.len());
-                for &s in &samples[start_s..end_s] {
-                    writer.write_sample(s)?;
-                }
+                writer.finalize()
+            })();
+            if write_res.is_ok() {
+                add_backend_log("info", &format!("[speech.cpp] 参照音声 '{}' を {:.1} 秒に最適化しました", stem, limit), None);
+                return (out.to_string_lossy().to_string(), used_sec);
             }
         }
-        writer.finalize()?;
-        add_backend_log("info", &format!("[speech.cpp] 参照音声 '{}' を {:.1} 秒に最適化しました", stem, limit), None);
-        Ok((Some(out), limit))
-    })();
-    match sliced {
-        Ok((Some(p), used)) => (p.to_string_lossy().to_string(), used),
-        Ok((None, used)) => (path.to_string(), used),
-        Err(_) => (path.to_string(), limit),
+        return (path.to_string(), limit);
+    }
+
+    // Compressed audio path (MP3, FLAC, OGG, M4A, AAC, etc.): decode to cached WAV
+    let (stem, out) = ref_cache_entry(path, &format!("decoded_{:.1}s", limit));
+    let src_mtime = fs::metadata(path).and_then(|m| m.modified()).ok();
+    let out_mtime = fs::metadata(&out).and_then(|m| m.modified()).ok();
+    if let (Some(s), Some(o)) = (src_mtime, out_mtime) {
+        if o >= s {
+            let cached_sec = hound::WavReader::open(&out)
+                .ok()
+                .and_then(|r| {
+                    let sr = r.spec().sample_rate;
+                    (sr > 0).then_some(r.duration() as f64 / sr as f64)
+                })
+                .unwrap_or(limit);
+            return (out.to_string_lossy().to_string(), cached_sec);
+        }
+    }
+
+    match decode_compressed_audio_to_wav(path, &out, limit).or_else(|_| decode_with_ffmpeg_fallback(path, &out, limit)) {
+        Ok(used_sec) => {
+            add_backend_log("info", &format!("[speech.cpp] 参照音声 '{}' を WAV ({:.1} 秒) に自動変換しました", stem, used_sec), None);
+            (out.to_string_lossy().to_string(), used_sec)
+        }
+        Err(e) => {
+            add_backend_log("warn", &format!("[speech.cpp] 参照音声 '{}' の自動 WAV 変換に失敗しました: {}", stem, e), None);
+            (path.to_string(), limit)
+        }
     }
 }
 
@@ -2221,5 +2413,27 @@ mod tests {
         let p8 = voice_cache_path_with_max_ref("irodori-tts-v5-mf", &refs, 8.0).unwrap();
         let p5 = voice_cache_path_with_max_ref("irodori-tts-v5-mf", &refs, 5.0).unwrap();
         assert_ne!(p8, p5);
+    }
+
+    #[test]
+    fn decode_compressed_audio_to_wav_decodes_and_trims() {
+        // Minimal valid MPEG-1 Layer III (MP3) 44.1kHz mono 128kbps frame (417 bytes: header 0xFF 0xFB 0x90 0xC4 + zero payload)
+        let dir = tempfile::tempdir().unwrap();
+        let mp3_path = dir.path().join("sample_test.mp3");
+        let mut mp3_bytes = Vec::new();
+        for _ in 0..40 {
+            mp3_bytes.extend_from_slice(&[0xFF, 0xFB, 0x90, 0xC4]);
+            mp3_bytes.extend(std::iter::repeat(0u8).take(413));
+        }
+        fs::write(&mp3_path, &mp3_bytes).unwrap();
+
+        let out_wav = dir.path().join("out.wav");
+        let used = decode_compressed_audio_to_wav(&mp3_path.to_string_lossy(), &out_wav, 0.5).unwrap();
+        assert!(out_wav.is_file());
+        assert!(used > 0.0 && used <= 0.51);
+        let reader = hound::WavReader::open(&out_wav).unwrap();
+        assert_eq!(reader.spec().sample_format, hound::SampleFormat::Int);
+        assert_eq!(reader.spec().bits_per_sample, 16);
+        assert_eq!(reader.spec().sample_rate, 44100);
     }
 }

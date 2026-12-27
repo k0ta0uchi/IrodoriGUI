@@ -7,7 +7,7 @@
 [English](#-english) | [日本語](#-日本語)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg?style=flat-square)](LICENSE)
-[![Version: v0.2.2](https://img.shields.io/badge/Release-v0.2.2-00f5d4.svg?style=flat-square)](https://github.com/k0ta0uchi/IrodoriGUI/releases/tag/v0.2.2)
+[![Version: v0.2.3](https://img.shields.io/badge/Release-v0.2.3-00f5d4.svg?style=flat-square)](https://github.com/k0ta0uchi/IrodoriGUI/releases/tag/v0.2.3)
 [![Tauri v2](https://img.shields.io/badge/Tauri-v2-blue.svg?style=flat-square&logo=tauri)](https://tauri.app/)
 [![Rust](https://img.shields.io/badge/Rust-Native%20Backend-orange.svg?style=flat-square&logo=rust)](https://www.rust-lang.org/)
 [![React 18](https://img.shields.io/badge/React-18-61dafb.svg?style=flat-square&logo=react)](https://reactjs.org/)
@@ -87,7 +87,7 @@ graph TD
 ### 🚀 Quick Start
 
 #### For Users (Windows 10 / 11 64-bit)
-1. Download the latest installer (`IrodoriGUI_0.2.2_x64-setup.exe` or `.msi`) or standalone binary from **[GitHub Releases](https://github.com/k0ta0uchi/IrodoriGUI/releases)**.
+1. Download the latest installer (`IrodoriGUI_0.2.3_x64-setup.exe` or `.msi`) or standalone binary from **[GitHub Releases](https://github.com/k0ta0uchi/IrodoriGUI/releases)**.
 2. Launch **IrodoriGUI**.
 3. Open **Settings** and click **Check / Download Update** for `speech.cpp` if `speech.exe` is not yet installed.
 4. Choose your preferred model (e.g. `irodori-tts-v5-mf` or `:q4_k`) — GGUF weights download automatically on first use.
@@ -179,7 +179,7 @@ Special thanks to [Chihiro Arata (@Aratako)](https://github.com/Aratako) for cre
 ### 🚀 クイックスタート
 
 #### 一般ユーザー向け（Windows 10 / 11 64-bit）
-1. **[GitHub Releases](https://github.com/k0ta0uchi/IrodoriGUI/releases)** からインストーラー（`IrodoriGUI_0.2.2_x64-setup.exe` / `.msi`）または実行ファイルをダウンロードします。
+1. **[GitHub Releases](https://github.com/k0ta0uchi/IrodoriGUI/releases)** からインストーラー（`IrodoriGUI_0.2.3_x64-setup.exe` / `.msi`）または実行ファイルをダウンロードします。
 2. **IrodoriGUI** を起動します。
 3. `speech.exe` が未導入の場合は、**設定** タブの「アップデート確認 / ダウンロード」から `speech.cpp` を取得します。
 4. 使いたいモデル（例: `irodori-tts-v5-mf` や `:q4_k`）を選択して音声合成を実行すると、初回のみモデルが自動ダウンロードされます。

@@ -1,5 +1,5 @@
 import React from 'react';
-import { X, Keyboard, Command } from 'lucide-react';
+import { X, Keyboard } from 'lucide-react';
 import { SHORTCUT_CATEGORIES } from '../utils/shortcuts';
 
 interface ShortcutsModalProps {
@@ -32,7 +32,7 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ isOpen, onClose 
           background: 'var(--color-obsidian)',
           border: '1px solid var(--color-graphite)',
           borderRadius: 'var(--radius-cards)',
-          boxShadow: '0 24px 60px rgba(0,0,0,0.8)',
+          boxShadow: 'var(--shadow-floating)',
           display: 'flex',
           flexDirection: 'column',
           overflow: 'hidden',
@@ -54,7 +54,7 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ isOpen, onClose 
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <Keyboard size={16} style={{ color: 'var(--color-acid-lime)' }} />
             <h3 style={{ margin: 0, fontSize: '15px', fontWeight: 600, color: 'var(--color-paper)' }}>
-              キーボードショートカット一覧
+              操作・キーボードショートカット一覧
             </h3>
           </div>
           <button
@@ -111,20 +111,20 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ isOpen, onClose 
                       alignItems: 'center',
                       fontSize: '12px',
                       padding: '4px 0',
-                      borderBottom: iIdx === cat.items.length - 1 ? 'none' : '1px solid rgba(255,255,255,0.03)',
+                      borderBottom: iIdx === cat.items.length - 1 ? 'none' : '1px solid var(--border-subtle)',
                     }}
                   >
                     <span style={{ color: 'var(--color-paper)' }}>{item.description}</span>
                     <kbd
                       style={{
-                        background: 'rgba(255, 255, 255, 0.08)',
-                        border: '1px solid rgba(255, 255, 255, 0.15)',
+                        background: 'var(--surface-hover)',
+                        border: '1px solid var(--border-subtle)',
                         borderRadius: '4px',
                         padding: '2px 8px',
                         fontSize: '11px',
                         fontFamily: 'var(--font-mono)',
                         color: 'var(--color-acid-lime)',
-                        boxShadow: '0 1px 2px rgba(0,0,0,0.3)',
+                        boxShadow: 'var(--shadow-sm)',
                       }}
                     >
                       {item.keyCombo}

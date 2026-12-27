@@ -1448,16 +1448,12 @@ export const TTSView: React.FC<TTSViewProps> = ({
   const handlePasteOnSegment = (id: string, e: React.ClipboardEvent<HTMLTextAreaElement>) => {
     const pastedText = e.clipboardData.getData('text');
     if (pastedText) {
-      // 貼り付けられたテキストを感情表現を含む発話単位で自動分割
-      const splitTexts = splitTextIntoSegments(pastedText);
-      if (splitTexts.length > 1) {
+      // クリップボードから展開と同じ規則（複数行は行単位維持・80文字超のみ分割、1行は文分割）で展開
+      const newSegs = parseClipboardTextToSegments(pastedText);
+      if (newSegs.length > 1) {
         e.preventDefault();
+        pushSegmentsSnapshot(segments);
         const targetIdx = segments.findIndex((s) => s.id === id);
-        const newSegs: TextSegment[] = splitTexts.map((txt) => ({
-          id: Math.random().toString(36).substring(2, 9),
-          text: txt,
-          status: 'idle',
-        }));
 
         setSegments((prev) => [
           ...prev.slice(0, targetIdx),
@@ -1480,7 +1476,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
     const paths = await openFileDialog({
       title: '参照音声ファイルを選択',
       filterName: 'Audio Files',
-      extensions: ['wav', 'mp3', 'flac'],
+      extensions: ['wav', 'mp3', 'flac', 'ogg', 'm4a', 'aac'],
       multiple: true,
     });
     if (paths.length > 0) {
@@ -4038,7 +4034,7 @@ export const TTSView: React.FC<TTSViewProps> = ({
               <DropZone
                 onFilesDropped={handleRefWavsDropped}
                 acceptLabel="真似したい音声ファイルをドラッグ＆ドロップ"
-                acceptExtensions={['wav', 'mp3', 'flac', 'm4a', 'ogg']}
+                acceptExtensions={['wav', 'mp3', 'flac', 'ogg', 'm4a', 'aac']}
                 multiple={true}
               >
                 <button type="button" className="btn-secondary" onClick={handleAddRefWav}>
